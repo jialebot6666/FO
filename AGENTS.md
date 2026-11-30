@@ -10,7 +10,7 @@ FO — Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**（MC 1.2
   1. FO 鞘翅采集（`modules/ElytraCollector`）
   2. FO 自动种树（`modules/AutoTree`）
   3. FO 自动扔垃圾（`modules/AutoTrash`）
-  4. FO 自动LogPlus（`modules/AutoLog`）
+  4. FO Log增强版（`modules/AutoLog`）
   5. FO 自动挖沙（`modules/AutoMineSand`）
   6. FO 自动挖矿（`modules/AutoMining`）
   7. FO 杀戮光环（`modules/FOKillAura`）

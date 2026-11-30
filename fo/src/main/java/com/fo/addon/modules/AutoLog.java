@@ -192,7 +192,7 @@ public class AutoLog extends Module {
     private boolean waitingForReconnection = false;
 
     public AutoLog() {
-        super(AddonTemplate.CATEGORY, "FO 自动LogPlus", "多种触发条件下自动断开服务器: 低于Y / 护甲耐久低 / 传送门超时 / 靠近坐标 / 服务器无响应.");
+        super(AddonTemplate.CATEGORY, "FO Log增强版", "多种触发条件下自动断开服务器: 低于Y / 护甲耐久低 / 传送门超时 / 靠近坐标 / 服务器无响应.");
     }
 
     @Override
