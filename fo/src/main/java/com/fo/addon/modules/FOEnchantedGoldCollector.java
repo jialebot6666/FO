@@ -15,6 +15,7 @@ import com.fo.addon.ancient.core.FluidColumnLogic;
 import com.fo.addon.ancient.core.GearRepairLogic;
 import com.fo.addon.ancient.core.GearSupplyLogic;
 import com.fo.addon.ancient.core.RepairSessionLogic;
+import com.fo.addon.ancient.core.ResupplyGateLogic;
 import com.fo.addon.ancient.core.ShaftColumnLogic;
 import com.fo.addon.ancient.core.ShaftFluidLogic;
 import com.fo.addon.ancient.core.ShaftPrecheckLogic;
@@ -85,20 +86,16 @@ import java.util.List;
  */
 public class FOEnchantedGoldCollector extends Module {
 
-    /** 主状态机。 */
+    /** 主状态机。基座照鞘翅采集：起飞 → 巡航 → 降落 → 作业 → 补给 → 再起飞。 */
     private enum State {
-        IDLE, PREPARE, SELECT_CITY, FLY, ARRIVE, PREP_AHEAD,
-        SHAFT_PRECHECK, SHAFT_DIG, LOOT, ASCEND, SURFACE_STOP,
-        STATION, REPAIR, NEXT, DONE, PAUSE
+        IDLE, CHECK, TAKEOFF, CRUISE, HOVER, DROP, DIG, LOOT,
+        ASCEND, DECIDE, SUPPLY_LANDING, STORAGE, REPAIR, NEXT_TARGET, DONE, PAUSE
     }
-
-    /** 飞行子阶段。 */
-    private enum FlightPhase { RISING, SHAFT_CLIMB, FLYING, LANDING }
 
     /** 升井子阶段：对中 → 起跳 → 滑翔上升。 */
     private enum AscendPhase { CENTER, LAUNCH, GLIDE }
 
-    /** 地表停靠的子步骤。 */
+    /** 地表存储会话子步骤，与鞘翅采集的 StoragePhase 一一对应。 */
     private enum StationStep {
         NONE, PLACE_EC, OPEN_EC, TAKE_BOX, CLOSE_EC, PLACE_BOX, OPEN_BOX, FILL_BOX,
         CLOSE_BOX, MINE_BOX, REOPEN_EC, STORE_BOX, TAKE_SUPPLIES, MINE_EC, FINISH
@@ -214,7 +211,6 @@ public class FOEnchantedGoldCollector extends Module {
     private int shaftDigY;
     private boolean needRepairAfterAscent;
     private boolean pauseAfterAscent;
-    private boolean surfaceEvaluated;
 
     /** 井道 5 列预检：每个箱子只做一次。 */
     private boolean precheckDone;
@@ -225,11 +221,9 @@ public class FOEnchantedGoldCollector extends Module {
     private int ascendBurst;
     private int ascendTicks;
 
-    private FlightPhase flightPhase = FlightPhase.RISING;
     private float smoothedPitch;
     private int fireworkCooldown;
     private int landingFailures;
-    private int flightTicksTotal;
     private double flightTargetX;
     private double flightTargetZ;
     private double landingTargetY;
@@ -250,11 +244,13 @@ public class FOEnchantedGoldCollector extends Module {
     private float recoveryYaw;
     private int recoverCount;
 
-    /** 升井后若需存盒/修复，先落地处理；不需要就空中直接转场。 */
-    private boolean landForStop;
-
-    /** 停靠/修复结束后要回到的状态：落地后处理回预检，升井后停靠回 NEXT。 */
-    private State afterStopState = State.NEXT;
+    /** 单程飞行计时：每次 beginTakeoff 清零，不跨目标累计。 */
+    private int legTicks;
+    /** 盘旋/缓降各自计时。 */
+    private int hoverTicks;
+    private int dropTicks;
+    /** 补给降落目标点（已避开本次下降井 8 格以上）。 */
+    private BlockPos supplySpot;
 
     private StationStep stationStep = StationStep.NONE;
     private BlockPos stationEcPos;
@@ -289,8 +285,6 @@ public class FOEnchantedGoldCollector extends Module {
     private int supplyEmptyTicks;
     /** 这次补给没拿到图腾（末影箱里可能没有），本轮不再因为图腾反复停靠。 */
     private boolean totemSupplyUnavailable;
-    /** 停靠还没走完：这段时间禁止换目标/起飞，避免把补给顶掉。 */
-    private boolean stationPending;
     private int stationFinishChecks;
     private int supplyTakenCount;
     private ItemStack stationOriginalOffhand = ItemStack.EMPTY;
@@ -348,8 +342,8 @@ public class FOEnchantedGoldCollector extends Module {
 
         minHeightSetting = sgFlight.add(new IntSetting.Builder()
             .name("巡航最低高度")
-            .description("低于此高度改用抬头爬升；死守 230，再低就可能撞山")
-            .defaultValue(230)
+            .description("低于此高度改用抬头爬升；默认 215，再低就可能撞山")
+            .defaultValue(215)
             .min(-32).max(320)
             .sliderMin(0).sliderMax(320)
             .build());
@@ -598,8 +592,8 @@ public class FOEnchantedGoldCollector extends Module {
 
         stageTimeoutSetting = sgSafety.add(new IntSetting.Builder()
             .name("单阶段超时")
-            .description("同一阶段卡住多少秒后暂停（0 表示不检测）")
-            .defaultValue(20)
+            .description("同一阶段卡住多少秒后暂停（0 表示不检测）；飞行/降落/作业各有自己的失败出口")
+            .defaultValue(120)
             .min(0).max(300)
             .sliderMin(0).sliderMax(120)
             .build());
@@ -616,9 +610,9 @@ public class FOEnchantedGoldCollector extends Module {
     @Override
     public void onActivate() {
         loadStore();
-        state = State.PREPARE;
+        state = State.CHECK;
         stateTicks = 0;
-        statusText = "准备中";
+        statusText = "装备检查";
         cities = List.of();
         currentCity = null;
         currentChest = null;
@@ -637,7 +631,6 @@ public class FOEnchantedGoldCollector extends Module {
         totemSupplyUnavailable = false;
         needRepairAfterAscent = false;
         pauseAfterAscent = false;
-        surfaceEvaluated = false;
         stationStep = StationStep.NONE;
         stationNeedPack = false;
         stationNeedSupply = false;
@@ -656,6 +649,21 @@ public class FOEnchantedGoldCollector extends Module {
         repairModeB = false;
         repairTriedFallback = false;
         repairThenSelect = false;
+        // 上一轮残留的飞行/补给中间变量全部归零，避免开模块第一 tick 就按旧数据跑
+        legTicks = 0;
+        hoverTicks = 0;
+        dropTicks = 0;
+        supplySpot = null;
+        glideFailTicks = 0;
+        glideRecoverTicks = 0;
+        glideRecovering = false;
+        landingRecover = false;
+        recoverStageTick = 0;
+        recoverCount = 0;
+        landingFailures = 0;
+        climbing = false;
+        firstFireworkDone = false;
+        smoothedPitch = 0f;
         info("启动：目标 " + targetApplesSetting.get() + " 个附魔金苹果。");
     }
 
@@ -743,32 +751,36 @@ public class FOEnchantedGoldCollector extends Module {
         }
 
         stateTicks++;
+        // legTicks 只在一整段飞行里累加：起飞→巡航→盘旋→落点算同一程，换目标才清零
+        if (state == State.TAKEOFF || state == State.CRUISE
+            || state == State.HOVER || state == State.DROP) {
+            legTicks++;
+        }
         if (stateTicks % 5 == 0) updateStatusWidgets();
+        // 只给可以「原地等」的状态做超时；飞行/作业段各有自己的失败出口
         if (stageTimeoutSetting.get() > 0
             && stateTicks > stageTimeoutSetting.get() * 20
-            && state != State.SELECT_CITY && state != State.FLY && state != State.ARRIVE
-            && state != State.PREP_AHEAD && state != State.SHAFT_PRECHECK
-            && state != State.SHAFT_DIG && state != State.LOOT
-            && state != State.ASCEND && state != State.STATION && state != State.REPAIR) {
+            && (state == State.CHECK || state == State.NEXT_TARGET
+                || state == State.DECIDE)) {
             pause("阶段 " + statusText + " 超时，已暂停");
             return;
         }
 
         try {
             switch (state) {
-                case PREPARE -> onPrepare();
-                case SELECT_CITY -> onSelectCity();
-                case FLY -> onFly();
-                case ARRIVE -> onArrive();
-                case PREP_AHEAD -> onPrepAhead();
-                case SHAFT_PRECHECK -> onShaftPrecheck();
-                case SHAFT_DIG -> onShaftDig();
+                case CHECK -> onCheck();
+                case TAKEOFF -> onTakeoff();
+                case CRUISE -> onCruise();
+                case HOVER -> onHover();
+                case DROP -> onDrop();
+                case DIG -> onDig();
                 case LOOT -> onLoot();
                 case ASCEND -> onAscend();
-                case SURFACE_STOP -> onSurfaceStop();
-                case STATION -> onStation();
+                case DECIDE -> onDecide();
+                case SUPPLY_LANDING -> onSupplyLanding();
+                case STORAGE -> onStation();
                 case REPAIR -> onRepair();
-                case NEXT -> onNext();
+                case NEXT_TARGET -> onNextTarget();
                 default -> {
                 }
             }
@@ -781,7 +793,8 @@ public class FOEnchantedGoldCollector extends Module {
 
     // ==================== 主流程 ====================
 
-    private void onPrepare() {
+    /** 开启后只做一次装备体检，过了就直接起飞，不再在地面等搜索。 */
+    private void onCheck() {
         if (mc.world.getRegistryKey() != World.OVERWORLD) {
             pause("请在主世界使用附魔金采集（古城只生成在主世界）");
             return;
@@ -848,21 +861,25 @@ public class FOEnchantedGoldCollector extends Module {
                 return;
             }
         }
-        info("装备检查通过，开始读取古城标记。");
-        state = State.SELECT_CITY;
-        stateTicks = 0;
-        statusText = "选城";
+        if (currentChest == null && !resolveTarget()) return;
+        info("装备检查通过，直接起飞。");
+        beginTakeoff();
     }
 
-    private void onSelectCity() {
+    /**
+     * 挑一个当前目标箱：优先本城肥箱，其次换城，最后重读标记。
+     *
+     * @return true 表示 currentChest 已就绪，可以起飞
+     */
+    private boolean resolveTarget() {
         if (searchModule.isSearching() || searchModule.hasPendingResults()) {
             statusText = "等待古城搜索";
-            return;
+            return false;
         }
         String scope = scope();
         if (scope == null) {
             pause("当前没有世界作用域");
-            return;
+            return false;
         }
         List<AncientChestStore.Mark> marks = searchModule.currentMarks();
         List<AncientChestStore.Mark> targets = EnchantedGoldCityLogic.filterTargets(marks, m ->
@@ -877,7 +894,7 @@ public class FOEnchantedGoldCollector extends Module {
                 info("没有可用附魔金标记，触发一次古城搜索。");
                 searchModule.startAutoSearch();
                 statusText = "等待古城搜索";
-                return;
+                return false;
             }
             if (autoSearchRequested) {
                 searchWaitTicks++;
@@ -886,30 +903,29 @@ public class FOEnchantedGoldCollector extends Module {
                 } else {
                     statusText = "等待古城搜索";
                 }
-                return;
+                return false;
             }
             info("没有可处理的附魔金标记，任务结束。");
             state = State.DONE;
             statusText = "完成";
-            return;
+            return false;
         }
 
-        cities = EnchantedGoldCityLogic.sortedByDistance(
-            EnchantedGoldCityLogic.groupCities(EnchantedGoldCityLogic.distinct(targets), 128),
-            mc.player.getX(), mc.player.getZ());
         if (cities.isEmpty()) {
-            pause("目标聚类为空");
-            return;
+            cities = EnchantedGoldCityLogic.sortedByDistance(
+                EnchantedGoldCityLogic.groupCities(EnchantedGoldCityLogic.distinct(targets), 128),
+                mc.player.getX(), mc.player.getZ());
+            if (cities.isEmpty()) {
+                pause("目标聚类为空");
+                return false;
+            }
+            cityIndex = 0;
+            currentCity = cities.get(0);
+            openedInCity = 0;
+            fakeCityFailures = 0;
         }
-        currentCity = cities.get(0);
-        cityIndex = 0;
-        openedInCity = 0;
-        fakeCityFailures = 0;
-        if (!pickChestInCity()) {
-            rotateToNextCity();
-            return;
-        }
-        beginFlight();
+        if (pickChestInCity()) return true;
+        return advanceCity();
     }
 
     /** 在当前城里挑离玩家最近、未开、未拉黑的箱子。 */
@@ -936,19 +952,12 @@ public class FOEnchantedGoldCollector extends Module {
         return true;
     }
 
-    private void rotateToNextCity() {
-        if (stationPending) {
-            landForStop = true;
-            afterStopState = State.NEXT;
-            state = State.SURFACE_STOP;
-            stateTicks = 0;
-            statusText = "先完成停靠";
-            return;
-        }
+    /** 换下一座城；返回 true 表示已经选好箱子。 */
+    private boolean advanceCity() {
         if (cities == null || cities.isEmpty()) {
             state = State.DONE;
             statusText = "完成";
-            return;
+            return false;
         }
         // 用循环而不是递归：搜索半径大时城市可能有上百座，
         // 全是没有可用箱子的城时递归会一路压栈。
@@ -961,38 +970,28 @@ public class FOEnchantedGoldCollector extends Module {
                     searchWaitTicks = 0;
                     cities = List.of();
                     currentCity = null;
+                    currentChest = null;
                     info("首批城市跑完，重读标记重新聚类（第 " + rescanAttempts + "/3 次）。");
-                    state = State.SELECT_CITY;
-                    stateTicks = 0;
                     statusText = "重新搜城";
-                    return;
+                    state = State.CHECK;
+                    stateTicks = 0;
+                    return false;
                 }
                 info("所有城市都处理完了，任务结束。");
                 state = State.DONE;
                 statusText = "完成";
-                return;
+                return false;
             }
             currentCity = cities.get(cityIndex);
             openedInCity = 0;
             fakeCityFailures = 0;
             fakeCityBlacklistPending = false;
-            if (pickChestInCity()) {
-                beginFlight();
-                return;
-            }
+            if (pickChestInCity()) return true;
         }
     }
 
-    private void beginFlight() {
-        if (stationPending) {
-            // 停靠没做完：先落地把停靠跑完，再飞
-            landForStop = true;
-            afterStopState = State.NEXT;
-            state = State.SURFACE_STOP;
-            stateTicks = 0;
-            statusText = "先完成停靠";
-            return;
-        }
+    /** 起飞：这一程的飞行变量全部重置，不继承上一程。 */
+    private void beginTakeoff() {
         if (currentChest == null) {
             state = State.DONE;
             return;
@@ -1012,46 +1011,27 @@ public class FOEnchantedGoldCollector extends Module {
         landingRecover = false;
         recoverStageTick = 0;
         recoverCount = 0;
+        landingFailures = 0;
+        legTicks = 0;
+        hoverTicks = 0;
+        dropTicks = 0;
         smoothedPitch = mc.player.getPitch();
-
-        if (mc.player.isGliding()) {
-            // 出井后还没到拉升高度：-85° 垂直顶上去；已经够高就直接 p40 巡航
-            flightPhase = mc.player.getY() < riseHeightSetting.get()
-                ? FlightPhase.SHAFT_CLIMB : FlightPhase.FLYING;
-        } else {
-            flightPhase = FlightPhase.RISING;
-        }
-        state = State.FLY;
+        state = State.TAKEOFF;
         stateTicks = 0;
-        statusText = "飞向目标";
+        statusText = "起飞";
         info("目标箱已选定，水平距离 "
             + (int) Math.sqrt(horizontalDistanceSq(flightTargetX, flightTargetZ)) + " 格。");
     }
 
-    private void onFly() {
-        flightTicksTotal++;
-        if (flightTicksTotal > 20 * 600) {
-            pause("飞行超过 10 分钟仍未到达，已暂停");
+    /** 起飞段：-85° 垂直上冲，不转视角，到拉升高度转巡航。 */
+    private void onTakeoff() {
+        if (legTicks > 20 * 60) {
+            pause("起飞 60 秒仍未到拉升高度，已暂停");
             return;
         }
-        if (stateTicks % 20 == 0 && countFireworks() < 4
-            && flightPhase != FlightPhase.LANDING) {
-            warning("烟花剩余 " + countFireworks() + " 发，就近迫降补给。");
+        if (stateTicks % 20 == 0 && countFireworks() < 4) {
+            warning("烟花剩余 " + countFireworks() + " 发，先落地补给。");
             enterLowFuelLanding();
-            return;
-        }
-        switch (flightPhase) {
-            case RISING -> flyRising();
-            case SHAFT_CLIMB -> flyShaftClimb();
-            case FLYING -> flyFlying();
-            case LANDING -> flyLanding();
-        }
-    }
-
-    /** 地面起飞：头顶开阔才起跳，展翅后一路顶到拉升高度。 */
-    private void flyRising() {
-        if (stateTicks > 400) {
-            pause("起飞失败：没穿鞘翅或没有烟花");
             return;
         }
         if (!mc.player.isGliding()) {
@@ -1076,7 +1056,6 @@ public class FOEnchantedGoldCollector extends Module {
             }
             return;
         }
-
         // 已展翅：首发立即打，之后按烟花间隔顶到拉升高度
         if (!firstFireworkDone) {
             useFirework();
@@ -1086,46 +1065,32 @@ public class FOEnchantedGoldCollector extends Module {
             useFirework();
             lastFireworkTick = stateTicks;
         }
-        // 起飞段整段不转视角，垂直上冲；到 300 后才由巡航段转向目标
         mc.player.setPitch(-85.0f);
         mc.options.forwardKey.setPressed(true);
         if (mc.player.getY() >= riseHeightSetting.get()) {
-            flightPhase = FlightPhase.FLYING;
+            state = State.CRUISE;
             stateTicks = 0;
             statusText = "巡航";
         }
     }
 
-    /** 出井后：-85° 近乎垂直，靠烟花一路顶到拉升高度，中途不做水平巡航。 */
-    private void flyShaftClimb() {
-        if (!mc.player.isGliding()) {
-            if (stateTicks % 4 == 0) sendStartGliding();
-            if (stateTicks % 20 == 0) useFirework();
-            rotateTo(yawTo(flightTargetX, flightTargetZ), -85.0f);
-            mc.options.forwardKey.setPressed(true);
+    /** P40 巡航：低处抬头、高处低头、中间俯冲；离目标 12 格转盘旋。 */
+    private void onCruise() {
+        if (legTicks > 20 * 60 * 5) {
+            warning("本程飞了 5 分钟还没到，拉黑当前箱。");
+            blacklistCurrentChest(EnchantedGoldStore.REASON_UNREACHABLE);
             return;
         }
-        rotateTo(yawTo(flightTargetX, flightTargetZ), -85.0f);
-        mc.options.forwardKey.setPressed(true);
-        if (fireworkCooldown > 0) fireworkCooldown--;
-        if (fireworkCooldown == 0) {
-            useFirework();
-            fireworkCooldown = fireworkTicks();
+        if (stateTicks % 20 == 0 && countFireworks() < 4) {
+            warning("烟花剩余 " + countFireworks() + " 发，先落地补给。");
+            enterLowFuelLanding();
+            return;
         }
-        if (mc.player.getY() >= riseHeightSetting.get()) {
-            flightPhase = FlightPhase.FLYING;
-            stateTicks = 0;
-            statusText = "巡航";
-        }
-    }
-
-    /** p40 巡航：230 以下才抬头，300 以上才停抬，中间一律 37.72° 俯冲。 */
-    private void flyFlying() {
         if (!mc.player.isGliding()) {
             if (mc.player.isOnGround()) {
-                // 半路落地：重新起飞
+                // 半路落地：原地重新起飞
                 firstFireworkDone = false;
-                flightPhase = FlightPhase.RISING;
+                state = State.TAKEOFF;
                 stateTicks = 0;
                 return;
             }
@@ -1165,91 +1130,158 @@ public class FOEnchantedGoldCollector extends Module {
         // 巡航攀升不再补烟花，只有掉到最低高度 -15 格以下才兜底一发
         if (autoFireworkBoostSetting.get()
             && FireworkPolicyLogic.shouldBoostHolding(mc.player.getY(),
-                minHeightSetting.get() - 15.0, dist, fireworkBoostCooldown)) {
+                minHeightSetting.get(), dist, fireworkBoostCooldown)) {
             useFirework();
             fireworkBoostCooldown = Math.max(fireworkBoostCooldownSetting.get(), fireworkTicks());
         }
 
-        if (dist <= 3.0) {
-            flightPhase = FlightPhase.LANDING;
+        if (dist <= 12.0) {
+            state = State.HOVER;
             stateTicks = 0;
-            statusText = "进近降落";
+            hoverTicks = 0;
+            statusText = "目标上空盘旋";
         }
     }
 
-    /** 降落：先飞到目标正上方，再快速旋转下降；不再 180° 甩头。 */
-    private void flyLanding() {
+    /** 目标正上方盘旋：半径 2~4 格每刻 35° 快速转圈，边转边压到地表 +6。 */
+    private void onHover() {
+        hoverTicks++;
         double dist = Math.sqrt(horizontalDistanceSq(flightTargetX, flightTargetZ));
-        double dy = mc.player.getY() - landingTargetY;
+        boolean loaded = isChunkLoaded((int) flightTargetX, (int) flightTargetZ);
+        // 区块没加载时 surfaceY 兜底 64，按 64 算高差会一路压到地下
+        double surface = loaded ? surfaceY((int) flightTargetX, (int) flightTargetZ) : mc.player.getY() - 20;
+        double dy = mc.player.getY() - (surface + 6);
 
-        if (mc.player.isOnGround()) {
-            releaseForward();
-            if (dist <= 1.0) {
-                state = State.ARRIVE;
+        if (!mc.player.isGliding()) {
+            if (mc.player.isOnGround()) {
+                firstFireworkDone = false;
+                state = State.TAKEOFF;
                 stateTicks = 0;
-                statusText = "到达检查";
                 return;
             }
-            // 差一点：精确走到箱子正上方一格
-            if (stateTicks % 20 == 1) {
-                PathManagers.get().setAllowBreak(false);
-                PathManagers.get().moveToPrecise(new BlockPos(
-                    (int) flightTargetX, (int) landingTargetY + 1, (int) flightTargetZ));
+            handleGlideFailure();
+            return;
+        }
+        if (hoverTicks > 20 * 90) {
+            warning("盘旋 90 秒没压到落点，拉黑当前箱。");
+            blacklistCurrentChest(EnchantedGoldStore.REASON_UNREACHABLE);
+            return;
+        }
+        if (dist > 3.0) {
+            // 平滑俯冲：先对准目标，俯角按高差给，避免一头扎地
+            mc.player.setYaw(stepAngle(mc.player.getYaw(),
+                yawTo(flightTargetX, flightTargetZ), 8.0f));
+            mc.player.setPitch(dy > 60 ? 35.0f : dy > 25 ? 18.0f : dy > 8 ? 6.0f : 2.0f);
+            mc.options.forwardKey.setPressed(true);
+            return;
+        }
+        // 已到箱子正上方：每刻 35° 快速旋转，边转边往下压
+        mc.player.setYaw(mc.player.getYaw() + 35.0f);
+        mc.player.setPitch(dy > 30 ? 20.0f : dy > 12 ? 12.0f : 5.0f);
+        mc.options.forwardKey.setPressed(true);
+
+        if (dy <= 0) {
+            state = State.DROP;
+            stateTicks = 0;
+            dropTicks = 0;
+            statusText = "垂直落点";
+        }
+    }
+
+    /** 精确落点：俯仰 0，隔刻翻 180° 抵水平速度，垂直落到井口正上方。 */
+    private void onDrop() {
+        dropTicks++;
+        if (currentChest == null) {
+            state = State.NEXT_TARGET;
+            stateTicks = 0;
+            return;
+        }
+        double dx = mc.player.getX() - (currentChest.x() + 0.5);
+        double dz = mc.player.getZ() - (currentChest.z() + 0.5);
+        double off = Math.sqrt(dx * dx + dz * dz);
+        boolean loaded = isChunkLoaded(currentChest.x(), currentChest.z());
+        int surf = loaded ? surfaceY(currentChest.x(), currentChest.z()) : (int) mc.player.getY();
+
+        if (mc.player.isInLava()) {
+            pause("落点在岩浆里，已暂停；请先回到安全地面");
+            return;
+        }
+        if (mc.player.isOnGround()) {
+            releaseForward();
+            PathManagers.get().stop();
+            if (off <= 0.8) {
+                startDig(surf);
+                return;
             }
-            if (stateTicks > 20 * 30) {
+            statusText = "走回井口";
+            if (dropTicks % 20 == 1) {
+                PathManagers.get().setAllowBreak(false);
+                PathManagers.get().moveToPrecise(
+                    new BlockPos(currentChest.x(), surf + 1, currentChest.z()));
+            }
+            if (dropTicks > 20 * 20) {
                 PathManagers.get().setAllowBreak(true);
-                warning("落地后 30 秒没走到目标正上方，按当前位置继续。");
-                state = State.ARRIVE;
-                stateTicks = 0;
+                warning("落地后 20 秒没走回井口，按当前位置开挖。");
+                startDig(surf);
             }
             return;
         }
-
         if (!mc.player.isGliding()) {
             sendStartGliding();
             return;
         }
+        // 正上方：俯仰 0，每 2 刻翻 180°，靠反向抵消水平速度垂直落
+        mc.player.setPitch(0.0f);
+        if (slowFallBoostSetting.get() && dropTicks % 2 == 0) {
+            mc.player.setYaw(mc.player.getYaw() + 180.0f);
+        }
+        releaseForward();
 
-        // 低于降落点 10 格：原地螺旋拉升，不朝反方向飞
-        if (dy < -10) {
-            recoverStageTick++;
-            mc.player.setYaw(mc.player.getYaw() + 35.0f);
-            mc.player.setPitch(-40.0f);
-            mc.options.forwardKey.setPressed(true);
-            if (fireworkCooldown > 0) fireworkCooldown--;
-            if (fireworkCooldown == 0) {
-                useFirework();
-                fireworkCooldown = fireworkTicks();
-            }
-            if (dy >= 8 || recoverStageTick > 400) {
-                recoverStageTick = 0;
-                info("已拉升到降落点上方，重新下降。");
-            }
+        if (mc.player.getY() < surf - 2) {
+            state = State.HOVER;
+            stateTicks = 0;
+            hoverTicks = 0;
+            statusText = "高度掉了，重新盘旋";
             return;
         }
+        if (dropTicks > 20 * 40) {
+            warning("落地 40 秒没落下，拉黑当前箱。");
+            blacklistCurrentChest(EnchantedGoldStore.REASON_UNREACHABLE);
+        }
+    }
 
-        // 还不在正上方：先对中，只前进不急着降
-        if (dist > 1.5) {
-            mc.player.setYaw(stepAngle(mc.player.getYaw(),
-                yawTo(flightTargetX, flightTargetZ), 6.0f));
-            if (dy > 40) {
-                mc.player.setPitch(35.0f);
-            } else if (dy > 10) {
-                mc.player.setPitch(15.0f);
-            } else {
-                mc.player.setPitch(5.0f);
-            }
-            mc.options.forwardKey.setPressed(true);
+    /** 落到井口正上方：建立竖井上下文，做水下城兜底，然后进 DIG。 */
+    private void startDig(int surface) {
+        if (currentChest == null) {
+            state = State.NEXT_TARGET;
             return;
         }
+        shaftColumn = new BlockPos(currentChest.x(), 0, currentChest.z());
+        shaftTopY = surface;
+        shaftChestY = currentChest.y();
+        shaftDigY = surface;
+        lastShaftColumn = shaftColumn;
+        lastShaftTopY = surface;
+        precheckDone = false;
+        precheckVerdict = null;
 
-        // 已在正上方：每刻 35° 快速旋转下降
-        mc.player.setYaw(mc.player.getYaw() + 35.0f);
-        mc.player.setPitch(dy > 8 ? 25.0f : 10.0f);
-        mc.options.forwardKey.setPressed(true);
-        if (dy < 3 && mc.player.getVelocity().y < -1.2) {
-            mc.player.setPitch(0.0f);
+        boolean[] column = sampleFluidColumn(
+            currentChest.x(), currentChest.y() + 1, surface, currentChest.z());
+        if (abandonUnderwaterSetting.get() && FluidColumnLogic.isUnderwaterCity(column)) {
+            if (currentCity != null) {
+                store.blacklistCity(scope(), currentCity.centerX(), currentCity.centerZ(),
+                    EnchantedGoldStore.REASON_UNDERWATER_CITY);
+                saveStore();
+            }
+            warning("目标上方整列被水淹，判定水下古城，整城放弃。");
+            currentChest = null;
+            state = State.NEXT_TARGET;
+            stateTicks = 0;
+            return;
         }
+        state = State.DIG;
+        stateTicks = 0;
+        statusText = "井道预检";
     }
 
     /** 滑翔意外中断：前 20 刻每 4 刻重发，之后抬头 + 烟花恢复，200 刻不行就停。 */
@@ -1316,133 +1348,15 @@ public class FOEnchantedGoldCollector extends Module {
         return true;
     }
 
-    /** 烟花不够了：改降落到最近的安全地面。 */
+    /** 烟花不够了：改降到离本次下降井 8 格外的平地补给。 */
     private void enterLowFuelLanding() {
-        BlockPos safe = findSafeLandingSpot();
-        if (safe != null) {
-            flightTargetX = safe.getX() + 0.5;
-            flightTargetZ = safe.getZ() + 0.5;
-            landingTargetY = safe.getY();
-        } else {
-            landingTargetY = surfaceY((int) flightTargetX, (int) flightTargetZ);
-        }
-        flightPhase = FlightPhase.LANDING;
+        BlockPos safe = findStationSpot(shaftColumn);
+        if (safe == null) safe = findSafeLandingSpot();
+        supplySpot = safe;
         landingRecover = false;
+        state = State.SUPPLY_LANDING;
         stateTicks = 0;
-        statusText = "烟花不足，就近迫降";
-    }
-
-    private void onArrive() {
-        if (mc.player.isInLava()) {
-            pause("落点在岩浆里，已暂停；请先回到安全地面");
-            return;
-        }
-        if (mc.player.isTouchingWater() || !mc.player.isOnGround()) {
-            if (mc.player.isTouchingWater() && stateTicks % 40 == 1) {
-                if (landingFailures >= landingRetriesSetting.get()) {
-                    pause("落点在水里，且多次找不到安全地面");
-                    return;
-                }
-                BlockPos safe = findSafeLandingSpot();
-                landingFailures++;
-                if (safe != null) {
-                    statusText = "离开水域";
-                    PathManagers.get().moveToPrecise(safe);
-                }
-            }
-            return;
-        }
-        landingFailures = 0;
-        if (currentChest == null) {
-            state = State.NEXT;
-            return;
-        }
-        if (!isChunkLoaded(currentChest.x(), currentChest.z())) {
-            statusText = "等待区块加载";
-            return;
-        }
-        if (isWardenNear()) {
-            pause("监守者进入 " + wardenDistanceSetting.get() + " 格范围，暂停作业");
-            return;
-        }
-
-        // 落点必须对准箱子正上方：井就开在这里，偏了就用 Baritone 走回来
-        double dx = mc.player.getX() - (currentChest.x() + 0.5);
-        double dz = mc.player.getZ() - (currentChest.z() + 0.5);
-        double offSq = dx * dx + dz * dz;
-        if (offSq > 2.25) {
-            statusText = "对准箱子上方";
-            if (stateTicks % 20 == 1) {
-                PathManagers.get().setAllowBreak(false);
-                PathManagers.get().moveToPrecise(
-                    new BlockPos(currentChest.x(), surfaceY(currentChest.x(), currentChest.z()) + 1,
-                        currentChest.z()));
-            }
-            if (stateTicks > 20 * 20) {
-                PathManagers.get().setAllowBreak(true);
-                blacklistCurrentChest(EnchantedGoldStore.REASON_UNREACHABLE);
-            }
-            return;
-        }
-        PathManagers.get().stop();
-        PathManagers.get().setAllowBreak(false);
-
-        shaftColumn = new BlockPos(currentChest.x(), 0, currentChest.z());
-        shaftTopY = surfaceY(currentChest.x(), currentChest.z());
-        shaftChestY = currentChest.y();
-        shaftDigY = shaftTopY;
-        lastShaftColumn = shaftColumn;
-        lastShaftTopY = shaftTopY;
-        precheckDone = false;
-        precheckVerdict = null;
-
-        // 水下古城：整列水淹直接整城放弃（5 列预检也会抓水，这里是兜底）
-        int top = shaftTopY;
-        boolean[] column = sampleFluidColumn(currentChest.x(), currentChest.y() + 1, top, currentChest.z());
-        if (abandonUnderwaterSetting.get() && FluidColumnLogic.isUnderwaterCity(column)) {
-            if (currentCity != null) {
-                store.blacklistCity(scope(), currentCity.centerX(), currentCity.centerZ(),
-                    EnchantedGoldStore.REASON_UNDERWATER_CITY);
-                saveStore();
-            }
-            warning("目标上方整列被水淹，判定水下古城，整城放弃。");
-            rotateToNextCity();
-            return;
-        }
-
-        state = State.PREP_AHEAD;
-        stateTicks = 0;
-        statusText = "落地后处理";
-    }
-
-    /** 到目标落地后：先存盒、再修鞘翅、最后补给；都不需要就 0 tick 跳过。 */
-    private void onPrepAhead() {
-        if (stateTicks == 1) {
-            int packThreshold = Math.max(1, packThresholdSetting.get());
-            boolean pack = autoPackSetting.get() && PackGateLogic.shouldPack(countApples(), packThreshold);
-            boolean repair = autoRepairSetting.get() && elytraNeedsRepair();
-            boolean supply = (autoSupplyBottlesSetting.get() && countBottles() < minBottlesSetting.get())
-                || countFireworks() < minFireworksSetting.get()
-                || (countTotems() < minTotemsSetting.get() && !totemSupplyUnavailable)
-                || !hasEnoughFood();
-            if (pack || supply) {
-                stationNeedPack = pack;
-                stationNeedSupply = supply;
-                afterStopState = State.SHAFT_PRECHECK;
-                startStation();
-                return;
-            }
-            if (repair) {
-                afterStopState = State.SHAFT_PRECHECK;
-                state = State.REPAIR;
-                stateTicks = 0;
-                statusText = "修复鞘翅";
-                return;
-            }
-        }
-        state = State.SHAFT_PRECHECK;
-        stateTicks = 0;
-        statusText = "井道预检";
+        statusText = "烟花不足，落地补给";
     }
 
     /** 扫一列：从井口地表到箱子层，返回最严重的阻断类型。 */
@@ -1479,16 +1393,18 @@ public class FOEnchantedGoldCollector extends Module {
         return new ShaftPrecheckLogic.ColumnScan(worst, worstY);
     }
 
-    /** 挖之前一次性扫 5 列：正下方 + 前后左右，见流体/不可破/尖啸体就拉黑该箱。 */
-    private void onShaftPrecheck() {
+    /** 井道：先一次性 5 列预检，通过后 1×1 一路下挖到箱子正上方一格。 */
+    private void onDig() {
         if (currentChest == null || shaftColumn == null) {
-            state = State.NEXT;
+            state = State.NEXT_TARGET;
+            stateTicks = 0;
             return;
         }
         if (!isChunkLoaded(shaftColumn.getX(), shaftColumn.getZ())) {
             statusText = "等待区块加载";
             return;
         }
+        // 第一步：5 列预检只做一次，见流体/不可破/尖啸体直接拉黑这个箱子
         if (!precheckDone) {
             precheckDone = true;
             precheckVerdict = ShaftPrecheckLogic.evaluate(
@@ -1505,21 +1421,10 @@ public class FOEnchantedGoldCollector extends Module {
                 blacklistCurrentChest(reason);
                 return;
             }
+            statusText = "下挖竖井（箱子正上方）";
         }
-        shaftDigY = shaftTopY;
-        state = State.SHAFT_DIG;
-        stateTicks = 0;
-        statusText = "下挖竖井（箱子正上方）";
-    }
 
-    private void onShaftDig() {
-        if (currentChest == null || shaftColumn == null) {
-            state = State.NEXT;
-            return;
-        }
         int chestY = currentChest.y();
-
-        // 到箱子正上方一格就停手，绝不挖箱子
         if (mc.player.getBlockY() <= chestY + 1 && mc.player.isOnGround()) {
             releaseForward();
             PathManagers.get().stop();
@@ -1530,21 +1435,28 @@ public class FOEnchantedGoldCollector extends Module {
             statusText = "开箱";
             return;
         }
-
         if (stateTicks % 40 == 0 && isWardenNear()) {
-            abortShaft("监守者靠近", false, EnchantedGoldStore.REASON_NO_SAFE_MOUTH);
+            abortShaft("监守者靠近", false, EnchantedGoldStore.REASON_WARDEN);
             return;
         }
         if (mc.player.isTouchingWater() || mc.player.isInLava()) {
             abortShaft("井内已经进水/岩浆", true, EnchantedGoldStore.REASON_SHAFT_FLUID);
             return;
         }
-
-        // 严格 1×1：偏出箱子 X/Z 就先用前进键回到井中心
+        // 严格 1×1：偏出箱子 X/Z 就先自己走回井中心，走不回去就用寻路，再不行拉黑
         if (mc.player.getBlockX() != shaftColumn.getX() || mc.player.getBlockZ() != shaftColumn.getZ()) {
             statusText = "回到井中心";
-            mc.player.setYaw(yawTo(shaftColumn.getX() + 0.5, shaftColumn.getZ() + 0.5));
-            mc.options.forwardKey.setPressed(true);
+            if (stateTicks < 20 * 8) {
+                mc.player.setYaw(yawTo(shaftColumn.getX() + 0.5, shaftColumn.getZ() + 0.5));
+                mc.options.forwardKey.setPressed(true);
+            } else if (stateTicks == 20 * 8) {
+                PathManagers.get().setAllowBreak(false);
+                PathManagers.get().moveToPrecise(new BlockPos(
+                    shaftColumn.getX(), Math.max(mc.player.getBlockY(), shaftTopY - 1), shaftColumn.getZ()));
+            } else if (stateTicks > 20 * 20) {
+                PathManagers.get().setAllowBreak(true);
+                blacklistCurrentChest(EnchantedGoldStore.REASON_UNREACHABLE);
+            }
             return;
         }
         releaseForward();
@@ -1604,11 +1516,13 @@ public class FOEnchantedGoldCollector extends Module {
 
     private void onLoot() {
         if (stateTicks % 20 == 0 && isWardenNear()) {
-            pause("开箱时监守者进入安全距离，已暂停");
+            // 全自动：不在这儿等死，直接放弃这个箱子升井换目标
+            blacklistCurrentChest(EnchantedGoldStore.REASON_WARDEN);
             return;
         }
         if (currentChest == null) {
-            state = State.NEXT;
+            state = State.NEXT_TARGET;
+            stateTicks = 0;
             return;
         }
         BlockPos chestPos = resolveChestPos();
@@ -1722,31 +1636,17 @@ public class FOEnchantedGoldCollector extends Module {
             return;
         }
         if (shaftColumn == null) {
-            state = State.NEXT;
+            state = State.NEXT_TARGET;
             stateTicks = 0;
             return;
         }
 
-        // 出井：井口地表 +6 格才算真正出来，之后由飞行段 -85° 继续顶到拉升高度
+        // 出井：井口地表 +6 格才算真正出来，然后交给起飞段继续顶到拉升高度
         if (mc.player.getY() >= shaftTopY + 6) {
             releaseForward();
-            int packThreshold = Math.max(1, packThresholdSetting.get());
-            boolean needStop = autoPackSetting.get() && PackGateLogic.shouldPack(countApples(), packThreshold);
-            needStop |= autoRepairSetting.get() && elytraNeedsRepair();
-            needStop |= autoSupplyBottlesSetting.get() && countBottles() < minBottlesSetting.get();
-            needStop |= countFireworks() < minFireworksSetting.get();
-            needStop |= countTotems() < minTotemsSetting.get() && !totemSupplyUnavailable;
-            needStop |= !hasEnoughFood();
-            if (needStop) {
-                landForStop = true;
-                afterStopState = State.NEXT;
-                state = State.SURFACE_STOP;
-                statusText = "落地停靠";
-            } else {
-                state = State.NEXT;
-                statusText = "空中转场";
-            }
+            state = State.DECIDE;
             stateTicks = 0;
+            statusText = "判断下一步";
             return;
         }
 
@@ -1800,111 +1700,137 @@ public class FOEnchantedGoldCollector extends Module {
         }
     }
 
-    private void onSurfaceStop() {
-        if (!mc.player.isOnGround()) {
-            if (landForStop) {
-                // 出井时已经离井口 6 格以上，小俯角前进缓降即可
-                mc.player.setPitch(15.0f);
-                mc.options.forwardKey.setPressed(true);
-            }
-            return;
-        }
-        releaseForward();
-        PathManagers.get().stop();
+    /** 这一次落地要做什么：存盒 / 补物资 / 修装备，全是纯判断。 */
+    private ResupplyGateLogic.Need resupplyNeed() {
+        return ResupplyGateLogic.decide(
+            autoPackSetting.get(), countApples(), packThresholdSetting.get(),
+            autoSupplyBottlesSetting.get(), countBottles(), minBottlesSetting.get(),
+            countFireworks(), minFireworksSetting.get(),
+            countTotems(), minTotemsSetting.get(), totemSupplyUnavailable,
+            hasEnoughFood(),
+            autoRepairSetting.get() && elytraNeedsRepair());
+    }
 
+    /** 出井后的分支口：要存盒/修鞘翅/补物资就落地，不然直接飞下一个。 */
+    private void onDecide() {
         if (pauseAfterAscent) {
             pauseAfterAscent = false;
             pause("竖井/通道遇到流体，已安全升井；按设置未拉黑，任务暂停");
             return;
         }
-        if (fakeCityBlacklistPending) {
-            fakeCityBlacklistPending = false;
-            if (currentCity != null) {
-                store.blacklistCity(scope(), currentCity.centerX(), currentCity.centerZ(),
-                    EnchantedGoldStore.REASON_FAKE_CITY);
-                saveStore();
-                warning("同一座城连续 3 个目标失真，判定假城，整城拉黑。");
-            }
-            fakeCityFailures = 0;
-            landForStop = false;
-            rotateToNextCity();
+        if (resupplyNeed().shouldLand()) {
+            enterLowFuelLanding();
             return;
         }
-        if (!landForStop) {
-            state = afterStopState;
-            stateTicks = 0;
-            return;
-        }
-
-        int packThreshold = Math.max(1, packThresholdSetting.get());
-        boolean pack = autoPackSetting.get() && PackGateLogic.shouldPack(countApples(), packThreshold);
-        boolean supply = (autoSupplyBottlesSetting.get() && countBottles() < minBottlesSetting.get())
-            || countFireworks() < minFireworksSetting.get()
-            || (countTotems() < minTotemsSetting.get() && !totemSupplyUnavailable)
-            || !hasEnoughFood();
-        boolean repair = autoRepairSetting.get() && elytraNeedsRepair();
-
-        landForStop = false;
-        if (pack || supply) {
-            stationNeedPack = pack;
-            stationNeedSupply = supply;
-            startStation();
-            return;
-        }
-        if (repair) {
-            state = State.REPAIR;
-            stateTicks = 0;
-            statusText = "修复鞘翅";
-            return;
-        }
-        state = afterStopState;
+        state = State.NEXT_TARGET;
         stateTicks = 0;
+        statusText = "前往下一个";
     }
 
-    private void onNext() {
-        afterStopState = State.NEXT;
-        if (totalCollected >= targetApplesSetting.get()) {
-            if (autoPackSetting.get() && countApples() > 0
-                && PackGateLogic.shouldPack(countApples(), packThresholdSetting.get()) && !landForStop) {
-                landForStop = true;
-                afterStopState = State.DONE;
-                state = State.SURFACE_STOP;
-                stateTicks = 0;
-                statusText = "收工存盒";
+    /** 落地补给：落到离本次下降井 8 格外的平地，落地后再决定存盒/修鞘翅/补物资。 */
+    private void onSupplyLanding() {
+        if (mc.player.isOnGround()) {
+            releaseForward();
+            PathManagers.get().stop();
+            landingFailures = 0;
+            if (pauseAfterAscent) {
+                pauseAfterAscent = false;
+                pause("竖井/通道遇到流体，已安全升井；按设置未拉黑，任务暂停");
                 return;
             }
+            if (fakeCityBlacklistPending) {
+                fakeCityBlacklistPending = false;
+                if (currentCity != null) {
+                    store.blacklistCity(scope(), currentCity.centerX(), currentCity.centerZ(),
+                        EnchantedGoldStore.REASON_FAKE_CITY);
+                    saveStore();
+                    warning("同一座城连续 3 个目标失真，判定假城，整城拉黑。");
+                }
+                fakeCityFailures = 0;
+                currentChest = null;
+                state = State.NEXT_TARGET;
+                stateTicks = 0;
+                return;
+            }
+            ResupplyGateLogic.Need need = resupplyNeed();
+            if (need.needsStorage()) {
+                stationNeedPack = need.pack();
+                stationNeedSupply = need.supply();
+                startStation();
+                return;
+            }
+            if (need.repair()) {
+                state = State.REPAIR;
+                stateTicks = 0;
+                statusText = "修复鞘翅";
+                return;
+            }
+            state = State.NEXT_TARGET;
+            stateTicks = 0;
+            return;
+        }
+
+        if (mc.player.isInLava()) {
+            pause("补给落点在岩浆里，已暂停；请先回到安全地面");
+            return;
+        }
+        if (mc.player.isTouchingWater()) {
+            if (stateTicks % 40 == 1) {
+                BlockPos safe = findSafeLandingSpot();
+                if (safe != null) {
+                    statusText = "离开水域";
+                    PathManagers.get().moveTo(safe, false);
+                }
+            }
+            if (stateTicks > 20 * 60) pause("补给点落进水里，1 分钟没能上岸");
+            return;
+        }
+        if (!mc.player.isGliding()) {
+            if (stateTicks % 4 == 0) sendStartGliding();
+            return;
+        }
+        // 缓降：远了对准 + 压俯角，近了抬头垂直落
+        double dist = supplySpot == null ? 0
+            : Math.sqrt(Math.pow(supplySpot.getX() + 0.5 - mc.player.getX(), 2)
+                + Math.pow(supplySpot.getZ() + 0.5 - mc.player.getZ(), 2));
+        double dy = supplySpot == null ? 0 : mc.player.getY() - supplySpot.getY();
+        if (supplySpot != null && dist > 3.0) {
+            mc.player.setYaw(stepAngle(mc.player.getYaw(),
+                yawTo(supplySpot.getX() + 0.5, supplySpot.getZ() + 0.5), 8.0f));
+            mc.player.setPitch(dy > 40 ? 30.0f : dy > 12 ? 12.0f : 4.0f);
+            mc.options.forwardKey.setPressed(true);
+        } else {
+            mc.player.setPitch(0.0f);
+            releaseForward();
+            if (stateTicks % 2 == 0) mc.player.setYaw(mc.player.getYaw() + 180.0f);
+        }
+        if (stateTicks > 20 * 120) {
+            pause("落地补给 2 分钟没落下来，已暂停");
+        }
+    }
+
+    /** 空中转场：换城或换箱子，然后直接起飞，全程不主动落地。 */
+    private void onNextTarget() {
+        if (totalCollected >= targetApplesSetting.get()) {
             info("任务完成：共取到 " + totalCollected + " 个附魔金苹果。");
             state = State.DONE;
             statusText = "完成";
             return;
         }
+        currentChest = null;
         if (openedInCity >= maxChestsPerCitySetting.get()) {
-            rotateToNextCity();
+            if (advanceCity()) beginTakeoff();
             return;
         }
         if (pickChestInCity()) {
-            beginFlight();
+            beginTakeoff();
             return;
         }
-        rotateToNextCity();
+        if (advanceCity()) beginTakeoff();
     }
     // ==================== 地表停靠：存盒 / 补给 ====================
 
     private void startStation() {
-        // 停靠点离本次下降井至少 8 格，别在井口旁边动土
-        if (shaftColumn != null && stateTicks < 20 * 20) {
-            double dx = mc.player.getX() - (shaftColumn.getX() + 0.5);
-            double dz = mc.player.getZ() - (shaftColumn.getZ() + 0.5);
-            if (dx * dx + dz * dz < 64.0) {
-                BlockPos spot = findStationSpot(shaftColumn);
-                if (spot != null && !PathManagers.get().isPathing()) {
-                    statusText = "走开 8 格再停靠";
-                    PathManagers.get().moveTo(spot, false);
-                }
-                return;
-            }
-        }
-        stationPending = true;
         stationFinishChecks = 0;
         supplyTakenCount = 0;
         stationStep = StationStep.PLACE_EC;
@@ -1919,7 +1845,7 @@ public class FOEnchantedGoldCollector extends Module {
         stationBoxPos = null;
         stationBoxSlot = -1;
         stationFromEc = storageModeSetting.get() == StorageMode.ENDER_CHEST;
-        state = State.STATION;
+        state = State.STORAGE;
         stateTicks = 0;
         statusText = "地表停靠";
     }
@@ -2682,7 +2608,6 @@ public class FOEnchantedGoldCollector extends Module {
             pause("存盒或末影箱连续 3 次没收回，已暂停");
             return;
         }
-        stationPending = false;
         stationStep = StationStep.NONE;
         if (stationNeedSupply && !totemSupplyUnavailable
             && countTotems() < minTotemsSetting.get()) {
@@ -2705,14 +2630,18 @@ public class FOEnchantedGoldCollector extends Module {
         // 但这次一个都没装进去就别再循环了，否则会无限「继续装盒」
         if (autoPackSetting.get() && PackGateLogic.shouldPack(countApples(), packThresholdSetting.get())
             && countApples() < stationPackBefore) {
-            state = State.SURFACE_STOP;
-            stateTicks = 0;
-            surfaceEvaluated = false;
             statusText = "继续装盒";
+            startStation();
             return;
         }
-        state = afterStopState;
-        afterStopState = State.NEXT;
+        if (totalCollected >= targetApplesSetting.get()) {
+            info("任务完成：共取到 " + totalCollected + " 个附魔金苹果。");
+            state = State.DONE;
+            stateTicks = 0;
+            statusText = "完成";
+            return;
+        }
+        state = State.NEXT_TARGET;
         stateTicks = 0;
         statusText = "下一个目标";
     }
@@ -2721,7 +2650,8 @@ public class FOEnchantedGoldCollector extends Module {
 
     private void onRepair() {
         if (!autoRepairSetting.get()) {
-            state = State.NEXT;
+            state = State.NEXT_TARGET;
+            stateTicks = 0;
             return;
         }
         if (stateTicks == 1) {
@@ -2867,9 +2797,10 @@ public class FOEnchantedGoldCollector extends Module {
         if (repairThenSelect) {
             repairThenSelect = false;
             info("起飞前修复完成，投瓶 " + repairUsed + " 个。");
-            state = State.SELECT_CITY;
+            // 这时还没选目标，不能直接进 NEXT_TARGET，否则会判定「没城了」直接收工
+            state = State.CHECK;
             stateTicks = 0;
-            statusText = "选城";
+            statusText = "选目标";
             return;
         }
         String result = switch (next) {
@@ -2880,8 +2811,7 @@ public class FOEnchantedGoldCollector extends Module {
             case CONTINUE -> "继续";
         };
         info("本次修复投瓶 " + repairUsed + " 个（" + result + "）。");
-        state = afterStopState;
-        afterStopState = State.NEXT;
+        state = State.NEXT_TARGET;
         stateTicks = 0;
         statusText = "下一个目标";
     }
@@ -3021,8 +2951,11 @@ public class FOEnchantedGoldCollector extends Module {
         boolean east = isFluid(digPos.east());
         int look = fluidLookaheadSetting.get();
         boolean[] ahead = new boolean[Math.max(0, look)];
+        // 井只挖到箱子正上方一格：箱子本身和下面两格的流体永远挖不到，不能算风险
+        int floorY = currentChest == null ? Integer.MIN_VALUE : currentChest.y();
         for (int i = 0; i < ahead.length; i++) {
-            ahead[i] = isFluid(digPos.down(i + 1));
+            BlockPos p = digPos.down(i + 1);
+            ahead[i] = p.getY() > floorY && isFluid(p);
         }
         BlockState st = mc.world.getBlockState(digPos);
         return ShaftFluidLogic.assess(below, north, south, west, east, ahead,
@@ -3082,7 +3015,7 @@ public class FOEnchantedGoldCollector extends Module {
         failedTotal++;
         warning("拉黑当前箱子（" + reason + "），换下一个目标。");
         currentChest = null;
-        boolean underground = (state == State.SHAFT_DIG || state == State.LOOT
+        boolean underground = (state == State.DIG || state == State.LOOT
             || state == State.ASCEND)
             && shaftColumn != null && shaftTopY > mc.world.getBottomY()
             && mc.player.getBlockY() < shaftTopY - 1;
@@ -3096,7 +3029,8 @@ public class FOEnchantedGoldCollector extends Module {
                     saveStore();
                     warning("同一座城连续 3 个目标失真，判定假城，整城拉黑。");
                     fakeCityFailures = 0;
-                    rotateToNextCity();
+                    // 已经在空中或地面：直接换下一座城并起飞，不走 NEXT_TARGET 的单箱逻辑
+                    if (advanceCity()) beginTakeoff();
                     return;
                 }
                 // 地底不能直接起飞：先升井，回到地表再拉黑整城
@@ -3107,8 +3041,12 @@ public class FOEnchantedGoldCollector extends Module {
             state = State.ASCEND;
             stateTicks = 0;
             statusText = "升井";
+        } else if (fakeCityBlacklistPending) {
+            // 空中发现假城：先落地把整城写进黑名单，再起飞
+            enterLowFuelLanding();
+            statusText = "落地拉黑整城";
         } else {
-            state = State.NEXT;
+            state = State.NEXT_TARGET;
             stateTicks = 0;
             statusText = "换目标";
         }
@@ -3138,6 +3076,7 @@ public class FOEnchantedGoldCollector extends Module {
     /** 离本次下降井 8 格开外的平地，用来停靠放箱子。 */
     private BlockPos findStationSpot(BlockPos shaft) {
         BlockPos center = mc.player.getBlockPos();
+        BlockPos ref = shaft == null ? center : shaft;
         for (int r = 8; r <= 16; r++) {
             for (int dx = -r; dx <= r; dx++) {
                 for (int dz = -r; dz <= r; dz++) {
@@ -3145,8 +3084,8 @@ public class FOEnchantedGoldCollector extends Module {
                     int x = center.getX() + dx;
                     int z = center.getZ() + dz;
                     if (!isChunkLoaded(x, z)) continue;
-                    double ddx = x + 0.5 - (shaft.getX() + 0.5);
-                    double ddz = z + 0.5 - (shaft.getZ() + 0.5);
+                    double ddx = x + 0.5 - (ref.getX() + 0.5);
+                    double ddz = z + 0.5 - (ref.getZ() + 0.5);
                     if (ddx * ddx + ddz * ddz < 64.0) continue;
                     int y = surfaceY(x, z);
                     BlockPos feet = new BlockPos(x, y + 1, z);
