@@ -172,6 +172,7 @@ public class AddonTemplate extends MeteorAddon {
         Modules.get().add(new FOVaultEsp());
         Modules.get().add(new FOVaultLoot());
         Modules.get().add(new FOHellFlight());
+        Modules.get().add(new com.fo.addon.modules.FOAutoBrewer());
     }
 
     @Override
