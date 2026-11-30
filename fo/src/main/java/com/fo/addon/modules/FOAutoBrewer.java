@@ -272,6 +272,8 @@ public class FOAutoBrewer extends Module {
     private int supplyPendingTicks;
     /** 当前第几轮（「一直」模式会一直加）。 */
     private int round = 1;
+    /** 上一次提示过的「缺少材料/位置」清单（内容不变就不重复刷聊天栏）。 */
+    private String lastMissingNotice = "";
 
     // ---------- 一次性清空模式 ----------
     private boolean cleanupActive;
@@ -419,11 +421,16 @@ public class FOAutoBrewer extends Module {
 
         List<String> missing = missingForStart();
         if (missing.isEmpty()) {
+            lastMissingNotice = "";
             state = State.SCAN;
             return;
         }
 
-        if (++waitTicks % 100 == 1) {
+        // 缺什么材料/位置就在聊天栏报一次（清单变了才再报，避免每 tick 刷屏）
+        String key = String.join("、", missing);
+        if (!key.equals(lastMissingNotice)) {
+            lastMissingNotice = key;
+            warning("缺少材料/位置：%s（补好后会自动继续）", key);
         }
     }
 
@@ -639,11 +646,13 @@ public class FOAutoBrewer extends Module {
     private boolean fetchMissing(Item item) {
         if (item == null) {
             if (exhaustedWater) {
+                warning("缺少材料：水瓶（请补充水瓶桶）");
                 fail("水瓶不够了，请补充水瓶桶");
                 return false;
             }
             BlockPos barrel = site == null ? null : site.waterBarrel();
             if (barrel == null) {
+                warning("缺少材料：水瓶（没找到水瓶展示框对应的木桶）");
                 fail("没找到水瓶展示框对应的木桶");
                 return false;
             }
@@ -653,11 +662,13 @@ public class FOAutoBrewer extends Module {
         }
 
         if (exhaustedItems.contains(item)) {
+            warning("缺少材料：%s（容器里取不到了，请补充）", BrewPotionChain.name(item));
             fail("容器里没有「%s」了，请补充", BrewPotionChain.name(item));
             return false;
         }
         BlockPos container = site == null ? null : site.materialContainers().get(item);
         if (container == null) {
+            warning("缺少材料：%s（没找到它的展示框对应的木桶/潜影盒）", BrewPotionChain.name(item));
             fail("没找到「%s」展示框对应的木桶/潜影盒", BrewPotionChain.name(item));
             return false;
         }
@@ -742,7 +753,9 @@ public class FOAutoBrewer extends Module {
         if (candidates.isEmpty()) {
             closeScreen();
             if (actual <= 0) {
-                fail("容器里没有「%s」了，请补充", supplyItem == null ? "水瓶" : BrewPotionChain.name(supplyItem));
+                String missingName = supplyItem == null ? "水瓶" : BrewPotionChain.name(supplyItem);
+                warning("缺少材料：%s（请补充）", missingName);
+                fail("容器里没有「%s」了，请补充", missingName);
                 return;
             }
             // 已经拿到一部分：先用手上的，标记耗尽，下次扫描（10 秒后）再试
@@ -922,11 +935,13 @@ switch (visitKind) {
         // 等漏斗燃料
         if (stand.getFuel() <= 0) {
             if (++currentJob.fuelWaitTicks > 20 * 15) {
+                warning("缺少燃料：烈焰粉（漏斗没有送进酿造台，请检查漏斗）");
                 fail("等待燃料超时：酿造台燃料槽一直没有烈焰粉，请检查漏斗");
                 return;
             }
             if (!currentJob.fuelWarned && currentJob.fuelWaitTicks > 20 * 5) {
                 currentJob.fuelWarned = true;
+                warning("缺少燃料：烈焰粉（酿造台燃料槽是空的，等待漏斗供料）");
             }
             return;
         }
@@ -995,11 +1010,13 @@ switch (visitKind) {
             }
             if (stand.getFuel() <= 0) {
                 if (++job.fuelWaitTicks > 20 * 15) {
+                    warning("缺少燃料：烈焰粉（漏斗没有送进酿造台，请检查漏斗）");
                     fail("等待燃料超时：酿造台燃料槽一直没有烈焰粉，请检查漏斗");
                     return;
                 }
                 if (!job.fuelWarned && job.fuelWaitTicks > 20 * 5) {
                     job.fuelWarned = true;
+                    warning("缺少燃料：烈焰粉（酿造台燃料槽是空的，等待漏斗供料）");
                 }
                 return;
             }
@@ -1025,11 +1042,13 @@ switch (visitKind) {
             // 材料还在槽里 = 还没开始（多半在等漏斗燃料，或服务器下一 tick 才拉满 brewTime）
             if (stand.getFuel() <= 0) {
                 if (++job.fuelWaitTicks > 20 * 15) {
-                    fail("等待燃料超时：酿造台燃料槽一直没有烈焰粉，请检查漏斗");
+                    warning("缺少燃料：烈焰粉（漏斗没有送进酿造台，请检查漏斗）");
+                fail("等待燃料超时：酿造台燃料槽一直没有烈焰粉，请检查漏斗");
                     return;
                 }
                 if (!job.fuelWarned && job.fuelWaitTicks > 20 * 5) {
                     job.fuelWarned = true;
+                    warning("缺少燃料：烈焰粉（酿造台燃料槽是空的，等待漏斗供料）");
                 }
                 return;
             }
@@ -1473,9 +1492,10 @@ ScreenHandler handler = handler();
 
     private boolean reachable(BlockPos pos) {
         if (mc.player == null || pos == null) return false;
-        // 用「眼睛到方块包围盒最近点」的距离判定：服务端按交互点收费距离，
-        // 只看方块中心会把贴着 4.5 边上的木桶误判成够不着（用户实机踩过）。
-        double r = REACH + 0.25;
+        // 用「眼睛到方块包围盒最近点」的距离判定，阈值取 min(模块 4.5, 服务端同步来的实际交互距离)，
+        // 再留 0.05 格余量：客户端放宽会出现「以为够得着、实际服务端拒绝交互」→ 容器永远打不开。
+        double range = Math.min(REACH, BlockClicker.interactionRange());
+        double r = Math.max(1.0, range - 0.05);
         Vec3d eye = mc.player.getEyePos();
         double dx = Math.max(Math.max(pos.getX() - eye.x, 0.0), eye.x - (pos.getX() + 1.0));
         double dy = Math.max(Math.max(pos.getY() - eye.y, 0.0), eye.y - (pos.getY() + 1.0));
@@ -1610,12 +1630,17 @@ ScreenHandler handler = handler();
 
     // ---------- 交互与点击 ----------
 
+    /**
+     * 打开容器界面。
+     *
+     * <p>⚠️ 旧实现用 {@code Direction.getFacing(中心 - 眼睛)} 选面，选出来的是<b>背向玩家</b>的那面
+     * （站在方块旁边时就是底面/命中点在地板里的那面），服务器/反作弊会判定无效交互 → 界面打不开。
+     * 现在交给 {@link BlockClicker#clickBlockForContainer}：优先朝向玩家的水平面、避开被相邻方块挡住的面，
+     * 重试时自动换下一个面（底面永不使用）。
+     */
     private void openBlock(BlockPos pos) {
         if (mc.player == null || pos == null) return;
-        Vec3d eye = mc.player.getEyePos();
-        Vec3d center = Vec3d.ofCenter(pos);
-        Direction side = Direction.getFacing(center.x - eye.x, center.y - eye.y, center.z - eye.z);
-        BlockClicker.clickBlock(pos, side, true, Hand.MAIN_HAND);
+        BlockClicker.clickBlockForContainer(pos, openRetries, Hand.MAIN_HAND);
     }
 
     /** 兼容旧调用点：动作间隔固定 0（不可调、设置页隐藏），每 tick 都能操作。 */

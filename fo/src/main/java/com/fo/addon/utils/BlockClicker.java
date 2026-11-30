@@ -1,14 +1,22 @@
 package com.fo.addon.utils;
 
 import meteordevelopment.meteorclient.utils.player.Rotations;
+import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.network.packet.c2s.play.HandSwingC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerInteractBlockC2SPacket;
 import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 /**
  * 方块点击工具（流程移植自 meteor-miku 的 BaritoneUtil.clickBlock，用户指定用 miku 的实现）。
@@ -69,6 +77,142 @@ public final class BlockClicker {
     public static void clickBlockFacingPlayer(BlockPos pos, boolean rotate, Hand hand) {
         if (mc.player == null || mc.world == null) return;
         clickBlock(pos, pickFace(pos), rotate, hand);
+    }
+
+    /**
+     * 开容器（酿造台/木桶/箱子/潜影盒）专用：按「最合理且不会被挡住」的面依次尝试。
+     *
+     * <p>⚠️ 旧实现用 {@code Direction.getFacing(center - eye)} 选面：玩家站在方块旁边时
+     * 竖直分量最大，会选中<b>底面</b>（命中点在方块下方、通常还在地板里），
+     * 服务器/反作弊会判定「隔着方块交互」→ 界面打不开（用户实机报的 bug）。
+     * 现在按顺序给候选面，重试时换下一个：
+     * <ol>
+     *   <li>朝向玩家的水平面；</li>
+     *   <li>其余没被相邻方块挡住的面；</li>
+     *   <li>顶面（上方是空气时）；</li>
+     *   <li>底面永不使用。</li>
+     * </ol>
+     */
+    public static void clickBlockForContainer(BlockPos pos, int attempt, Hand hand) {
+        if (mc.player == null || mc.world == null || mc.getNetworkHandler() == null) return;
+
+        // 第一次尝试：按原版玩家的方式做射线检测（眼睛 → 方块中心），
+        // 服务端/反作弊看到的就是「玩家真的看着这个方块」，最不容易被判无效交互。
+        if (attempt <= 0) {
+            BlockHitResult hit = raycastAt(pos);
+            if (hit != null) {
+                swingHand(hand);
+                Rotation rotation = new Rotation(hit.getPos());
+                Rotations.rotate(rotation.getYaw(), rotation.getPitch(), 60,
+                    () -> sendSequencedPacket(hand, hit));
+                return;
+            }
+        }
+
+        // 射线被别的方块挡住 / 重试：按候选面依次尝试（底面永不使用）
+        List<Direction> faces = containerFaces(pos);
+        if (faces.isEmpty()) return;
+        Direction side = faces.get(Math.floorMod(attempt, faces.size()));
+        Vec3d hitVec = faceHitVec(pos, side);
+        if (hitVec == null) return;
+        BlockHitResult result = new BlockHitResult(hitVec, side, pos, false);
+        swingHand(hand);
+        Rotation rotation = new Rotation(hitVec);
+        Rotations.rotate(rotation.getYaw(), rotation.getPitch(), 60,
+            () -> sendSequencedPacket(hand, result));
+    }
+
+    /**
+     * 按方块轮廓形状（而不是整格 1×1×1）算某面的命中点：
+     * 酿造台这种不满格的方块，用整格面中心会点到模型外面，部分服务端/反作弊会判无效交互。
+     */
+    private static Vec3d faceHitVec(BlockPos pos, Direction side) {
+        if (mc.world == null) return null;
+        Box box;
+        try {
+            Box shape = mc.world.getBlockState(pos).getOutlineShape(mc.world, pos).getBoundingBox();
+            box = shape.getLengthX() < 0.05 || shape.getLengthY() < 0.05 || shape.getLengthZ() < 0.05
+                ? new Box(pos) : shape.offset(pos);
+        } catch (Exception e) {
+            box = new Box(pos);
+        }
+        double x = (box.minX + box.maxX) * 0.5;
+        double y = (box.minY + box.maxY) * 0.5;
+        double z = (box.minZ + box.maxZ) * 0.5;
+        double eps = 0.001;
+        Vec3d hit = switch (side) {
+            case UP -> new Vec3d(x, box.maxY - eps, z);
+            case DOWN -> new Vec3d(x, box.minY + eps, z);
+            case NORTH -> new Vec3d(x, y, box.minZ + eps);
+            case SOUTH -> new Vec3d(x, y, box.maxZ - eps);
+            case WEST -> new Vec3d(box.minX + eps, y, z);
+            case EAST -> new Vec3d(box.maxX - eps, y, z);
+        };
+        // 命中点必须在服务端允许的交互距离内，否则这一面点了也会被拒
+        double range = interactionRange();
+        if (range > 0 && hit.squaredDistanceTo(mc.player.getEyePos()) > range * range) return null;
+        return hit;
+    }
+
+    /** 服务端同步到客户端的实际方块交互距离（属性值，默认 4.5；服务端改过会同步下来）。 */
+    public static double interactionRange() {
+        if (mc.player == null) return 4.5;
+        try {
+            double r = mc.player.getBlockInteractionRange();
+            return r > 0 ? r : 4.5;
+        } catch (Throwable ignored) {
+            return 4.5;
+        }
+    }
+
+    /** 从眼睛朝方块中心做原版 OUTLINE 射线；命中的是目标方块才返回，否则 null。 */
+    private static BlockHitResult raycastAt(BlockPos pos) {
+        if (mc.player == null || mc.world == null) return null;
+        Vec3d eye = mc.player.getEyePos();
+        Vec3d center = Vec3d.ofCenter(pos);
+        Vec3d dir = center.subtract(eye);
+        double len = dir.length();
+        if (len < 0.01) return null;
+        Vec3d end = eye.add(dir.multiply((len + 1.0) / len));
+        HitResult hit = mc.world.raycast(new RaycastContext(
+            eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, mc.player));
+        if (!(hit instanceof BlockHitResult blockHit)) return null;
+        return blockHit.getBlockPos().equals(pos) ? blockHit : null;
+    }
+
+    /** 容器点击候选面（不含底面；朝向玩家的面优先，被相邻方块挡住的排在最后）。 */
+    public static List<Direction> containerFaces(BlockPos pos) {
+        if (mc.player == null || mc.world == null) return List.of();
+        Vec3d eye = mc.player.getEyePos();
+        Vec3d center = Vec3d.ofCenter(pos);
+        Vec3d towardEye = eye.subtract(center);
+        if (towardEye.lengthSquared() < 1.0E-6) towardEye = new Vec3d(0, 1, 0);
+        towardEye = towardEye.normalize();
+
+        // 五个面（不含底面）按「面法线朝向玩家」排序：
+        // 玩家在方块上方时顶面优先；在侧面时朝向玩家的那个侧面优先。
+        List<Direction> ordered = new ArrayList<>(List.of(
+            Direction.UP, Direction.EAST, Direction.WEST, Direction.SOUTH, Direction.NORTH
+        ));
+        Vec3d finalTowardEye = towardEye;
+        ordered.sort(Comparator.comparingDouble(
+            d -> -new Vec3d(d.getVector().getX(), d.getVector().getY(), d.getVector().getZ())
+                .dotProduct(finalTowardEye)));
+
+        List<Direction> free = new ArrayList<>();
+        List<Direction> blocked = new ArrayList<>();
+        for (Direction d : ordered) {
+            if (isBlocked(pos.offset(d))) blocked.add(d);
+            else free.add(d);
+        }
+        free.addAll(blocked);
+        return free;
+    }
+
+    private static boolean isBlocked(BlockPos pos) {
+        if (mc.world == null) return true;
+        BlockState state = mc.world.getBlockState(pos);
+        return !state.getCollisionShape(mc.world, pos).isEmpty();
     }
 
     /**
