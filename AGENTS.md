@@ -4,7 +4,7 @@
 
 FO — Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**（MC 1.21.11，模块统一带 `FO ` 前缀、全汉化）。
 - 代码根：`fo/`（包 `com.fo.addon`）；`ref-src/` 是本机外部参考源码目录，被 `.gitignore` 排除、不入库
-- 当前版本：`mod-version = 6.9p36`（**测试版**，见 `fo/gradle/libs.versions.toml`），产物名 = `FO-6.9p36-1.21.11.jar`
+- 当前版本：`mod-version = 6.9p37`（**测试版**，见 `fo/gradle/libs.versions.toml`），产物名 = `FO-6.9p37-1.21.11.jar`
   （测试版在正式版号后加 `pN`，如 `6.7p37`，产物名 `FO-6.7p37-1.21.11.jar`；详见「命名规范」）
 - 现有模块（全部注册在 `AddonTemplate.onInitialize()`，统一放进 `Category("FO")`，按注册顺序）：
   1. FO 鞘翅采集（`modules/ElytraCollector`）
@@ -26,6 +26,15 @@ FO — Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**（MC 1.2
   17. FO 地狱飞行（`modules/FOHellFlight`，6.9p30：附件 XP 模式、Baritone ElytraProcess 寻路、可调补给与经验瓶修复）
   18. FO 炼药大管家（`modules/FOAutoBrewer` + `utils/BrewPotionChain`，6.9p34 新增：**药水品种神龟/力量二选一、变体普通/强化/延长三选一**；**手长 4.5 格内操作、不寻路**；半径内**所有**酿造台并行炼药并**各自独立计时**（读界面 brewTime + 实测每刻耗时自适应）；展示框自动找最近的木桶/潜影盒取料与存成品；**烈焰粉燃料由漏斗自动供应（模块只等待、不自己放）**；支持喷溅型、一直模式、一次性清空附近酿造台；ESC 快捷关闭）
   19. FO 紫颂果农场打印机（`modules/FOChorusFarmPrinter` + `utils/ChorusPrintLock` / `ChorusPlantRule`，6.9p35 新增：内置「位置锁」——同一格种成功后锁 3 分钟（可调 0.5~30），锁没到期一律跳过，专治紫颂花被随机刻长成植株后又补种的浪费；不读投影，按「下方末地石 + 上方可替换」扫描 4.1 格范围；上方是水/流动水也种，可用「水中也种」关掉；默认每轮 2 朵、间隔 2 tick；「显示冷却位置」可把还在锁里的格子画框）
+  20. FO 自动上矿车（`modules/FOAutoMinecart` + `utils/MinecartAimLogic`，6.9p37 新增：静默瞬转（只发 `LookAndOnGround`，客户端画面不动）→ 按「看向矿车中心」与碰撞箱求交拿命中点 → `interactEntityAtLocation`（带命中点，和手动右键同链路）；fuyi/Miku 那两版发的是无命中点的 `interactEntity`，3c3u 直接丢；距离按眼睛到碰撞箱 ≤ 2.5 格；失败回退普通交互；掉车延迟 5 tick 重上；兼容 Via 降版本到 1.20.6 及以下）
+- ✅ 6.9p37 已完成：**新增「FO 自动上矿车」**（用户口径：所有服都得能用；配合 Via 降版本 + 静默转头；瞬转即可、交互前等待 0 最快）。
+  - **问题定位**：手动右键能上、fuyi/Miku 自动上不去 → 差别在包。手动发 `interactAt` 带命中点，两版自动发 `interactEntity` 没命中点，服务端/反作弊判「空口交互」直接丢。
+  - **静默瞬转**：只发 `PlayerMoveC2SPacket.LookAndOnGround(yaw,pitch)`，服务端视角转过去、客户端画面不动，一 tick 完成。
+  - **命中点**：按「看向矿车中心」的 yaw/pitch 算方向向量，与矿车 AABB 求交（`Box.raycast`），交点既在视线上又在箱体表面；打不到用碰撞箱中心兜底（中心必在箱内）。
+  - **距离**：`MinecartAimLogic.distanceToBox` 眼睛到 AABB 最近点，默认 2.5 格（反作弊 reach 标准，不是脚底到中心）。
+  - **交互**：`interactEntityAtLocation`；2 tick 后 `getVehicle()` 确认，没上回退 `interactEntity` 再试一次，仍失败进 10 tick 冷却。
+  - **掉车重上**：检测上一 tick 还在车上、这一 tick 不在 → 延迟 5 tick 优先重上原车。
+  - **验证**：`MinecartAimLogicTest` 17 条（yaw/pitch/方向向量/点到 AABB 距离/尝试判定），全量测试全绿。
 - ✅ 6.9p36 已完成：**紫颂果农场打印机「种植范围（手长）」默认 4.5 → 4.1**（用户口径）。
 - ✅ 6.9p35 已完成：**新增「FO 紫颂果农场打印机」**（用户口径：借鉴 Miku 投影打印机，但同一位置种过要锁住，随机刻长出来后再补种就浪费紫颂花了；锁 3 分钟，从第一次种下的位置单独计时）。
   - **位置锁**：`utils/ChorusPrintLock` 纯逻辑（HashMap<打包坐标, 解锁时间>，无后台线程，查询/遍历时惰性清过期）；容量上限 4096，超了按最早解锁的淘汰。
