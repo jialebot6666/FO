@@ -91,7 +91,7 @@ public class FOVaultEsp extends Module {
 
     private final Setting<Boolean> notifyNew = sgGeneral.add(new BoolSetting.Builder()
         .name("发现提示")
-        .description("新发现一个不祥宝库时在聊天栏提示坐标与距离（每个宝库只提示一次）。")
+        .description("新发现一个不祥宝库时在聊天栏提示距离（每个宝库只提示一次）。默认不带坐标；开「调试模式」后带坐标。")
         .defaultValue(false)
         .build());
 
@@ -101,6 +101,12 @@ public class FOVaultEsp extends Module {
         .defaultValue(VaultEspLogic.DEFAULT_LIMIT)
         .range(4, 64)
         .sliderRange(4, 64)
+        .build());
+
+    private final Setting<Boolean> debugMode = sgGeneral.add(new BoolSetting.Builder()
+        .name("调试模式")
+        .description("开启后在聊天栏输出详细调试信息：带坐标的发现/记录明细、每遍扫描的命中与清理数量。只在排查问题时开。")
+        .defaultValue(false)
         .build());
 
     private final Setting<SettingColor> unopenedColor = sgRender.add(new ColorSetting.Builder()
@@ -139,6 +145,8 @@ public class FOVaultEsp extends Module {
     private final Map<Long, VaultEspLogic.Hit> hits = new HashMap<>();
     /** 本遍扫描见到过的坐标，扫完整遍后用来清理已消失的命中。 */
     private final Set<Long> seenInPass = new HashSet<>();
+    /** 本遍新发现的宝库数（调试用）。 */
+    private int newInPass;
     /** 地表 Y 缓存（画光柱用），key = x/z 打包。 */
     private final Map<Long, Integer> surfaceCache = new HashMap<>();
 
@@ -222,8 +230,12 @@ public class FOVaultEsp extends Module {
         if (!openedStore.mark(scope, pos.getX(), pos.getY(), pos.getZ())) return;
 
         openedStore.saveIfDirty();
-        info("已记录打开的不祥宝库：%d, %d, %d（当前服务器+维度已记录 %d 个）",
-            pos.getX(), pos.getY(), pos.getZ(), openedStore.count(scope));
+        if (debugMode.get()) {
+            info("已记录打开的不祥宝库：%d, %d, %d（当前服务器+维度已记录 %d 个）",
+                pos.getX(), pos.getY(), pos.getZ(), openedStore.count(scope));
+        } else {
+            info("已记录打开的不祥宝库（当前服务器+维度已记录 %d 个）", openedStore.count(scope));
+        }
     }
 
     private boolean isOpened(BlockPos pos, BlockState state) {
@@ -259,6 +271,7 @@ public class FOVaultEsp extends Module {
     /** 生成这一遍要扫的区块列表（只保留已加载、且在半径内的）。 */
     private void startPass() {
         seenInPass.clear();
+        newInPass = 0;
         pendingChunks.clear();
         pendingCursor = 0;
 
@@ -303,7 +316,13 @@ public class FOVaultEsp extends Module {
         if (pendingCursor >= pendingChunks.size()) {
             pendingChunks.clear();
             pendingCursor = 0;
+            int before = hits.size();
             hits.keySet().retainAll(seenInPass);
+            int removed = before - hits.size();
+            if (debugMode.get() && (hits.size() > 0 || removed > 0)) {
+                info("[调试] 扫描一遍：确认 %d 个，新增 %d 个，清理 %d 个，当前命中 %d 个",
+                    seenInPass.size(), newInPass, removed, hits.size());
+            }
             nextPassAtMs = System.currentTimeMillis() + intervalMs();
         }
     }
@@ -355,11 +374,17 @@ public class FOVaultEsp extends Module {
         hits.put(key, new VaultEspLogic.Hit(pos.getX(), pos.getY(), pos.getZ()));
         seenInPass.add(key);
 
+        if (isNew) newInPass++;
+
         if (isNew && notifyNew.get()) {
             double distance = Math.sqrt(mc.player.squaredDistanceTo(
                 pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5));
-            info("发现不祥宝库：%d, %d, %d（距离约 %.0f 格）",
-                pos.getX(), pos.getY(), pos.getZ(), distance);
+            if (debugMode.get()) {
+                info("发现不祥宝库：%d, %d, %d（距离约 %.0f 格）",
+                    pos.getX(), pos.getY(), pos.getZ(), distance);
+            } else {
+                info("发现不祥宝库（距离约 %.0f 格）", distance);
+            }
         }
     }
 

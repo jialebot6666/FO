@@ -1,7 +1,7 @@
 package com.fo.addon.utils;
 
 /**
- * FO 自动LogPlus 的纯逻辑判定（不依赖 MC 运行时，可单元测试）。
+ * FO Log增强版 的纯逻辑判定（不依赖 MC 运行时，可单元测试）。
  */
 public class RepairLogic {
 

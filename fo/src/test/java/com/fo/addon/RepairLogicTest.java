@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** RepairLogic（FO 自动LogPlus 护甲耐久判定）单元测试。 */
+/** RepairLogic（FO Log增强版 护甲耐久判定）单元测试。 */
 public class RepairLogicTest {
 
     // ========== undamagedPercent ==========

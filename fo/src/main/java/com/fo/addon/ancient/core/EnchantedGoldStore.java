@@ -31,6 +31,7 @@ public final class EnchantedGoldStore {
     public static final String REASON_SHAFT_FLUID = "竖井流体";
     public static final String REASON_TUNNEL_FLUID = "通道流体";
     public static final String REASON_NO_SAFE_MOUTH = "无安全井口";
+    public static final String REASON_WARDEN = "监守者附近";
     public static final String REASON_TARGET_MISSING = "目标缺失";
 
     /** 城市黑名单匹配半径（格）。 */

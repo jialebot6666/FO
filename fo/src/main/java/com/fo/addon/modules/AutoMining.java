@@ -281,10 +281,10 @@ public class AutoMining extends Module {
             return;
         }
 
-        // V4.59：提醒打开自动LogPlus（自动下线保护，只提醒不强制）
+        // V4.59：提醒打开 FO Log增强版（自动下线保护，只提醒不强制）
         AutoLog logPlus = Modules.get().get(AutoLog.class);
         if (logPlus != null && !logPlus.isActive()) {
-            info("建议打开自动LogPlus 模块（血量/图腾过低自动下线保护）");
+            info("建议打开 FO Log增强版 模块（血量/图腾过低自动下线保护）");
         }
 
         // Baritone 避让设置 + 关闭自动换工具（V4.31 起：关 Baritone autoTool，防其选"速度最优但不保时运"的工具挖钻石掉原矿）
