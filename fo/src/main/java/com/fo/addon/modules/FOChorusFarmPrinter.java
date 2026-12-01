@@ -63,7 +63,7 @@ public class FOChorusFarmPrinter extends Module {
     private final Setting<Double> range = sgGeneral.add(new DoubleSetting.Builder()
         .name("种植范围（手长）")
         .description("以玩家为中心，只在这个距离内找末地石种。")
-        .defaultValue(4.5)
+        .defaultValue(4.1)
         .min(1)
         .sliderRange(1, 6)
         .build()
