@@ -35,6 +35,7 @@ import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.systems.modules.Category;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.settings.Setting;
+import com.fo.addon.modules.FOChorusFarmPrinter;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import net.minecraft.client.MinecraftClient;
 import org.slf4j.Logger;
@@ -173,6 +174,7 @@ public class AddonTemplate extends MeteorAddon {
         Modules.get().add(new FOVaultLoot());
         Modules.get().add(new FOHellFlight());
         Modules.get().add(new com.fo.addon.modules.FOAutoBrewer());
+        Modules.get().add(new FOChorusFarmPrinter());
     }
 
     @Override
