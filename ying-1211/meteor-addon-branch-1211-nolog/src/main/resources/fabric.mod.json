@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "ying",
+  "version": "${version}",
+  "name": "Ying",
+  "description": "Ying 战斗辅助插件：玻璃填充 (glass-butt)、Elytra 收集、Ying Hook 等。支持 1.21.1 与 1.21.4。",
+  "authors": [
+    "ying"
+  ],
+  "contact": {
+    "sources": "www.baidu.com"
+  },
+  "icon": "assets/template/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "meteor": [
+      "com.door.hunt.AddonTemplate"
+    ]
+  },
+  "mixins": [
+    "addon-template.mixins.json"
+  ],
+  "custom": {
+    "meteor-client:color": "225,25,25"
+  },
+  "depends": {
+    "java": ">=21",
+    "minecraft": ["${mc_version}", "1.21.1"],
+    "meteor-client": "*"
+  }
+}

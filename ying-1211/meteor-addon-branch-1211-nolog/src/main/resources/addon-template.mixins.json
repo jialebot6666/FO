@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "package": "com.door.hunt.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "ExampleMixin",
+    "PlayerMoveC2SPacketMixin",
+    "InputMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
