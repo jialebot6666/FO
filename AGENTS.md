@@ -4,7 +4,7 @@
 
 FO — Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**（MC 1.21.11，模块统一带 `FO ` 前缀、全汉化）。
 - 代码根：`fo/`（包 `com.fo.addon`）；`ref-src/` 是本机外部参考源码目录，被 `.gitignore` 排除、不入库
-- 当前版本：`mod-version = 7.2p1`（**测试版**，见 `fo/gradle/libs.versions.toml`），产物名 = `FO-7.2p1-1.21.11.jar`
+- 当前版本：`mod-version = 7.1p3`（**测试版**，见 `fo/gradle/libs.versions.toml`），产物名 = `FO-7.1p3-1.21.11.jar`
   （测试版在正式版号后加 `pN`，如 `6.7p37`，产物名 `FO-6.7p37-1.21.11.jar`；详见「命名规范」）
 - 现有模块（全部注册在 `AddonTemplate.onInitialize()`，统一放进 `Category("FO")`，按注册顺序）：
   1. FO 鞘翅采集（`modules/ElytraCollector`）
@@ -25,8 +25,13 @@ FO — Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**（MC 1.2
   16. FO 不祥宝库战利品定位（`modules/FOVaultLoot`，6.9p25 新增：按种子预测「全服第几次开」会出附魔金苹果/沉重核心；开箱后用弹出物品反推当前序号；内置 SeedMapper 同源 cubiomes loot 引擎 `vaulttool.exe`，仅 Windows）
   17. FO 地狱飞行（`modules/FOHellFlight`，6.9p30：附件 XP 模式、Baritone ElytraProcess 寻路、可调补给与经验瓶修复）
   18. FO 炼药大管家（`modules/FOAutoBrewer` + `utils/BrewPotionChain`，6.9p34 新增：**药水品种神龟/力量二选一、变体普通/强化/延长三选一**；**手长 4.5 格内操作、不寻路**；半径内**所有**酿造台并行炼药并**各自独立计时**（读界面 brewTime + 实测每刻耗时自适应）；展示框自动找最近的木桶/潜影盒取料与存成品；**烈焰粉燃料由漏斗自动供应（模块只等待、不自己放）**；支持喷溅型、一直模式、一次性清空附近酿造台；ESC 快捷关闭）
-  19. FO 紫颂果农场打印机（`modules/FOChorusFarmPrinter` + `utils/ChorusPrintLock` / `ChorusPlantRule`，6.9p35 新增：内置「位置锁」——同一格种成功后锁 3 分钟（可调 0.5~30），锁没到期一律跳过，专治紫颂花被随机刻长成植株后又补种的浪费；不读投影，按「下方末地石 + 上方可替换」扫描 4.1 格范围；上方是水/流动水也种，可用「水中也种」关掉；默认每轮 2 朵、间隔 2 tick；「显示冷却位置」可把还在锁里的格子画框）
+  19. FO 紫颂果农场打印机（`modules/FOChorusFarmPrinter` + `utils/ChorusPrintLock` / `ChorusPlantRule`，6.9p35 新增；7.1p3 收紧判定：**上方只认空气或水**，紫颂植株 / 紫颂花 / 草 / 雪 / 熔岩一律跳过，范围默认 **2** 格、每轮默认 **1** 朵——内置「位置锁」同一格种成功后锁 3 分钟（可调 0.5~30），锁没到期一律跳过，专治紫颂花被随机刻长成植株后又补种的浪费；不读投影，按「下方末地石 + 上方空气/水」扫描；「水中也种」可关；间隔 2 tick；「显示冷却位置」可把还在锁里的格子画框）
   20. FO 自动上矿车（`modules/FOAutoMinecart` + `utils/MinecartAimLogic`，6.9p37 新增：静默瞬转（只发 `LookAndOnGround`，客户端画面不动）→ 按「看向矿车中心」与碰撞箱求交拿命中点 → `interactEntityAtLocation`（带命中点，和手动右键同链路）；fuyi/Miku 那两版发的是无命中点的 `interactEntity`，3c3u 直接丢；距离按眼睛到碰撞箱 ≤ 2.5 格；失败回退普通交互；掉车延迟 5 tick 重上；兼容 Via 降版本到 1.20.6 及以下）
+- ✅ 7.1p3 已完成：**紫颂果农场打印机判定收紧 + 默认值调整**（用户口径）。
+  - **Bug**：末地石上方有紫颂植株时仍会补种。原判定用的是 `isReplaceable()` 这类通用「可替换」标记，不是硬白名单，植株等方块会漏进来。
+  - **修法**：上方改成硬白名单——只认 `isAir()` 或 `FluidState.isOf(Fluids.WATER)`（水源/流动水）；紫颂植株、紫颂花、草、雪、熔岩全部判 `ABOVE_OCCUPIED` 跳过。射线检查（`OUTLINE`）仍作为第二道保险。
+  - **默认值**：「种植范围（手长）」4.1 → **2**；「每次种植数量」2 → **1**。
+  - **测试**：`ChorusPlantRuleTest` 补「上方是紫颂植株就跳过」「上方是熔岩也跳过」，全量 **80 套件 638 测试全绿**。
 - ✅ 6.9p37 已完成：**新增「FO 自动上矿车」**（用户口径：所有服都得能用；配合 Via 降版本 + 静默转头；瞬转即可、交互前等待 0 最快）。
   - **问题定位**：手动右键能上、fuyi/Miku 自动上不去 → 差别在包。手动发 `interactAt` 带命中点，两版自动发 `interactEntity` 没命中点，服务端/反作弊判「空口交互」直接丢。
   - **静默瞬转**：只发 `PlayerMoveC2SPacket.LookAndOnGround(yaw,pitch)`，服务端视角转过去、客户端画面不动，一 tick 完成。
@@ -1180,7 +1185,7 @@ Meteor 的设置页是「组 → 设置」两级列表，**组名和设置名本
       保证仓库里只剩「当前各功能版本线各自最新的那一个」（正式版也删）→
       - ⚠️ **2026-12-01 用户改口径（覆盖此前的「正式版 jar 长期保留」）**：**正式版的 jar 也一并删除**，
         不再保留稳定版下载入口。仓库里只留「当前每条功能版本线各自最新的那一个 jar」
-        （例：紫颂果 7.1 线留 `FO-7.1p2`、自动上矿车 7.2 线留 `FO-7.2p1`），其余全部删干净，
+        （例：紫颂果 7.1 线留 `FO-7.1p3`、自动上矿车 7.2 线留 `FO-7.2p1`），其余全部删干净，
         包括 6.6 / 6.7 / 6.8 这类正式版。
       - 群里旧的正式版下载链接失效属预期，用户已明确接受，不要再为此补传或恢复。
    ⑤ 在 `releases/README.md` 版本清单加一行（版本 | commit | 说明）。
@@ -1219,7 +1224,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   | python -c "import sys,json; [print(r['tag_name'],a['name']) for r in json.load(sys.stdin) for a in r['assets'] if a['name'].endswith('.jar')]"
 ```
 
-判定标准：① 结果只剩「每条功能版本线最新版各一行」（当前基线：`7.1p2` + `7.2p1` 两行）；
+判定标准：① 结果只剩「每条功能版本线最新版各一行」（当前基线：`7.1p3` + `7.2p1` 两行）；
 ② 不含任何正式版或更早的测试版 jar；③ 本次发布的版本在列表里且文件名正确。三条都满足才算发版完成。
 
 Windows / PowerShell 等价写法（没有 `python` / `jq` 时用）：

@@ -21,6 +21,7 @@ import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.fluid.Fluids;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.util.Hand;
@@ -63,7 +64,7 @@ public class FOChorusFarmPrinter extends Module {
     private final Setting<Double> range = sgGeneral.add(new DoubleSetting.Builder()
         .name("种植范围（手长）")
         .description("以玩家为中心，只在这个距离内找末地石种。")
-        .defaultValue(4.1)
+        .defaultValue(2.0)
         .min(1)
         .sliderRange(1, 6)
         .build()
@@ -81,7 +82,7 @@ public class FOChorusFarmPrinter extends Module {
     private final Setting<Integer> blocksPerRound = sgPlace.add(new IntSetting.Builder()
         .name("每次种植数量")
         .description("每一轮最多种几朵。")
-        .defaultValue(2)
+        .defaultValue(1)
         .min(1)
         .sliderRange(1, 6)
         .build()
@@ -250,14 +251,15 @@ public class FOChorusFarmPrinter extends Module {
                     BlockState above = mc.world.getBlockState(flowerPos);
                     scanned++;
 
-                    boolean aboveFluid = !above.getFluidState().isEmpty();
-                    boolean aboveReplaceable = above.isAir() || above.isReplaceable() || aboveFluid;
+                    // 硬白名单：上方只认空气或水。紫颂植株 / 紫颂花 / 草 / 雪等一律不种。
+                    boolean aboveFluid = above.getFluidState().isOf(Fluids.WATER);
+                    boolean aboveAirOrWater = above.isAir() || aboveFluid;
                     boolean inRange = eye.squaredDistanceTo(Vec3d.ofCenter(endStone)) <= reachSq;
                     boolean locked = lock.isLocked(endStone.asLong(), now);
 
                     ChorusPlantRule.Result verdict = ChorusPlantRule.decide(
                         locked,
-                        aboveReplaceable,
+                        aboveAirOrWater,
                         aboveFluid,
                         waterAllowed.get(),
                         below.isOf(Blocks.END_STONE),
