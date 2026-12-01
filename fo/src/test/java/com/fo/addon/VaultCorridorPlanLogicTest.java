@@ -201,6 +201,16 @@ public class VaultCorridorPlanLogicTest {
     }
 
     @Test
+    void travelDecision() {
+        assertFalse(VaultCorridorPlanLogic.needsTravel(0, 20, 16), "同层近距离 → 直接挖");
+        assertFalse(VaultCorridorPlanLogic.needsTravel(16, 90, 16), "差 16 格刚好在上限内 → 直接挖");
+        assertTrue(VaultCorridorPlanLogic.needsTravel(17, 20, 16), "差 17 格超过上限 → 先赶路");
+        assertTrue(VaultCorridorPlanLogic.needsTravel(-40, 20, 16), "往下差 40 格同样要先赶路");
+        assertTrue(VaultCorridorPlanLogic.needsTravel(0, 97, 16), "水平超过 96 格 → 先赶路");
+        assertFalse(VaultCorridorPlanLogic.needsTravel(0, 96, 16), "正好 96 格 → 直接挖");
+    }
+
+    @Test
     void cornerAndHeadroomSizes() {
         assertEquals(8, VaultCorridorPlanLogic.cornerVolume(), "拐角清 2×2×2 = 8 格");
         assertEquals(1, VaultCorridorPlanLogic.stepHeadroom(), "台阶每步多清 1 层头");

@@ -1,6 +1,7 @@
 package com.fo.addon.modules;
 
 import com.fo.addon.AddonTemplate;
+import com.fo.addon.pathing.PathManagers;
 import com.fo.addon.utils.VaultEspLogic;
 import com.fo.addon.vault.TunnelDriver;
 import com.fo.addon.vault.VaultCorridorPlanLogic;
@@ -213,6 +214,9 @@ public class FOVaultCorridor extends Module {
     private int tickCounter;
 
     private boolean digging;
+    private boolean traveling;
+    private int travelTicks;
+    private BlockPos travelGoal;
     private boolean finishedMessageSent;
     private long noTargetSinceMs;
     private long lastGateNoticeMs;
@@ -252,8 +256,10 @@ public class FOVaultCorridor extends Module {
     @Override
     public void onDeactivate() {
         driver.stop();
+        stopTravel();
         store.saveIfDirty();
         digging = false;
+        traveling = false;
     }
 
     // ==================== tick ====================
@@ -282,6 +288,11 @@ public class FOVaultCorridor extends Module {
 
         scanTick();
 
+        if (traveling) {
+            tickTravel();
+            return;
+        }
+
         if (digging) {
             tickDriving();
             return;
@@ -295,6 +306,12 @@ public class FOVaultCorridor extends Module {
         }
 
         if (preview.get()) {
+            return;
+        }
+
+        // 太远 / 高差太大：先走过去，别硬从天上看
+        if (legs.isEmpty()) {
+            startTravel();
             return;
         }
 
@@ -444,10 +461,7 @@ public class FOVaultCorridor extends Module {
         }
         target = mapping.get(index);
         noTargetSinceMs = 0;
-        if (!planSegment()) {
-            // 规划失败直接放弃，换下一个
-            abandonTarget("规划失败");
-        }
+        planSegment();
     }
 
     /** 算路线 + 高度方案；失败返回 false。 */
@@ -461,11 +475,6 @@ public class FOVaultCorridor extends Module {
         int vz = target.z();
 
         VaultCorridorPlanLogic.Vertical vertical = VaultCorridorPlanLogic.vertical(footY, vy);
-        if (!vertical.supported() || Math.abs(vy - footY) > maxLevelDiff.get()) {
-            info("跳过宝库 %d, %d, %d：高度差 %d 格，超过上限 %d。",
-                vx, vy, vz, vy - footY, maxLevelDiff.get());
-            return false;
-        }
 
         int[] end = VaultCorridorPlanLogic.endpoint(vx, vz, px, pz, protectDistance.get());
         boolean lastAxisX = Math.abs(vx - px) >= Math.abs(vz - pz);
@@ -475,6 +484,13 @@ public class FOVaultCorridor extends Module {
 
         legs.clear();
         int total = route.length();
+
+        // 高差超过台阶上限，或水平距离太远：这一段先不定，交给「赶路」阶段
+        if (!vertical.supported()
+            || VaultCorridorPlanLogic.needsTravel(vy - footY, total, maxLevelDiff.get())) {
+            info("目标宝库 %d, %d, %d：高差 %d、水平 %d 格，先走过去再挖。", vx, vy, vz, vy - footY, total);
+            return false;
+        }
         int steps = vertical.steps();
         if (lastAxisX) {
             int l1 = Math.abs(cornerZ - pz);
@@ -509,6 +525,69 @@ public class FOVaultCorridor extends Module {
         int to = axis == VaultCorridorPlanLogic.Axis.X ? toX : toZ;
         int dir = Integer.compare(to, from);
         return new TunnelDriver.Leg(axis, dir == 0 ? 1 : dir, fixed, from, to, startFootY, endFootY);
+    }
+
+    // ==================== 赶路（Baritone 只走路，不许挖） ====================
+
+    /** 走到宝库墙外 3 格（保护距离 +2）的落脚点，到了再重新规划。 */
+    private void startTravel() {
+        if (target == null) return;
+        ClientPlayerEntity p = mc.player;
+        int[] goalXZ = VaultCorridorPlanLogic.endpoint(target.x(), target.z(),
+            p.getBlockX(), p.getBlockZ(), protectDistance.get() + 2);
+        travelGoal = new BlockPos(goalXZ[0], target.y(), goalXZ[1]);
+        travelTicks = 0;
+        traveling = true;
+        PathManagers.get().setAllowBreak(false);
+        PathManagers.get().moveToNear(travelGoal, 3);
+        info("目标宝库 %d, %d, %d 太远或高差大，先用 Baritone 走到 %d, %d, %d（禁止挖掘），到了再挖。",
+            target.x(), target.y(), target.z(), travelGoal.getX(), travelGoal.getY(), travelGoal.getZ());
+    }
+
+    private void tickTravel() {
+        travelTicks++;
+        if (travelGoal == null) {
+            traveling = false;
+            return;
+        }
+        // 到了（水平 3 格、垂直 2 格以内）
+        if (mc.player.getBlockPos().getSquaredDistance(travelGoal) <= 16) {
+            finishTravel(true);
+            return;
+        }
+        boolean pathing = PathManagers.get().isPathing();
+        if (!pathing && travelTicks > 60) {
+            finishTravel(false);
+            return;
+        }
+        if (travelTicks > 20 * 90) {
+            finishTravel(false);
+        }
+    }
+
+    private void finishTravel(boolean arrived) {
+        stopTravel();
+        if (!arrived) {
+            abandonTarget("走不到");
+            return;
+        }
+        if (!planSegment() || legs.isEmpty()) {
+            abandonTarget("到了还是不能挖");
+            return;
+        }
+        if (preview.get()) {
+            info("已到宝库旁边，路线已重新规划；关掉「预演」就开始挖。");
+            return;
+        }
+        if (!gateOk()) return;
+        startDigging();
+    }
+
+    private void stopTravel() {
+        traveling = false;
+        travelTicks = 0;
+        travelGoal = null;
+        PathManagers.get().stop();
     }
 
     // ==================== 开工 / 结束 ====================

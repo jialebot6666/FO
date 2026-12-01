@@ -18,6 +18,9 @@ public final class VaultCorridorPlanLogic {
     /** p1 支持的最大高度差（格），超过就记「暂不支持」。 */
     public static final int MAX_LEVEL_DIFF = 16;
 
+    /** 直接开挖的最大水平距离（格）；超过就先赶路再挖，免得从几百格外一路挖过去。 */
+    public static final int MAX_DIRECT_LENGTH = 96;
+
     /** 最多记录的目标数量。 */
     public static final int MAX_TARGETS = 512;
 
@@ -184,6 +187,17 @@ public final class VaultCorridorPlanLogic {
             }
         }
         return out;
+    }
+
+    /**
+     * 要不要先赶路再挖。高差超过台阶上限、或水平距离超过直接开挖上限，都得先走过去。
+     *
+     * @param deltaY        宝库相对玩家脚底的高度差
+     * @param distance      水平直线距离（格）
+     * @param maxLevelDiff  允许的台阶高度差
+     */
+    public static boolean needsTravel(int deltaY, int distance, int maxLevelDiff) {
+        return Math.abs(deltaY) > Math.max(0, maxLevelDiff) || distance > MAX_DIRECT_LENGTH;
     }
 
     /** 拐角处要清的体积（2×2×2 = 8 格），保证两段接得上。 */

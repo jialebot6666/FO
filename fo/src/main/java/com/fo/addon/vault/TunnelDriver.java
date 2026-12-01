@@ -31,7 +31,7 @@ import java.util.Set;
 /**
  * 2×2 宝库通道的隧道机（7.0p1 新增）。
  *
- * <p>移植自 MIT 许可的 {@code sniprrfire/Highway-Builder}（v1.0，544 行单类）的核心循环：
+ * <p>移植自 MIT 许可的 {@code sniprrfire/Highway-Builder}（544 行单类）的核心循环：
  * 逐格扫描可及范围、先填液体再挖、只补地板洞、自动换最好的镐、工具快坏就停、
  * 卡住自停、自动前进。改造点：
  * <ul>
@@ -42,10 +42,17 @@ import java.util.Set;
  *   <li>遇到岩浆、工具快坏、没方块、卡住 → 立即停并给原因。</li>
  * </ul>
  *
- * <p>运行时不在这里做目标选择，模块把一段（{@link Leg}）交给它，走完返回 {@link Result#ARRIVED}。
- * 所有方块判定都走纯逻辑类，方便以后补测。
+ * <p><b>7.0p1 修正</b>：可及距离硬性夹在 4.5 格以内（原版交互上限，超过就是「看着在挖、
+ * 服务端不认」）；去掉横移居中（方向容易反、会把人蹭进墙）；改成「同一个方块连续挖不动
+ * 就算没进展」，不再用「有任务」冒充进展。
  */
 public final class TunnelDriver {
+
+    /** 原版方块交互距离上限（格）。超过它服务端一律不认，挖不动也放不下。 */
+    public static final double MAX_REACH = 4.5;
+
+    /** 同一个方块连续这么多 tick 没挖掉，就判定挖不动。 */
+    private static final int BREAK_TIMEOUT_TICKS = 60;
 
     /** 一段直线通道（L 形的其中一段）。 */
     public record Leg(Axis axis, int dir, int fixed, int from, int to, int footY, int endFootY) {
@@ -88,12 +95,10 @@ public final class TunnelDriver {
     private int vaultZ;
 
     private BlockPos breaking;
+    private int breakTicks;
     private int idleTicks;
     private int delayTicks;
-    private int failureCount;
     private String failReason = "";
-
-    /** 当前这段的进度文案，给模块做 HUD 用。 */
     private String status = "待机";
 
     public boolean isActive() {
@@ -122,19 +127,22 @@ public final class TunnelDriver {
         this.vaultZ = vaultZ;
         this.active = true;
         this.breaking = null;
+        this.breakTicks = 0;
         this.idleTicks = 0;
         this.delayTicks = 0;
-        this.failureCount = 0;
         this.failReason = "";
         this.status = "开挖";
     }
 
     public void stop() {
-        if (!active) return;
+        if (!active && leg == null) return;
         active = false;
+        leg = null;
         releaseKeys();
         if (mc.interactionManager != null) mc.interactionManager.cancelBlockBreaking();
         breaking = null;
+        breakTicks = 0;
+        status = "待机";
     }
 
     private void fail(String reason) {
@@ -157,13 +165,6 @@ public final class TunnelDriver {
             return Result.FAILED;
         }
 
-        int footY = p.getBlockPos().getY();
-        int plannedNow = plannedFootY(coord(leg.axis(), p.getBlockPos()));
-        if (footY < Math.min(plannedNow, leg.footY()) - 3) {
-            fail("掉出通道");
-            return Result.FAILED;
-        }
-
         if (mc.currentScreen != null || p.isUsingItem()) {
             releaseKeys();
             status = "暂停：界面打开 / 正在吃东西";
@@ -171,12 +172,14 @@ public final class TunnelDriver {
         }
 
         int along = coord(leg.axis(), p.getBlockPos());
+        int footY = p.getBlockPos().getY();
         boolean reached = (leg.dir() > 0 ? along >= leg.to() : along <= leg.to());
         if (reached && Math.abs(footY - leg.endFootY()) <= 2) {
             releaseKeys();
             if (mc.interactionManager != null) mc.interactionManager.cancelBlockBreaking();
             breaking = null;
             active = false;
+            leg = null;
             status = "抵达";
             return Result.ARRIVED;
         }
@@ -191,22 +194,35 @@ public final class TunnelDriver {
         List<BlockPos> toMine = new ArrayList<>();
         List<BlockPos> toPlace = new ArrayList<>();
         collectTasks(p, w, toMine, toPlace);
+        if (!active) return Result.FAILED;
 
         boolean didSomething = false;
 
         if (!toMine.isEmpty()) {
             BlockPos target = breaking != null && toMine.contains(breaking) ? breaking : toMine.get(0);
-            if (!mine(p, w, target)) return Result.FAILED;
-            didSomething = true;
+            mine(p, w, target);
+            if (!active) return Result.FAILED;
+            // 只有真的挖掉了才算进展；同一个方块拖太久 = 挖不动
+            if (w.getBlockState(target).isAir()) {
+                didSomething = true;
+                breakTicks = 0;
+                breaking = null;
+            } else if (target.equals(breaking)) {
+                breakTicks++;
+            } else {
+                breaking = target;
+                breakTicks = 0;
+            }
+            if (breakTicks > BREAK_TIMEOUT_TICKS) {
+                fail("挖不动 " + target.toShortString() + "（可能在保护区、超出交互距离或被服务端拦了）");
+                return Result.FAILED;
+            }
         } else {
             breaking = null;
+            breakTicks = 0;
         }
 
         if (!toPlace.isEmpty()) {
-            if (countPlaceBlocks(p) <= 0) {
-                fail("没方块可填了（需要至少 " + options.minBlocks() + " 个填充方块）");
-                return Result.FAILED;
-            }
             int placed = 0;
             for (BlockPos pos : toPlace) {
                 if (placed >= 2) break;
@@ -217,30 +233,25 @@ public final class TunnelDriver {
 
         boolean done = toMine.isEmpty() && toPlace.isEmpty();
         setYaw(p);
-        if (options().autoWalk()) {
+        if (options.autoWalk()) {
             mc.options.forwardKey.setPressed(done);
         } else {
             mc.options.forwardKey.setPressed(false);
         }
-        applyJump(p, plannedNow);
-        center(p);
+        applyJump(p, plannedFootY(along));
 
         if (didSomething || done) {
             idleTicks = 0;
         } else if (++idleTicks > options.stuckTicks()) {
-            fail("卡住 " + options.stuckTicks() + " tick，挖不动也走不动");
+            fail("卡住 " + options.stuckTicks() + " tick，既挖不动也走不动");
             return Result.FAILED;
         }
 
         if (didSomething && options.stepMode()) {
             delayTicks = STEP_DELAY_TICKS;
         }
-        status = done ? "前进" : "开挖 " + (remaining() > 0 ? "剩 " + remaining() + " 格" : "");
+        status = done ? "前进" : "开挖（剩 " + Math.max(0, remaining()) + " 格）";
         return Result.RUNNING;
-    }
-
-    private Options options() {
-        return options;
     }
 
     private void holdMovement() {
@@ -254,13 +265,12 @@ public final class TunnelDriver {
         Options o = options;
         Vec3d eye = p.getEyePos();
         Box body = p.getBoundingBox();
-        double placeRange = Math.min(o.reach(), 4.5);
-        double breakRange = o.reach();
+        double placeRange = Math.min(o.reach(), MAX_REACH);
+        double breakRange = Math.min(o.reach(), MAX_REACH);
 
         int along = coord(leg.axis(), p.getBlockPos());
         int fixedA = leg.fixed();
         int reach = (int) Math.ceil(Math.max(placeRange, breakRange)) + 1;
-        BlockPos.Mutable m = new BlockPos.Mutable();
 
         for (int da = -1; da <= reach; da++) {
             int a = along + leg.dir() * da;
@@ -273,28 +283,27 @@ public final class TunnelDriver {
                 int z = leg.axis() == Axis.X ? fixed : a;
                 int planned = plannedFootY(a);
 
-                // 主体（脚层 + 头层）
                 for (int y = planned; y <= planned + 1; y++) {
-                    m.set(x, y, z);
-                    BlockPos pos = m.toImmutable();
+                    BlockPos pos = new BlockPos(x, y, z);
                     if (pos.equals(p.getBlockPos()) || pos.equals(p.getBlockPos().up())) continue;
                     considerBlock(w, pos, eye, body, toMine, toPlace, placeRange, breakRange);
+                    if (!active) return;
                 }
 
-                // 地板：只补洞，永不挖
                 BlockPos floor = new BlockPos(x, planned - 1, z);
                 BlockState floorState = w.getBlockState(floor);
                 if ((floorState.isReplaceable() || !floorState.getFluidState().isEmpty())
                     && eye.distanceTo(Vec3d.ofCenter(floor)) <= placeRange
-                    && !body.intersects(new Box(floor))) {
-                    if (allowed(floor)) toPlace.add(floor);
+                    && !body.intersects(new Box(floor))
+                    && allowed(floor)) {
+                    toPlace.add(floor);
                 }
             }
         }
 
-        toMine.sort(Comparator.<BlockPos>comparingInt(b -> alongDist(b)).thenComparingInt(b -> -b.getY())
+        toMine.sort(Comparator.<BlockPos>comparingInt(this::alongDist).thenComparingInt(b -> -b.getY())
             .thenComparingDouble(b -> eye.squaredDistanceTo(Vec3d.ofCenter(b))));
-        toPlace.sort(Comparator.<BlockPos>comparingInt(b -> alongDist(b)).thenComparingInt(BlockPos::getY)
+        toPlace.sort(Comparator.<BlockPos>comparingInt(this::alongDist).thenComparingInt(BlockPos::getY)
             .thenComparingDouble(b -> eye.squaredDistanceTo(Vec3d.ofCenter(b))));
     }
 
@@ -311,8 +320,7 @@ public final class TunnelDriver {
         if (!allowed(pos)) return;
 
         double dist = eye.distanceTo(Vec3d.ofCenter(pos));
-        boolean fluid = !st.getFluidState().isEmpty();
-        if (fluid) {
+        if (!st.getFluidState().isEmpty()) {
             if (options.stopOnLava() && st.getFluidState().getFluid() == Fluids.LAVA) {
                 fail("遇到岩浆，p1 先停");
                 return;
@@ -327,11 +335,10 @@ public final class TunnelDriver {
         }
     }
 
-    /** 保护判定：宝库本体/容器/保护区一律不动。 */
+    /** 保护判定：宝库本体 / 容器 / 范围内所有已知宝库的保护区内，一律不动。 */
     private boolean allowed(BlockPos pos) {
         String id = Registries.BLOCK.getId(mc.world.getBlockState(pos).getBlock()).toString();
         if (VaultGuardLogic.isForbiddenBlock(id)) return false;
-        // 范围内所有已知宝库都要让路，不只当前目标
         if (options.vaults() != null) {
             for (int[] v : options.vaults()) {
                 if (v == null || v.length < 3) continue;
@@ -348,12 +355,12 @@ public final class TunnelDriver {
 
     // ==================== 挖掘 / 放置 ====================
 
-    private boolean mine(ClientPlayerEntity p, ClientWorld w, BlockPos pos) {
+    private void mine(ClientPlayerEntity p, ClientWorld w, BlockPos pos) {
         BlockState st = w.getBlockState(pos);
         int tool = bestTool(p, st);
         if (tool == ONLY_WORN_TOOLS) {
             fail("镐快坏了（耐久低于 " + options.pickPercent() + "%）");
-            return false;
+            return;
         }
         if (tool >= 0) {
             select(p, tool);
@@ -366,25 +373,17 @@ public final class TunnelDriver {
         if (mc.interactionManager.updateBlockBreakingProgress(pos, side)) {
             p.swingHand(Hand.MAIN_HAND);
         }
-        breaking = pos;
-        return true;
     }
 
     private boolean place(ClientPlayerEntity p, ClientWorld w, BlockPos pos) {
         Direction dir = findSupport(w, pos);
-        BlockPos support;
-        Direction face;
-        Vec3d hit;
-        if (dir != null) {
-            support = pos.offset(dir);
-            face = dir.getOpposite();
-            hit = Vec3d.ofCenter(support).add(face.getOffsetX() * 0.5, face.getOffsetY() * 0.5, face.getOffsetZ() * 0.5);
-        } else {
-            return false;
-        }
+        if (dir == null) return false;
+        BlockPos support = pos.offset(dir);
+        Direction face = dir.getOpposite();
+        Vec3d hit = Vec3d.ofCenter(support)
+            .add(face.getOffsetX() * 0.5, face.getOffsetY() * 0.5, face.getOffsetZ() * 0.5);
 
-        int slot = selectPlaceBlock(p);
-        if (slot < 0) return false;
+        if (selectPlaceBlock(p) < 0) return false;
         look(p, hit);
         ActionResult result = mc.interactionManager.interactBlock(p, Hand.MAIN_HAND,
             new BlockHitResult(hit, face, support, false));
@@ -412,24 +411,15 @@ public final class TunnelDriver {
         for (int i = 9; i < 36; i++) {
             ItemStack s = p.getInventory().getStack(i);
             if (!isPlaceBlock(s) || isWorn(s)) continue;
+            if (p.currentScreenHandler != p.playerScreenHandler) return -1;
             int hotbar = freeHotbarSlot(p);
             if (hotbar < 0) return -1;
-            if (p.currentScreenHandler != p.playerScreenHandler) return -1;
             mc.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, hotbar,
                 net.minecraft.screen.slot.SlotActionType.SWAP, p);
             p.getInventory().setSelectedSlot(hotbar);
             return hotbar;
         }
         return -1;
-    }
-
-    private int countPlaceBlocks(ClientPlayerEntity p) {
-        int n = 0;
-        for (int i = 0; i < 36; i++) {
-            ItemStack s = p.getInventory().getStack(i);
-            if (isPlaceBlock(s)) n += s.getCount();
-        }
-        return n;
     }
 
     private boolean isPlaceBlock(ItemStack stack) {
@@ -532,26 +522,15 @@ public final class TunnelDriver {
     }
 
     private void applyJump(ClientPlayerEntity p, int planned) {
-        int footY = p.getBlockPos().getY();
-        boolean needUp = planned > footY;
-        // 只在真的被台阶挡住时才跳，避免一路蹦着走偏
+        boolean needUp = planned > p.getBlockPos().getY();
+        // 只在真被台阶挡住时才跳，避免一路蹦着走偏
         mc.options.jumpKey.setPressed(needUp && p.isOnGround() && p.horizontalCollision);
-    }
-
-    private void center(ClientPlayerEntity p) {
-        int lateral = leg.axis() == Axis.X ? p.getBlockPos().getZ() : p.getBlockPos().getX();
-        double desired = leg.fixed() + 1.0; // 2 宽截面的中线
-        double err = lateral + 0.5 - desired;
-        mc.options.leftKey.setPressed(err > 0.35);
-        mc.options.rightKey.setPressed(err < -0.35);
     }
 
     private void releaseKeys() {
         if (mc.options == null) return;
         mc.options.forwardKey.setPressed(false);
         mc.options.jumpKey.setPressed(false);
-        mc.options.leftKey.setPressed(false);
-        mc.options.rightKey.setPressed(false);
     }
 
     private void look(ClientPlayerEntity p, Vec3d target) {
