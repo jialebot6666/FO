@@ -296,6 +296,7 @@ public class AutoMining extends Module {
     private int pickupBaseCount = 0;           // 进入拾取时背包中目标物品数量（计数+1即拾取完成，对齐 misaka）
     private int pickupPathTicks = 0;           // 当前拾取寻路持续 tick（保留字段，V4.47 起不再用于门控）
     private boolean storingToEnder = false;    // 正在走末影箱取盒流程
+    private boolean storedInCurrentBox = false; // 当前潜影盒是否真的存入过目标物品（统计存盒次数用）
     private boolean pendingMiningTable = false; // 钻石模式：挖完潜影盒拾取后还需挖工作台
     private BlockPos pendingTablePos = null;    // 钻石模式：合成用的工作台位置（存盒链完成后挖掉）
     private int openContainerTicks = 0;          // V4.58：打开容器等待 tick（20 秒超时报错断开，防界面残留卡死）
@@ -439,6 +440,7 @@ public class AutoMining extends Module {
         repairPickaxeSlot = -1;
         pickupTargetType = null;
         storingToEnder = false;
+        storedInCurrentBox = false;
         pendingMiningTable = false;
         pendingTablePos = null;
         pickupPathTicks = 0;
@@ -905,6 +907,7 @@ public class AutoMining extends Module {
         placeRetryTicks = 0;
         placeTarget = target;
         placeBlockAt(target, slot);
+        storedInCurrentBox = false;
         beginPlacement(target, st -> st.getBlock() instanceof ShulkerBoxBlock, MiningState.STORING_ITEMS);
         debug("已到位，放置潜影盒到: " + target.toShortString());
         storingToEnder = false;
@@ -938,8 +941,11 @@ public class AutoMining extends Module {
         if (isShulkerFull(h)) {
             mc.player.closeHandledScreen();
             info("潜影盒已满，挖掉潜影盒");
-            miningStatsData.addBox();
-            miningStatsData.noteStorage(currentMiningValue());
+            if (storedInCurrentBox) {
+                miningStatsData.addBox();
+                miningStatsData.noteStorage(currentMiningValue());
+            }
+            storedInCurrentBox = false;
             minePos = placedPos;
             placedPos = null;
             state = MiningState.MINING_SHULKER;
@@ -952,8 +958,11 @@ public class AutoMining extends Module {
             // 背包没有可存储的目标物品 → 存完，挖盒
             mc.player.closeHandledScreen();
             info("背包中没有可存储的" + target.getName().getString() + "，挖掉潜影盒");
-            miningStatsData.addBox();
-            miningStatsData.noteStorage(currentMiningValue());
+            if (storedInCurrentBox) {
+                miningStatsData.addBox();
+                miningStatsData.noteStorage(currentMiningValue());
+            }
+            storedInCurrentBox = false;
             minePos = placedPos;
             placedPos = null;
             state = MiningState.MINING_SHULKER;
@@ -963,6 +972,7 @@ public class AutoMining extends Module {
         // 背包槽 → 潜影盒界面屏幕槽（ShulkerBox: 主背包 27-53，热键 54-62）
         int screenSlot = invSlot < 9 ? invSlot + 54 : invSlot + 18;
         mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
+        storedInCurrentBox = true;
         waitTicks(MiningState.STORING_ITEMS, 5);
     }
 
