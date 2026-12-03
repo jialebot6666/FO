@@ -4,7 +4,7 @@
 
 FO — Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**（MC 1.21.11，模块统一带 `FO ` 前缀、全汉化）。
 - 代码根：`fo/`（包 `com.fo.addon`）；`ref-src/` 是本机外部参考源码目录，被 `.gitignore` 排除、不入库
-- 当前版本：`mod-version = 7.1p3`（**测试版**，见 `fo/gradle/libs.versions.toml`），产物名 = `FO-7.1p3-1.21.11.jar`
+- 当前版本：`mod-version = 7.1p4`（**测试版**，见 `fo/gradle/libs.versions.toml`），产物名 = `FO-7.1p4-1.21.11.jar`
   （测试版在正式版号后加 `pN`，如 `6.7p37`，产物名 `FO-6.7p37-1.21.11.jar`；详见「命名规范」）
 - 现有模块（全部注册在 `AddonTemplate.onInitialize()`，统一放进 `Category("FO")`，按注册顺序）：
   1. FO 鞘翅采集（`modules/ElytraCollector`）
@@ -25,8 +25,15 @@ FO — Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**（MC 1.2
   16. FO 不祥宝库战利品定位（`modules/FOVaultLoot`，6.9p25 新增：按种子预测「全服第几次开」会出附魔金苹果/沉重核心；开箱后用弹出物品反推当前序号；内置 SeedMapper 同源 cubiomes loot 引擎 `vaulttool.exe`，仅 Windows）
   17. FO 地狱飞行（`modules/FOHellFlight`，6.9p30：附件 XP 模式、Baritone ElytraProcess 寻路、可调补给与经验瓶修复）
   18. FO 炼药大管家（`modules/FOAutoBrewer` + `utils/BrewPotionChain`，6.9p34 新增：**药水品种神龟/力量二选一、变体普通/强化/延长三选一**；**手长 4.5 格内操作、不寻路**；半径内**所有**酿造台并行炼药并**各自独立计时**（读界面 brewTime + 实测每刻耗时自适应）；展示框自动找最近的木桶/潜影盒取料与存成品；**烈焰粉燃料由漏斗自动供应（模块只等待、不自己放）**；支持喷溅型、一直模式、一次性清空附近酿造台；ESC 快捷关闭）
-  19. FO 紫颂果农场打印机（`modules/FOChorusFarmPrinter` + `utils/ChorusPrintLock` / `ChorusPlantRule`，6.9p35 新增；7.1p3 收紧判定：**上方只认空气或水**，紫颂植株 / 紫颂花 / 草 / 雪 / 熔岩一律跳过，范围默认 **2** 格、每轮默认 **1** 朵——内置「位置锁」同一格种成功后锁 3 分钟（可调 0.5~30），锁没到期一律跳过，专治紫颂花被随机刻长成植株后又补种的浪费；不读投影，按「下方末地石 + 上方空气/水」扫描；「水中也种」可关；间隔 2 tick；「显示冷却位置」可把还在锁里的格子画框）
+  19. FO 紫颂果农场打印机（`modules/FOChorusFarmPrinter` + `utils/ChorusPrintLock` / `ChorusPlantRule`，6.9p35 新增；7.1p3 收紧判定：**上方只认空气或水**，紫颂植株 / 紫颂花 / 草 / 雪 / 熔岩一律跳过，范围默认 **2** 格、每轮默认 **1** 朵；**7.1p4 修 4 个实战 bug**：只认快捷栏的花（`InvUtils.swap` 对背包槽无效）、水判定改用 `isOf(Blocks.WATER)`（认流动水、排除含水方块）、种下后 6 tick 确认成功才上锁（失败下轮重试）、换维度清锁表并跳过自己脚下——内置「位置锁」同一格种成功后锁 3 分钟（可调 0.5~30），锁没到期一律跳过，专治紫颂花被随机刻长成植株后又补种的浪费；不读投影，按「下方末地石 + 上方空气/水」扫描；「水中也种」可关；间隔 2 tick；「显示冷却位置」可把还在锁里的格子画框）
   20. FO 自动上矿车（`modules/FOAutoMinecart` + `utils/MinecartAimLogic`，6.9p37 新增：静默瞬转（只发 `LookAndOnGround`，客户端画面不动）→ 按「看向矿车中心」与碰撞箱求交拿命中点 → `interactEntityAtLocation`（带命中点，和手动右键同链路）；fuyi/Miku 那两版发的是无命中点的 `interactEntity`，3c3u 直接丢；距离按眼睛到碰撞箱 ≤ 2.5 格；失败回退普通交互；掉车延迟 5 tick 重上；兼容 Via 降版本到 1.20.6 及以下）
+- ✅ 7.1p4 已完成：**紫颂果农场打印机 4 个实战 bug 修复**（代码审查发现）。
+  - ① **花不在快捷栏会拿手上的东西乱点**：`InvUtils.swap` 对 slot 9~35 直接返回 false 什么都不做，手上拿泥土/圆石就会把方块塞进农场（水也会被填掉）→ 改成只认快捷栏 `find(pred,0,8)`，背包里有花就自动挪到空槽并提示。
+  - ② **流动水不认**：`getFluidState().isOf(Fluids.WATER)` 是 `==` 比较，静水/流动水是两个实例 → 改用 `above.isOf(Blocks.WATER)`，水源和流动水都认。
+  - ③ **含水方块误判**：waterlogged 台阶/楼梯的 `getFluidState()` 也返回水，会被当成可种 → 同一处 `isOf(Blocks.WATER)` 一起修掉。
+  - ④ **放失败也上锁**：`plant()` 无条件 `lock.lock()`，被服务端拒就白锁 3 分钟 → 改成种下后挂 `pendingUntilTick`（+6 tick），到期检查那格是不是花/植株，成功才上锁；模块关闭时未确认的按成功上锁，避免重复补种。
+  - 附带：换维度清空锁表和待确认表；不往自己脚下种；调试信息只统计真正的末地石格数；删死变量 `plantedTotal`。
+  - 全量 **83 套件 674 测试全绿**。
 - ✅ 7.1p3 已完成：**紫颂果农场打印机判定收紧 + 默认值调整**（用户口径）。
   - **Bug**：末地石上方有紫颂植株时仍会补种。原判定用的是 `isReplaceable()` 这类通用「可替换」标记，不是硬白名单，植株等方块会漏进来。
   - **修法**：上方改成硬白名单——只认 `isAir()` 或 `FluidState.isOf(Fluids.WATER)`（水源/流动水）；紫颂植株、紫颂花、草、雪、熔岩全部判 `ABOVE_OCCUPIED` 跳过。射线检查（`OUTLINE`）仍作为第二道保险。

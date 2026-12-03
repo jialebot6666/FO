@@ -21,7 +21,7 @@ import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
-import net.minecraft.fluid.Fluids;
+import net.minecraft.registry.RegistryKey;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.util.Hand;
@@ -29,7 +29,11 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.World;
 import net.minecraft.world.RaycastContext;
+
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * FO 紫颂果农场打印机 —— 在末地石上自动补种紫颂花。
@@ -38,8 +42,11 @@ import net.minecraft.world.RaycastContext;
  * 紫颂花由随机刻决定什么时候长成植株，长成后那一格就不再是花，照投影补种会白白浪费花。
  * 所以每一格种成功后锁 3 分钟（可调），锁没到期一律跳过；到期后那格如果又空了才补。
  *
- * <p>不读投影：农场是自己搭的末地石平台，「下方末地石 + 上方可替换」本身就能把范围限定住。
- * 上方是水/流动水也种（水会被花顶掉），可用「水中也种」关掉。
+ * <p>不读投影：农场是自己搭的末地石平台，「下方末地石 + 上方空气或水」就能把范围限定住。
+ * 上方只认空气或水，紫颂植株、紫颂花、草、雪等一律不种；水会被花顶掉，可用「水中也种」关掉。
+ *
+ * <p>种下后不立刻上锁：等 6 tick 确认那一格真的变成了花（或已经长成植株）才锁，
+ * 放失败就下一轮重试，不会白锁 3 分钟。
  */
 public class FOChorusFarmPrinter extends Module {
 
@@ -167,10 +174,16 @@ public class FOChorusFarmPrinter extends Module {
 
     // ==================== 运行时状态 ====================
 
+    /** 种下后等几 tick 再确认，客户端要这点时间才能看到方块。 */
+    private static final long CONFIRM_DELAY_TICKS = 6;
+
     private int scanTimer;
     private int placeTimer;
     private long lastNoFlowerWarnMs;
-    private int plantedTotal;
+    private long tickCounter;
+    /** 待确认的种植：key = 末地石坐标，value = 到哪个 tick 检查。 */
+    private final Map<Long, Long> pendingUntilTick = new HashMap<>();
+    private RegistryKey<World> lastDimension;
 
     public FOChorusFarmPrinter() {
         super(AddonTemplate.CATEGORY, "FO 紫颂果农场打印机",
@@ -182,7 +195,9 @@ public class FOChorusFarmPrinter extends Module {
         scanTimer = 0;
         placeTimer = 0;
         lastNoFlowerWarnMs = 0L;
-        plantedTotal = 0;
+        tickCounter = 0L;
+        pendingUntilTick.clear();
+        lastDimension = mc.world == null ? null : mc.world.getRegistryKey();
         info("紫颂果农场打印机已启动：冷却 %.1f 分钟，范围 %.1f 格，水中也种=%s。",
             cooldownMinutes.get(), range.get(), waterAllowed.get() ? "开" : "关");
     }
@@ -190,6 +205,11 @@ public class FOChorusFarmPrinter extends Module {
     @Override
     public void onDeactivate() {
         // 冷却表保留：模块关掉再开，还在锁里的位置继续锁，避免开关一下就把所有位置解锁。
+        // 没确认完的种植按「已成功」上锁，免得关一下模块就重复补种。
+        long now = System.currentTimeMillis();
+        long cooldownMs = (long) (cooldownMinutes.get() * 60_000.0);
+        for (long key : pendingUntilTick.keySet()) lock.lock(key, now, cooldownMs);
+        pendingUntilTick.clear();
         placeTimer = 0;
     }
 
@@ -199,18 +219,25 @@ public class FOChorusFarmPrinter extends Module {
     private void onTick(TickEvent.Post event) {
         if (mc.player == null || mc.world == null) return;
 
+        tickCounter++;
+
+        // 换维度就清表：锁和待确认都只对当前维度有意义。
+        if (!mc.world.getRegistryKey().equals(lastDimension)) {
+            lastDimension = mc.world.getRegistryKey();
+            lock.clear();
+            pendingUntilTick.clear();
+        }
+
+        confirmPending();
         if (placeTimer > 0) placeTimer--;
         if (++scanTimer < scanIntervalTicks.get()) return;
         scanTimer = 0;
         if (placeTimer > 0) return;
 
-        FindItemResult flower = InvUtils.find(Items.CHORUS_FLOWER);
+        // 只认快捷栏：InvUtils.swap 对背包槽（9~35）无效，切不过去会拿手上的东西乱点。
+        FindItemResult flower = InvUtils.find(stack -> stack.isOf(Items.CHORUS_FLOWER), 0, 8);
         if (!flower.found()) {
-            long now = System.currentTimeMillis();
-            if (now - lastNoFlowerWarnMs > 10_000L) {
-                lastNoFlowerWarnMs = now;
-                warning("背包里没有紫颂花，先补货再开工。");
-            }
+            warnNoFlower();
             return;
         }
 
@@ -225,7 +252,6 @@ public class FOChorusFarmPrinter extends Module {
      */
     private int scanAndPlant(int flowerSlot) {
         long now = System.currentTimeMillis();
-        long cooldownMs = (long) (cooldownMinutes.get() * 60_000.0);
         double reach = range.get();
         double reachSq = (reach + 0.5) * (reach + 0.5); // 眼到方块中心，留半格容差
         int cellRadius = (int) Math.ceil(reach);
@@ -247,20 +273,25 @@ public class FOChorusFarmPrinter extends Module {
                     BlockPos endStone = origin.add(dx, dy, dz);
                     BlockPos flowerPos = endStone.up();
 
+                    // 不往自己脚下种：花会长在脚底或身体那格，把人顶起来。
+                    if (endStone.equals(origin) || endStone.equals(origin.down())) continue;
+                    // 刚种下、还没确认的格子先跳过，等确认了再决定锁不锁。
+                    if (pendingUntilTick.containsKey(endStone.asLong())) continue;
+
                     BlockState below = mc.world.getBlockState(endStone);
                     BlockState above = mc.world.getBlockState(flowerPos);
-                    scanned++;
+                    if (below.isOf(Blocks.END_STONE)) scanned++;
 
-                    // 硬白名单：上方只认空气或水。紫颂植株 / 紫颂花 / 草 / 雪等一律不种。
-                    boolean aboveFluid = above.getFluidState().isOf(Fluids.WATER);
-                    boolean aboveAirOrWater = above.isAir() || aboveFluid;
+                    // 硬白名单：上方只认空气或水（水源和流动水都是 water 方块）。
+                    boolean aboveWater = above.isOf(Blocks.WATER);
+                    boolean aboveAirOrWater = above.isAir() || aboveWater;
                     boolean inRange = eye.squaredDistanceTo(Vec3d.ofCenter(endStone)) <= reachSq;
                     boolean locked = lock.isLocked(endStone.asLong(), now);
 
                     ChorusPlantRule.Result verdict = ChorusPlantRule.decide(
                         locked,
                         aboveAirOrWater,
-                        aboveFluid,
+                        aboveWater,
                         waterAllowed.get(),
                         below.isOf(Blocks.END_STONE),
                         inRange
@@ -286,7 +317,7 @@ public class FOChorusFarmPrinter extends Module {
                     ));
                     if (ray == null || !ray.getBlockPos().equals(endStone)) continue;
 
-                    plant(endStone, flowerSlot, now, cooldownMs);
+                    plant(endStone, flowerSlot);
                     planted++;
                 }
             }
@@ -299,15 +330,69 @@ public class FOChorusFarmPrinter extends Module {
         return planted;
     }
 
-    private void plant(BlockPos endStone, int flowerSlot, long now, long cooldownMs) {
+    private void plant(BlockPos endStone, int flowerSlot) {
         if (!isHoldingFlower()) InvUtils.swap(flowerSlot, false);
 
         // 点末地石顶面：服务端会把花放到上面那一格（水会被顶掉）。
         BlockClicker.clickBlock(endStone, Direction.UP, rotate.get(), Hand.MAIN_HAND);
 
-        // 发完包立刻上锁：客户端要 1~2 tick 才看到方块，锁正好盖住这个窗口。
-        lock.lock(endStone.asLong(), now, cooldownMs);
-        plantedTotal++;
+        // 先挂待确认，等服务端真的把花放上去再上锁；放失败就不锁，下一轮重试。
+        pendingUntilTick.put(endStone.asLong(), tickCounter + CONFIRM_DELAY_TICKS);
+    }
+
+    /** 到点检查上一批发出去的种植到底成功没有，成功才上锁。 */
+    private void confirmPending() {
+        if (pendingUntilTick.isEmpty()) return;
+
+        long now = System.currentTimeMillis();
+        long cooldownMs = (long) (cooldownMinutes.get() * 60_000.0);
+        var it = pendingUntilTick.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            if (tickCounter < entry.getValue()) continue;
+            it.remove();
+
+            BlockPos endStone = BlockPos.fromLong(entry.getKey());
+            BlockState above = mc.world.getBlockState(endStone.up());
+            // 是花，或者已经长成植株，都算这次种上了。
+            if (above.isOf(Blocks.CHORUS_FLOWER) || above.isOf(Blocks.CHORUS_PLANT)) {
+                lock.lock(entry.getKey(), now, cooldownMs);
+            }
+        }
+    }
+
+    /** 快捷栏没花：背包里有就自动挪到空槽，没有就提示补货。 */
+    private void warnNoFlower() {
+        long now = System.currentTimeMillis();
+        FindItemResult inMain = InvUtils.find(stack -> stack.isOf(Items.CHORUS_FLOWER), 9, 35);
+        if (inMain.found()) {
+            int empty = findEmptyHotbarSlot();
+            if (empty >= 0) {
+                InvUtils.move().from(inMain.slot()).toHotbar(empty);
+                if (now - lastNoFlowerWarnMs > 10_000L) {
+                    lastNoFlowerWarnMs = now;
+                    info("把背包里的紫颂花挪到了快捷栏第 %d 格。", empty + 1);
+                }
+                return;
+            }
+            if (now - lastNoFlowerWarnMs > 10_000L) {
+                lastNoFlowerWarnMs = now;
+                warning("快捷栏满了，腾一格放紫颂花。");
+            }
+            return;
+        }
+        if (now - lastNoFlowerWarnMs > 10_000L) {
+            lastNoFlowerWarnMs = now;
+            warning("背包里没有紫颂花，先补货再开工。");
+        }
+    }
+
+    private int findEmptyHotbarSlot() {
+        if (mc.player == null) return -1;
+        for (int i = 0; i < 9; i++) {
+            if (mc.player.getInventory().getStack(i).isEmpty()) return i;
+        }
+        return -1;
     }
 
     private boolean isHoldingFlower() {
