@@ -133,11 +133,10 @@ public final class TrialChamberVaultPredictor {
         for (int rx = minRegionX; rx <= maxRegionX; rx++) {
             for (int rz = minRegionZ; rz <= maxRegionZ; rz++) {
                 CPos start = StructurePlacementPure.getInRegion(seed, rx, rz, PLACEMENT);
+                // 起点在扫描半径内，就把整座试炼之地算出的宝库全部收下；
+                // 不能再按玩家到宝库的距离过滤，否则同一座结构里较远的宝库会被丢掉。
                 for (PredictedVault vault : predictAllAt(seed, start.getX(), start.getZ(),
                     structureSource, poolSource)) {
-                    double dx = vault.x() - centerX;
-                    double dz = vault.z() - centerZ;
-                    if (dx * dx + dz * dz > (radius + 16.0) * (radius + 16.0)) continue;
                     if (seen.add(vault.key())) out.add(vault);
                 }
             }
