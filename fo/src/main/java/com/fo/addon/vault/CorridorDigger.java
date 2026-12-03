@@ -89,6 +89,8 @@ public final class CorridorDigger {
     private int delayTicks;
     private int placeWaitTicks;
     private int placeTries;
+    private int supportTries;
+    private int attackTries;
     private BlockPos placeTarget;
     private boolean pausedByScreen;
     private String failReason = "";
@@ -141,6 +143,8 @@ public final class CorridorDigger {
         this.delayTicks = 0;
         this.placeWaitTicks = 0;
         this.placeTries = 0;
+        this.supportTries = 0;
+        this.attackTries = 0;
         this.placeTarget = null;
         this.liquidTries.clear();
         this.status = "开挖";
@@ -288,7 +292,9 @@ public final class CorridorDigger {
             breaking = null;
             breakTicks = 0;
             toolSlot = -1;
+            attackTries = 0;
             placeTries = 0;
+            supportTries = 0;
             status = "铺地板";
             return Result.RUNNING;
         }
@@ -452,6 +458,7 @@ public final class CorridorDigger {
         if (!isFloorCandidate(w, placeTarget)) {
             placeTarget = nextPlaceTarget;
             placeTries = 0;
+            supportTries = 0;
             placeWaitTicks = 0;
         }
         // 当前地板格六邻没支撑时，先换到三列里有支撑的那一列，别死磕第一列。
@@ -461,6 +468,7 @@ public final class CorridorDigger {
                 if (placer.hasVisibleSupport(candidate, placeRange())) {
                     placeTarget = candidate;
                     placeTries = 0;
+                    supportTries = 0;
                     placeWaitTicks = 0;
                     break;
                 }
@@ -471,22 +479,51 @@ public final class CorridorDigger {
             placeWaitTicks--;
             if (isFloorBlock(w.getBlockState(placeTarget))) {
                 placeTries = 0;
+                supportTries = 0;
                 idleTicks = 0;
                 afterProgress();
                 status = "铺地板 " + placeTarget.toShortString();
+                return Result.RUNNING;
+            }
+            if (placeTries >= PLACE_RETRIES) {
+                pause("地板连续 " + placeTries + " 次没放上 " + placeTarget.toShortString()
+                    + "，请手动处理或换个站位后点「继续」");
+                return Result.PAUSED;
+            }
+            if (supportTries >= PLACE_RETRIES) {
+                pause("连续 " + supportTries + " 次搭支撑仍没放下 " + placeTarget.toShortString()
+                    + "，请手动处理或换个站位后点「继续」");
+                return Result.PAUSED;
             }
             return Result.RUNNING;
         }
 
-        LegalPlacer.Result placed = placer.placeWithSupport(placeTarget, options.floorBlockId(), placeRange());
+        // 第一次正常放；重试时先试“隔墙发包”，不行再回归正常支撑/搭支撑流程。
+        LegalPlacer.Result placed;
+        if (placeTries > 0) {
+            placed = placer.placeBlind(placeTarget, options.floorBlockId(), placeRange());
+            if (placed != LegalPlacer.Result.PLACED
+                && placed != LegalPlacer.Result.NO_ITEM
+                && placed != LegalPlacer.Result.NO_HOTBAR) {
+                placed = placer.placeWithSupport(placeTarget, options.floorBlockId(), placeRange());
+            }
+        } else {
+            placed = placer.placeWithSupport(placeTarget, options.floorBlockId(), placeRange());
+        }
         if (placed == LegalPlacer.Result.PLACED) {
-            placeTries = 0;
+            placeTries++;
+            supportTries = 0;
             placeWaitTicks = 2;
             status = "铺地板 " + placeTarget.toShortString();
             return Result.RUNNING;
         }
         if (placed == LegalPlacer.Result.SUPPORT_PLACED) {
-            placeTries = 0;
+            supportTries++;
+            if (supportTries >= PLACE_RETRIES) {
+                pause("连续 " + supportTries + " 次搭支撑仍没放下 " + placeTarget.toShortString()
+                    + "，请手动处理或换个站位后点「继续」");
+                return Result.PAUSED;
+            }
             placeWaitTicks = 2;
             status = "给地板搭支撑 " + placeTarget.toShortString();
             return Result.RUNNING;
@@ -604,6 +641,11 @@ public final class CorridorDigger {
         breakTicks = 0;
         swingTicks = 0;
         toolSlot = -1;
+        attackTries = 0;
+        supportTries = 0;
+        placeTries = 0;
+        placeWaitTicks = 0;
+        placeTarget = null;
     }
 
     // ==================== 方块判定 ====================
@@ -685,6 +727,7 @@ public final class CorridorDigger {
             swingTicks = 0;
             lookTicks = 0;
             toolSlot = -1;
+            attackTries = 0;
         }
 
         if (toolSlot < 0 || toolSlot >= 36) {
@@ -708,7 +751,15 @@ public final class CorridorDigger {
         if (breakTicks == 0) {
             breakLimit = breakLimit(p, w, state, pos);
             if (!mc.interactionManager.attackBlock(pos, breakingSide)) {
-                pause("服务端拒绝开挖 " + pos.toShortString() + "，请手动处理");
+                attackTries++;
+                if (attackTries <= 2) {
+                    // 首包偶尔会被服务端按旧视角拒绝；先重看目标再重试，别第一次就暂停。
+                    mc.interactionManager.cancelBlockBreaking();
+                    look(p, Vec3d.ofCenter(pos));
+                    status = "重试开挖 " + pos.toShortString() + "（" + attackTries + "/3）";
+                    return;
+                }
+                pause("服务端连续拒绝开挖 " + pos.toShortString() + "，请手动处理");
                 return;
             }
         } else {
@@ -726,6 +777,7 @@ public final class CorridorDigger {
             breakTicks = 0;
             breakLimit = MIN_BREAK_TICKS;
             toolSlot = -1;
+            attackTries = 0;
             idleTicks = 0;
             afterProgress();
             return;
