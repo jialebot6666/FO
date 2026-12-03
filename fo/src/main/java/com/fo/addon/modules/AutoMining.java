@@ -2,11 +2,14 @@ package com.fo.addon.modules;
 
 import com.fo.addon.AddonTemplate;
 import com.fo.addon.pathing.PathManagers;
+import com.fo.addon.utils.AutoMiningCrafting;
 import com.fo.addon.utils.FacingLogic;
 import com.fo.addon.utils.InteractionUtils;
 import com.fo.addon.utils.CraftingSlotMath;
+import com.fo.addon.utils.MiningStats;
 import com.fo.addon.utils.PickupNextLogic;
 import com.fo.addon.utils.PickupTimeoutLogic;
+import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.player.AutoTool;
@@ -25,7 +28,6 @@ import net.minecraft.block.Blocks;
 import net.minecraft.block.EnderChestBlock;
 import net.minecraft.block.FluidBlock;
 import net.minecraft.block.FlowerBlock;
-import net.minecraft.block.GrassBlock;
 import net.minecraft.block.ShortPlantBlock;
 import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.block.TallPlantBlock;
@@ -41,12 +43,12 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.recipe.RecipeDisplayEntry;
 import net.minecraft.registry.RegistryKey;
 import net.minecraft.registry.RegistryKeys;
 import net.minecraft.screen.CraftingScreenHandler;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.PlayerScreenHandler;
-import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.ShulkerBoxScreenHandler;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.text.Text;
@@ -60,6 +62,7 @@ import net.minecraft.world.biome.Biome;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * AutoMining — FO 自动挖矿（V4.30）。
@@ -73,6 +76,7 @@ import java.util.List;
  */
 public class AutoMining extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+    private final SettingGroup sgStats = settings.createGroup("统计");
 
     /** 挖矿模式 */
     public enum MiningMode {
@@ -125,6 +129,25 @@ public class AutoMining extends Module {
         ENDER_CHEST
     }
 
+    /** 统计面板位置 */
+    public enum StatsHudPosition {
+        TOP_LEFT("左上"),
+        TOP_RIGHT("右上"),
+        BOTTOM_LEFT("左下"),
+        BOTTOM_RIGHT("右下");
+
+        private final String label;
+
+        StatsHudPosition(String label) {
+            this.label = label;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
     private final Setting<MiningMode> miningMode = sgGeneral.add(new EnumSetting.Builder<MiningMode>()
         .name("挖矿模式")
         .description("钻石（主世界）或远古残骸（下界）.")
@@ -174,12 +197,6 @@ public class AutoMining extends Module {
         .defaultValue(true)
         .build());
 
-    private final Setting<Boolean> pickDroppedItems = sgGeneral.add(new BoolSetting.Builder()
-        .name("捡取挖掘掉落物")
-        .description("开启后让 Baritone 在挖矿找不到新矿时把地面掉落物当目标捡起，兜住挖了没捡到的钻石/残骸.")
-        .defaultValue(true)
-        .build());
-
     private final Setting<Integer> pickaxeThreshold = sgGeneral.add(new IntSetting.Builder()
         .name("镐子耐久阈值")
         .description("镐子剩余耐久低于该值时，残骸模式自动挖石英修复（仅残骸模式生效）.")
@@ -204,6 +221,34 @@ public class AutoMining extends Module {
         .sliderMax(20)
         .build());
 
+    // ===== 统计 =====
+    private final Setting<Boolean> miningStats = sgStats.add(new BoolSetting.Builder()
+        .name("挖矿统计")
+        .description("统计本局挖到的钻石/残骸、合成块数、存盒次数与效率，关闭模块时聊天汇报.")
+        .defaultValue(true)
+        .build());
+
+    private final Setting<Boolean> statsHud = sgStats.add(new BoolSetting.Builder()
+        .name("统计面板")
+        .description("在游戏画面角落显示本局统计.")
+        .defaultValue(true)
+        .build());
+
+    private final Setting<StatsHudPosition> statsHudPosition = sgStats.add(new EnumSetting.Builder<StatsHudPosition>()
+        .name("面板位置")
+        .description("统计面板显示在哪个角落.")
+        .defaultValue(StatsHudPosition.TOP_RIGHT)
+        .build());
+
+    private final Setting<Integer> statsReportMinutes = sgStats.add(new IntSetting.Builder()
+        .name("汇报间隔")
+        .description("每隔多少分钟在聊天栏汇报一次本局统计，0 为关闭定时汇报.")
+        .defaultValue(10)
+        .min(0)
+        .sliderMin(0)
+        .sliderMax(60)
+        .build());
+
     // ===== 状态机 =====
     private MiningState state = MiningState.IDLE;
     private MiningState previousState = MiningState.IDLE;
@@ -214,10 +259,29 @@ public class AutoMining extends Module {
     private int pathTimeoutTicks = 0;
     private int pickupTimeoutTicks = 0;
     private int craftActionTicks = 0;
+    private int craftAttempts = 0;
     private int placeActionTicks = 0;
     private int lastTrashTick = -100;
     private int placeRetryTicks = 0;             // V4.56：放置格被占用时"挪开一格重试"窗口
     private BlockPos standingTarget = null;      // V4.57：放置前强制回洞里的目标站立格
+
+    // ===== 放置校验（7.4p1：发包后必须确认方块真的放下） =====
+    private int placeVerifyTicks = 0;
+    private int placeFailCount = 0;
+    private Predicate<BlockState> placeExpected = null;
+    private MiningState placeNextState = null;
+    private BlockPos lastPlaceFailPos = null;
+    private int lastOpenTick = -100;              // 打开容器节流：两次右键至少隔 4 tick
+
+    // ===== 修复 / 逃离超时 =====
+    private int repairStartTick = 0;
+    private int escapeStartTick = 0;
+    private int escapeRetryCount = 0;
+
+    // ===== 统计 =====
+    private final MiningStats miningStatsData = new MiningStats();
+    private int lastStatsSampleTick = 0;
+    private int lastStatsReportTick = 0;
 
     // ===== 目标位置 =====
     private BlockPos safeSpot = null;          // 安全放置位置（3x3x3 清理中心）
@@ -287,11 +351,12 @@ public class AutoMining extends Module {
             info("建议打开 FO Log增强版 模块（血量/图腾过低自动下线保护）");
         }
 
-        // Baritone 避让设置 + 关闭自动换工具（V4.31 起：关 Baritone autoTool，防其选"速度最优但不保时运"的工具挖钻石掉原矿）
+        // Baritone 避让设置；工具交给彗星 AutoTool：
+        // assumeExternalAutoTool=true 让 Baritone 不碰热键栏，mineScanDroppedItems=true 让它把地上的钻石当目标捡
         PathManagers.get().applyMiningAvoidance(avoidMobs.get(), avoidBlocks.get());
-        PathManagers.get().setAutoTool(false);
-        // V4.42：挖矿找不到新矿时把掉落物当目标捡起（兜住挖了没捡到钻石）
-        PathManagers.get().setMineScanDroppedItems(pickDroppedItems.get());
+        PathManagers.get().setAssumeExternalAutoTool(true);
+        PathManagers.get().setMineScanDroppedItems(true);
+        AutoMiningCrafting.invalidateCache();
 
         // V4.55 方案C：单向联动确保 Meteor 原版 AutoTool 激活（时运优先挖矿 / 精准采集末影箱 / 铲斧自动切换），
         // 替代 FO 自锁时运镐；关 FO 时不动 AutoTool（系统级常驻模块，挖沙/种树同样受益）
@@ -315,14 +380,30 @@ public class AutoMining extends Module {
         tickCount = 0;
         miningStartedTick = 0;
         lastPickaxeCheck = 0;
+        craftActionTicks = 0;
+        craftAttempts = 0;
         escapeTarget = null;
+        escapeStartTick = 0;
+        escapeRetryCount = 0;
+        repairStartTick = 0;
+        placeVerifyTicks = 0;
+        placeFailCount = 0;
+        placeExpected = null;
+        lastPlaceFailPos = null;
+        lastOpenTick = -100;
         disconnectFlag = false;
+        miningStatsData.reset(miningMode.get() == MiningMode.ANCIENT_DEBRIS, 0, currentMiningValue());
+        lastStatsSampleTick = 0;
+        lastStatsReportTick = 0;
         startMining();
         info("已启动（" + miningMode.get() + "）");
     }
 
     @Override
     public void onDeactivate() {
+        // 关闭前最后汇报一次本局统计
+        reportStats();
+        miningStatsData.stop();
         // 恢复 Baritone 设置 + 关闭联动 + 停止寻路/挖掘
         PathManagers.get().resetMiningAvoidance();
         if (autoTrash.get()) {
@@ -343,6 +424,15 @@ public class AutoMining extends Module {
         escapeTarget = null;
         standingTarget = null;
         openContainerTicks = 0;
+        openTarget = null;
+        lastOpenTick = -100;
+        placeVerifyTicks = 0;
+        placeFailCount = 0;
+        placeExpected = null;
+        lastPlaceFailPos = null;
+        repairStartTick = 0;
+        escapeStartTick = 0;
+        escapeRetryCount = 0;
         appliedYRange = null;
         clearBlocks.clear();
         clearIndex = 0;
@@ -360,6 +450,19 @@ public class AutoMining extends Module {
         if (mc.player == null || mc.world == null) return;
         tickCount++;
 
+        // 统计采样（每 20 tick 一次）+ 定时聊天汇报
+        if (miningStats.get() && miningStatsData.isRunning()) {
+            if (tickCount - lastStatsSampleTick >= 20) {
+                miningStatsData.sample(currentMiningValue());
+                lastStatsSampleTick = tickCount;
+            }
+            int reportTicks = statsReportMinutes.get() * 1200;
+            if (reportTicks > 0 && tickCount - lastStatsReportTick >= reportTicks) {
+                reportStats();
+                lastStatsReportTick = tickCount;
+            }
+        }
+
         // 深暗之域检测（V4.54 对齐 misaka 主 tick：每 tick 检测，仅钻石模式 + 避让开启 + 非逃离状态）
         if (miningMode.get() == MiningMode.DIAMOND && avoidDeepDark.get()
             && state != MiningState.ESCAPING_DEEP_DARK
@@ -367,6 +470,8 @@ public class AutoMining extends Module {
             PathManagers.get().stop();
             info("检测到深暗之域，开始逃离");
             escapeTarget = null;
+            escapeStartTick = tickCount;
+            escapeRetryCount = 0;
             state = MiningState.ESCAPING_DEEP_DARK;
             return;
         }
@@ -399,6 +504,64 @@ public class AutoMining extends Module {
             case WAITING -> waiting();
             case PLACE_ROTATE_WAIT, PLACE_SNAPBACK_WAIT, OPEN_ROTATE_WAIT, OPEN_SNAPBACK_WAIT -> rotateWaitFallthrough();
             case ESCAPING_DEEP_DARK -> escapingDeepDark();
+        }
+    }
+
+    // ================= 统计 / HUD =================
+
+    /** 当前背包的挖矿价值：钻石 1 颗=1，钻石块 1 块=9；残骸模式只数残骸 */
+    private int currentMiningValue() {
+        int value = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = mc.player.getInventory().getStack(i);
+            if (s.isEmpty()) continue;
+            if (miningMode.get() == MiningMode.ANCIENT_DEBRIS) {
+                if (s.getItem() == Items.ANCIENT_DEBRIS) value += s.getCount();
+            } else {
+                if (s.getItem() == Items.DIAMOND) value += s.getCount();
+                else if (s.getItem() == Items.DIAMOND_BLOCK) value += s.getCount() * 9;
+            }
+        }
+        return value;
+    }
+
+    /** 时运镐耐久文字；没有时运镐时显示 -- */
+    private String currentPickaxeText() {
+        if (mc.player == null) return "时运镐 --";
+        int slot = findFortunePickaxeSlot();
+        if (slot == -1) return "时运镐 --";
+        ItemStack s = mc.player.getInventory().getStack(slot);
+        int remain = Math.max(0, s.getMaxDamage() - s.getDamage());
+        return "时运镐 " + remain + "/" + s.getMaxDamage();
+    }
+
+    /** 聊天汇报本局统计 */
+    private void reportStats() {
+        if (!miningStats.get() || !miningStatsData.isRunning() || mc.player == null) return;
+        info(miningStatsData.chatLine(tickCount, currentPickaxeText()));
+    }
+
+    @EventHandler
+    private void onRender2D(Render2DEvent event) {
+        if (!statsHud.get() || !miningStatsData.isRunning()) return;
+        List<String> lines = miningStatsData.hudLines(tickCount, currentPickaxeText());
+        int lineHeight = mc.textRenderer.fontHeight + 2;
+        int width = 0;
+        for (String line : lines) width = Math.max(width, mc.textRenderer.getWidth(line));
+        int height = lines.size() * lineHeight;
+
+        int x;
+        int y;
+        switch (statsHudPosition.get()) {
+            case TOP_LEFT -> { x = 6; y = 6; }
+            case TOP_RIGHT -> { x = event.screenWidth - width - 6; y = 6; }
+            case BOTTOM_LEFT -> { x = 6; y = event.screenHeight - height - 6; }
+            default -> { x = event.screenWidth - width - 6; y = event.screenHeight - height - 6; }
+        }
+
+        event.drawContext.fill(x - 3, y - 3, x + width + 3, y + height + 3, 0x80000000);
+        for (int i = 0; i < lines.size(); i++) {
+            event.drawContext.drawText(mc.textRenderer, lines.get(i), x, y + i * lineHeight, 0xFFFFFFFF, true);
         }
     }
 
@@ -457,7 +620,20 @@ public class AutoMining extends Module {
     private void repairingPickaxe() {
         if (repairPickaxeSlot == -1 || mc.player.getInventory().getStack(repairPickaxeSlot).isEmpty()) {
             repairPickaxeSlot = -1;
+            repairStartTick = 0;
             state = MiningState.MINING;
+            return;
+        }
+
+        // 7.4p1：修镐只修时运镐；进状态时把它切到手上，保证经验修补落在它身上
+        if (repairStartTick == 0) {
+            repairStartTick = tickCount;
+            ensureFortuneInHand();
+        }
+        // 60 秒还修不好就放弃，回挖矿，不无限挖石英
+        if (tickCount - repairStartTick > 1200) {
+            info("时运镐60秒未修复，继续挖矿");
+            finishRepair();
             return;
         }
 
@@ -474,11 +650,33 @@ public class AutoMining extends Module {
 
         // 镐子已修复 → 立即恢复残骸 Y 范围并继续挖掘
         if (isPickaxeRepaired()) {
-            PathManagers.get().stop();
             info("镐子已完全修复，继续挖掘残骸");
-            repairPickaxeSlot = -1;
-            startMining(); // 内部 applyYRange 恢复残骸范围（变化才弹）
-            state = MiningState.MINING;
+            finishRepair();
+        }
+    }
+
+    /** 结束修镐：停挖掘、清状态、恢复残骸 Y 范围回挖矿 */
+    private void finishRepair() {
+        PathManagers.get().stop();
+        repairPickaxeSlot = -1;
+        repairStartTick = 0;
+        startMining();
+        state = MiningState.MINING;
+    }
+
+    /** 修镐前把时运镐切到当前热键槽（在背包里就挪到手上） */
+    private void ensureFortuneInHand() {
+        int fortune = findFortunePickaxeSlot();
+        if (fortune == -1) return;
+        int selected = mc.player.getInventory().getSelectedSlot();
+        if (fortune == selected) return;
+        if (fortune > 8) {
+            InvUtils.move().from(fortune).toHotbar(selected);
+            repairPickaxeSlot = selected;
+        } else {
+            InvUtils.swap(fortune, false);
+            mc.player.networkHandler.sendPacket(new net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket(fortune));
+            repairPickaxeSlot = fortune;
         }
     }
 
@@ -601,6 +799,9 @@ public class AutoMining extends Module {
 
     /** PLACING_CRAFTING_TABLE：找位置放工作台 → CRAFTING */
     private void placingCraftingTable() {
+        // 7.4p1：先处理上一 tick 的放置校验
+        if (handlePlacement()) return;
+
         if (safeSpot == null) {
             state = MiningState.FINDING_SAFE_SPOT;
             return;
@@ -624,9 +825,10 @@ public class AutoMining extends Module {
         placeRetryTicks = 0;
         placeTarget = target;
         placeBlockAt(target, slot);
-        placedPos = target;
+        craftAttempts = 0;
+        craftActionTicks = 0;
+        beginPlacement(target, st -> st.isOf(Blocks.CRAFTING_TABLE), MiningState.CRAFTING);
         debug("已到位，放置工作台到: " + target.toShortString());
-        waitTicks(MiningState.CRAFTING, 10);
     }
 
     /** CRAFTING：打开工作台 → 钻石合成 → 放潜影盒存钻石块（对齐 misaka：CRAFTING→PLACING_SHULKER） */
@@ -656,6 +858,9 @@ public class AutoMining extends Module {
 
     /** PLACING_SHULKER：找存储目标盒放盒 → STORING_ITEMS；无盒 → 末影箱流程 */
     private void placingShulker() {
+        // 7.4p1：先处理上一 tick 的放置校验
+        if (handlePlacement()) return;
+
         if (safeSpot == null) {
             state = MiningState.FINDING_SAFE_SPOT;
             return;
@@ -700,10 +905,9 @@ public class AutoMining extends Module {
         placeRetryTicks = 0;
         placeTarget = target;
         placeBlockAt(target, slot);
-        placedPos = target;
+        beginPlacement(target, st -> st.getBlock() instanceof ShulkerBoxBlock, MiningState.STORING_ITEMS);
         debug("已到位，放置潜影盒到: " + target.toShortString());
         storingToEnder = false;
-        waitTicks(MiningState.STORING_ITEMS, 10);
     }
 
     /** STORING_ITEMS：打开潜影盒，把背包目标物品 QUICK_MOVE 进盒；盒满 → 挖盒 */
@@ -734,6 +938,8 @@ public class AutoMining extends Module {
         if (isShulkerFull(h)) {
             mc.player.closeHandledScreen();
             info("潜影盒已满，挖掉潜影盒");
+            miningStatsData.addBox();
+            miningStatsData.noteStorage(currentMiningValue());
             minePos = placedPos;
             placedPos = null;
             state = MiningState.MINING_SHULKER;
@@ -746,6 +952,8 @@ public class AutoMining extends Module {
             // 背包没有可存储的目标物品 → 存完，挖盒
             mc.player.closeHandledScreen();
             info("背包中没有可存储的" + target.getName().getString() + "，挖掉潜影盒");
+            miningStatsData.addBox();
+            miningStatsData.noteStorage(currentMiningValue());
             minePos = placedPos;
             placedPos = null;
             state = MiningState.MINING_SHULKER;
@@ -894,6 +1102,9 @@ public class AutoMining extends Module {
 
     /** PLACING_ENDER_CHEST：找位置放末影箱 → STORING_IN_ENDER_CHEST */
     private void placingEnderChest() {
+        // 7.4p1：先处理上一 tick 的放置校验
+        if (handlePlacement()) return;
+
         if (safeSpot == null) {
             storingToEnder = false;
             state = MiningState.FINDING_SAFE_SPOT;
@@ -918,9 +1129,8 @@ public class AutoMining extends Module {
         placeRetryTicks = 0;
         placeTarget = target;
         placeBlockAt(target, slot);
-        placedPos = target;
+        beginPlacement(target, st -> st.isOf(Blocks.ENDER_CHEST), MiningState.STORING_IN_ENDER_CHEST);
         debug("已到位，放置末影箱到: " + target.toShortString());
-        waitTicks(MiningState.STORING_IN_ENDER_CHEST, 10);
     }
 
     /** 进入拾取：记录目标类型、设 200 tick 超时倒计时、记录背包目标物品基数（计数+1即拾取完成，对齐 misaka x0016） */
@@ -1057,6 +1267,20 @@ public class AutoMining extends Module {
 
     /** ESCAPING_DEEP_DARK：深暗质心反向 128 格逃离（V4.54 对齐 misaka x0005/x0076/x0273） */
     private void escapingDeepDark() {
+        // 7.4p1：30 秒未逃出去 → 重算方向；连续 3 次失败 → 报错关模块，不永远卡在逃离态
+        if (escapeStartTick == 0) escapeStartTick = tickCount;
+        if (tickCount - escapeStartTick > 600) {
+            escapeRetryCount++;
+            if (escapeRetryCount >= 3) {
+                error("逃离深暗之域失败3次，请手动离开深暗之域");
+                toggle();
+                return;
+            }
+            info("逃离超时，重新计算逃离方向");
+            escapeTarget = null;
+            escapeStartTick = tickCount;
+        }
+
         if (escapeTarget == null) {
             escapeTarget = computeEscapeTargetPos();
             if (escapeTarget == null) {
@@ -1074,6 +1298,8 @@ public class AutoMining extends Module {
             PathManagers.get().stop();
             info("已逃离深暗之域，继续挖掘");
             escapeTarget = null;
+            escapeStartTick = 0;
+            escapeRetryCount = 0;
             state = MiningState.MINING;
         }
     }
@@ -1215,6 +1441,52 @@ public class AutoMining extends Module {
         return mc.world.getBlockState(pos).isAir();
     }
 
+    /** 开始一次放置校验：等 10 tick 后确认世界里的方块是不是预期方块 */
+    private void beginPlacement(BlockPos target, Predicate<BlockState> expected, MiningState nextState) {
+        placedPos = target;
+        placeExpected = expected;
+        placeNextState = nextState;
+        placeVerifyTicks = 10;
+    }
+
+    /**
+     * 放置校验。
+     * @return true 表示本 tick 已处理（等待中或已成功/已关闭），调用方直接 return；
+     *         false 表示校验失败但还可以换位置重试，调用方继续往下找新位置。
+     */
+    private boolean handlePlacement() {
+        if (placeVerifyTicks <= 0) return false;
+        if (--placeVerifyTicks > 0) return true;
+
+        BlockState actual = placedPos == null ? null : mc.world.getBlockState(placedPos);
+        if (actual != null && placeExpected != null && placeExpected.test(actual)) {
+            placeVerifyTicks = 0;
+            placeFailCount = 0;
+            lastPlaceFailPos = null;
+            MiningState next = placeNextState;
+            placeExpected = null;
+            placeNextState = null;
+            waitTicks(next, 10);
+            return true;
+        }
+
+        // 没放上：记下这个格，换位置重试；连续 3 次失败直接关模块
+        BlockPos failed = placedPos;
+        placeVerifyTicks = 0;
+        placeExpected = null;
+        placeNextState = null;
+        placedPos = null;
+        lastPlaceFailPos = failed;
+        placeFailCount++;
+        if (placeFailCount >= 3) {
+            error("放置方块连续失败3次，关闭模块");
+            toggle();
+            return true;
+        }
+        info("方块没有放下，换位置重试");
+        return false;
+    }
+
     /** 放置方块到 target（地面放置：点下方方块 UP 面）；放置旋转开关控制是否转头 */
     private void placeBlockAt(BlockPos target, int invSlot) {
         // 交换到快捷栏
@@ -1259,6 +1531,9 @@ public class AutoMining extends Module {
             PathManagers.get().moveTo(pos, false);
             return;
         }
+        // 7.4p1：两次右键至少隔 4 tick，避免高延迟下每 tick 发包把界面开了又关
+        if (tickCount - lastOpenTick < 4) return;
+        lastOpenTick = tickCount;
         int faceIdx = FacingLogic.bestFaceIndex(
             mc.player.getEyePos().x, mc.player.getEyePos().y, mc.player.getEyePos().z,
             pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
@@ -1269,9 +1544,9 @@ public class AutoMining extends Module {
     // ================= 钻石合成（CraftingScreenHandler） =================
 
     /**
-     * 钻石合成（移植 misaka x0035）：
-     * 输出槽有钻石块 → 取出（5 tick 等待）→ 完成；
-     * 钻石 ≥ 9 → 清空合成格 → 拖拽 9 钻石入 1-9 → 等待合成。
+     * 钻石合成（7.4p1 走配方书）：
+     * 输出槽有钻石块 → 取出（5 tick 等待）→ 继续下一轮；
+     * 钻石 ≥ 9 → 请求服务端按配方书铺料 → 等结果；不到 9 个则结束本轮。
      */
     private boolean craftDiamondBlock() {
         if (craftActionTicks > 0) {
@@ -1283,64 +1558,71 @@ public class AutoMining extends Module {
         CraftingScreenHandler h = (CraftingScreenHandler) mc.player.currentScreenHandler;
         ItemStack out = h.getSlot(0).getStack();
 
-        // 输出槽有钻石块 → 取出到背包，等 5 tick 完成
+        // 输出槽有钻石块 → 取出到背包，等 5 tick 后继续下一轮
         if (!out.isEmpty() && out.getItem() == Items.DIAMOND_BLOCK) {
-            // V4.39 容量兜底（misaka 语义）：背包满时丢一组钻石腾出空间，保证产物能取走
-            if (!hasEmptyInventorySlot()) {
+            if (!canAcceptCrafted()) {
                 int dropDiamondSlot = findLargestDiamondSlot(h);
                 if (dropDiamondSlot != -1) {
+                    int dropped = h.getSlot(dropDiamondSlot).getStack().getCount();
                     mc.interactionManager.clickSlot(h.syncId, dropDiamondSlot, 0, SlotActionType.PICKUP, mc.player);
                     mc.interactionManager.clickSlot(h.syncId, -999, 0, SlotActionType.PICKUP, mc.player);
-                    info("背包已满，丢弃一组钻石以腾出空间");
-                } else {
-                    // V4.53 对齐 misaka x0035：背包满且背包里没有钻石可丢 → "先存储物品"，
-                    // 返回 true 由 crafting() 关界面回存储链（放弃输出槽产物防卡合成台，与 misaka 一致）
-                    info("背包已满且没有可丢弃的钻石，先存储现有物品");
-                    tookOutBlock = false;
-                    return true;
+                    miningStatsData.noteDrop(dropped);
+                    craftActionTicks = 5;
+                    info("背包已满，丢弃一组钻石腾出空间");
+                    return false;
                 }
+                info("背包已满且没有钻石可丢，先存储现有物品");
+                tookOutBlock = false;
+                return true;
             }
             mc.interactionManager.clickSlot(h.syncId, 0, 0, SlotActionType.QUICK_MOVE, mc.player);
             tookOutBlock = true;
+            craftAttempts = 0;
             craftActionTicks = 5;
             debug("取出钻石块");
             return false;
         }
 
-        // 取出等待结束（输出槽已空且上次取出动作完成）→ 本次合成完成
-        if (craftActionTicks == 0 && out.isEmpty() && tookOutBlock) {
+        // 上一块取出后的等待结束，继续看还能不能合下一块
+        if (tookOutBlock && out.isEmpty()) {
+            miningStatsData.addBlock();
             tookOutBlock = false;
-            return true;
+            return false;
         }
 
-        // 统计钻石（背包 + 合成格）
+        // 钻石不足 9 个 → 本轮合成结束，关台去存储
         if (diamondCount(h) < 9) {
-            // V4.47 bug3：对齐 misaka——钻石不足 9 个视为"本轮合成结束"返回 true，关工作台进存储链，
-            // 防止永远卡在合成台退不出（原逻辑 return false 导致 CRAFTING 状态永不切换）
-            debug("钻石不足9个，无法合成，先存储现有钻石块");
+            debug("钻石不足9个，无法继续合成，先存储现有钻石块");
             tookOutBlock = false;
             return true;
         }
 
-        // 找最大钻石堆槽（背包）
-        int diamondSlot = findLargestDiamondSlot(h);
-        if (diamondSlot == -1) return false;
-
-        // 清空合成格中的非钻石物品
-        clearCraftingGrid(h);
-        craftActionTicks = craftWaitDelay.get();
-
-        // 拖拽分配 9 钻石到合成格 1-9
-        mc.interactionManager.clickSlot(h.syncId, diamondSlot, 0, SlotActionType.PICKUP, mc.player);
-        mc.interactionManager.clickSlot(h.syncId, -999, 0, SlotActionType.QUICK_CRAFT, mc.player);
-        for (int i = 1; i <= 9; i++) {
-            mc.interactionManager.clickSlot(h.syncId, i, 1, SlotActionType.QUICK_CRAFT, mc.player);
+        // 走配方书：服务端按配方把材料铺进合成格
+        RecipeDisplayEntry recipe = AutoMiningCrafting.findRecipe(Items.DIAMOND_BLOCK);
+        if (recipe == null) {
+            info("服务器未解锁钻石块配方，无法合成，先存储现有物品");
+            tookOutBlock = false;
+            return true;
         }
-        mc.interactionManager.clickSlot(h.syncId, -999, 2, SlotActionType.QUICK_CRAFT, mc.player);
-        // 光标剩余钻石放回（拿起后原槽已空，必能找到空槽）
-        returnCursorStack(h);
-        tookOutBlock = false;
-        info("合成格已填满，等待合成结果...");
+        if (++craftAttempts > 5) {
+            info("合成连续5次没有结果，先存储现有物品");
+            craftAttempts = 0;
+            tookOutBlock = false;
+            return true;
+        }
+        AutoMiningCrafting.placeRecipe(h, recipe, true);
+        craftActionTicks = Math.max(5, craftWaitDelay.get());
+        debug("配方书铺料，等待合成结果...");
+        return false;
+    }
+
+    /** 背包能否接住一块钻石块：有空位，或已有未满的钻石块堆 */
+    private boolean canAcceptCrafted() {
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = mc.player.getInventory().getStack(i);
+            if (s.isEmpty()) return true;
+            if (s.getItem() == Items.DIAMOND_BLOCK && s.getCount() < s.getMaxCount()) return true;
+        }
         return false;
     }
 
@@ -1364,38 +1646,26 @@ public class AutoMining extends Module {
     private int findLargestDiamondSlot(CraftingScreenHandler h) {
         int best = -1;
         int bestCount = 0;
+        boolean inGrid = false;
         for (int i = 0; i < 36; i++) {
             ItemStack s = mc.player.getInventory().getStack(i);
             if (s.getItem() == Items.DIAMOND && s.getCount() > bestCount) {
                 bestCount = s.getCount();
                 best = i;
+                inGrid = false;
             }
         }
-        return best == -1 ? -1 : CraftingSlotMath.inventoryIndexToCraftingScreenSlot(best);
-    }
-
-    /** 清空合成格中的非钻石物品（QUICK_MOVE 移回背包） */
-    private void clearCraftingGrid(CraftingScreenHandler h) {
+        // 配方书铺料后钻石可能全在合成格（1-9），也要能从这里丢，避免背包满时产物取不出来
         for (int i = 1; i <= 9; i++) {
             ItemStack s = h.getSlot(i).getStack();
-            if (!s.isEmpty() && s.getItem() != Items.DIAMOND) {
-                mc.interactionManager.clickSlot(h.syncId, i, 0, SlotActionType.QUICK_MOVE, mc.player);
+            if (s.getItem() == Items.DIAMOND && s.getCount() > bestCount) {
+                bestCount = s.getCount();
+                best = i;
+                inGrid = true;
             }
         }
-    }
-
-    /** 光标剩余物品放回背包第一个空槽（原槽已空，必能找到） */
-    private void returnCursorStack(ScreenHandler h) {
-        if (h.getCursorStack().isEmpty()) return;
-        for (int i = 0; i < 36; i++) {
-            if (mc.player.getInventory().getStack(i).isEmpty()) {
-                int screenSlot = i < 9 ? i + 37 : i + 1; // CraftingScreenHandler 布局
-                mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.PICKUP, mc.player);
-                return;
-            }
-        }
-        // 无空槽（理论不发生）：丢弃
-        mc.interactionManager.clickSlot(h.syncId, -999, 0, SlotActionType.PICKUP, mc.player);
+        if (best == -1) return -1;
+        return inGrid ? best : CraftingSlotMath.inventoryIndexToCraftingScreenSlot(best);
     }
 
     // ================= 石英合成（PlayerScreenHandler 静默 2x2） =================
@@ -1536,15 +1806,12 @@ public class AutoMining extends Module {
         return -1;
     }
 
-    /** 找低耐久镐子（剩余耐久 < 阈值）背包槽 */
+    /** 找低耐久的时运镐（只修时运镐，避免修到精准/备用镐） */
     private int findLowDurabilityPickaxe() {
-        for (int i = 0; i < 36; i++) {
-            ItemStack s = mc.player.getInventory().getStack(i);
-            if (isPickaxe(s.getItem()) && isPickaxeDurabilityLow(s.getMaxDamage(), s.getDamage(), pickaxeThreshold.get())) {
-                return i;
-            }
-        }
-        return -1;
+        int slot = findFortunePickaxeSlot();
+        if (slot == -1) return -1;
+        ItemStack s = mc.player.getInventory().getStack(slot);
+        return isPickaxeDurabilityLow(s.getMaxDamage(), s.getDamage(), pickaxeThreshold.get()) ? slot : -1;
     }
 
     /** 镐子是否已完全修复（V4.54 对齐 misaka x0038：修到 damage==0 满耐久才算修好） */
@@ -1872,7 +2139,7 @@ public class AutoMining extends Module {
     }
 
     /** 5x5x5 全安全实体检查（misaka x0015 语义）：
-     *  范围内任一方块为 空气/流体/岩浆/水/岩浆块/草/花/高草/短草/火把/雪/沙砾/可替换 → 不合格 */
+     *  范围内任一方块为 空气/流体/岩浆/水/岩浆块/花/高草/短草/火把/雪/沙砾/可替换 → 不合格（草方块算安全） */
     private boolean isSolid5x5x5(BlockPos center) {
         for (int dx = -2; dx <= 2; dx++) {
             for (int dy = -2; dy <= 2; dy++) {
@@ -1883,7 +2150,7 @@ public class AutoMining extends Module {
                         || b instanceof FluidBlock
                         || b == Blocks.LAVA || b == Blocks.WATER || b == Blocks.MAGMA_BLOCK
                         || b instanceof TallPlantBlock || b instanceof ShortPlantBlock
-                        || b instanceof FlowerBlock || b instanceof GrassBlock
+                        || b instanceof FlowerBlock
                         || b == Blocks.TORCH || b == Blocks.WALL_TORCH || b == Blocks.SNOW
                         || b == Blocks.GRAVEL || s.isReplaceable()) return false;
                 }
@@ -1903,7 +2170,7 @@ public class AutoMining extends Module {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     BlockPos p = center.add(dx, dy, dz);
-                    if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead))) return p;
+                    if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead) || p.equals(lastPlaceFailPos))) return p;
                 }
             }
         }
@@ -1912,7 +2179,7 @@ public class AutoMining extends Module {
             for (int dy = -1; dy <= 1; dy++) {
                 for (int dz = -1; dz <= 1; dz++) {
                     BlockPos p = playerFeet.add(dx, dy, dz);
-                    if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead))) return p;
+                    if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead) || p.equals(lastPlaceFailPos))) return p;
                 }
             }
         }
@@ -1999,27 +2266,21 @@ public class AutoMining extends Module {
         return null;
     }
 
-    /** 选最佳挖掘工具：时运镐优先（挖矿石掉落），其次最高效率工具；没有返回 -1（用当前槽） */
+    /** 选最佳挖掘工具：完全复用彗星 AutoTool 的评分（末影箱精准、矿石时运、木头斧头、石头镐） */
     private int findBestToolSlot(BlockPos target) {
-        net.minecraft.block.BlockState bs = mc.world.getBlockState(target);
-        int fortuneSlot = -1;
-        int bestEffSlot = -1;
-        float bestEff = 1.0f;
+        BlockState state = mc.world.getBlockState(target);
+        int bestSlot = -1;
+        double bestScore = -1;
         for (int i = 0; i < 36; i++) {
-            ItemStack s = mc.player.getInventory().getStack(i);
-            if (s.isEmpty()) continue;
-            if (isPickaxe(s.getItem())) {
-                if (getFortuneLevel(s) > 0 && fortuneSlot == -1) {
-                    fortuneSlot = i;
-                }
-            }
-            float speed = s.getMiningSpeedMultiplier(bs);
-            if (speed > bestEff) {
-                bestEff = speed;
-                bestEffSlot = i;
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (stack.isEmpty()) continue;
+            double score = AutoTool.getScore(stack, state, true, true, AutoTool.EnchantPreference.Fortune, s -> true);
+            if (score > bestScore) {
+                bestScore = score;
+                bestSlot = i;
             }
         }
-        return fortuneSlot != -1 ? fortuneSlot : bestEffSlot;
+        return bestSlot;
     }
 
     // ================= V4.31 方案B：工具策略（锁时运 / 精准采集挖末影箱） =================

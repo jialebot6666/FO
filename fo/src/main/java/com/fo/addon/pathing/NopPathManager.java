@@ -50,6 +50,10 @@ public class NopPathManager implements IPathManager {
     }
 
     @Override
+    public void setAssumeExternalAutoTool(boolean enabled) {
+    }
+
+    @Override
     public void setMineScanDroppedItems(boolean enabled) {
     }
 

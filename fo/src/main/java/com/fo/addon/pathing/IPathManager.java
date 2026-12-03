@@ -67,13 +67,20 @@ public interface IPathManager {
     /**
      * 设置 Baritone 自动换工具（autoTool）。V4.31 方案 B：自动挖矿开启时设为 false，
      * 让 Baritone 只用当前手持工具挖掘，由 FO 自己锁定时运镐（防止 Baritone 扫热键栏
-     * 选中精准采集镐挖钻石 → 掉原矿）。关闭模块时随 resetMiningAvoidance 一起恢复。
+     * 选中精准采集镐挖钻石 → 掉原矿）。7.4p1 起自动挖矿改用 {@link #setAssumeExternalAutoTool(boolean)}，
+     * 不再调用本方法。
      */
     void setAutoTool(boolean enabled);
 
     /**
-     * 设置 Baritone mineScanDroppedItems（V4.42）：mine 进程找不到新矿石时，
-     * 把地面掉落物也当目标走过去捡起（兜住"挖了没捡到钻石"）。关闭模块时随 resetMiningAvoidance 恢复。
+     * 设置 Baritone 的「假设外部自动工具」。7.4p1 起自动挖矿开启时写 true：
+     * Baritone 不自己换工具，实际换工具交给彗星 AutoTool。不备份、关闭模块不恢复。
+     */
+    void setAssumeExternalAutoTool(boolean enabled);
+
+    /**
+     * 设置 Baritone mineScanDroppedItems：地上的掉落物也当挖掘目标，供存盒后回头捡钻石。
+     * 7.4p1 起自动挖矿开启时无条件写 true；不备份、关闭模块不恢复。
      */
     void setMineScanDroppedItems(boolean enabled);
 
