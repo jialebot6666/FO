@@ -77,4 +77,20 @@ public class VaultCorridorStoreTest {
         store.markConnected("s|d", 1, 1, 1);
         assertTrue(store.isDirty());
     }
+
+    @Test
+    void clearConnectedOnlyClearsThatScope() {
+        VaultCorridorStore store = new VaultCorridorStore();
+        store.markConnected("s|d", 1, 2, 3);
+        store.markConnected("s|d", 4, 5, 6);
+        store.markConnected("other|d", 7, 8, 9);
+        store.markAbandoned("s|d", 10, 11, 12);
+
+        assertEquals(2, store.clearConnected("s|d"));
+        assertEquals(0, store.connectedCount("s|d"));
+        assertEquals(1, store.connectedCount("other|d"));
+        assertEquals(1, store.abandonedCount("s|d"));
+        assertEquals(0, store.clearConnected("missing"), "没有记录时返回 0");
+        assertTrue(store.isDirty());
+    }
 }

@@ -82,6 +82,15 @@ public final class VaultCorridorStore {
         return removed.size();
     }
 
+    /** 清空某个作用域的已连记录；返回清掉的条数。 */
+    public int clearConnected(String scope) {
+        if (scope == null) return 0;
+        Set<String> removed = connected.remove(scope);
+        if (removed == null || removed.isEmpty()) return 0;
+        dirty = true;
+        return removed.size();
+    }
+
     public boolean isDirty() {
         return dirty;
     }

@@ -103,6 +103,12 @@ public class FOVaultCorridor extends Module {
         .defaultValue(false)
         .build());
 
+    private final Setting<Boolean> pause = sgGeneral.add(new BoolSetting.Builder()
+        .name("暂停")
+        .description("立即暂停当前挖掘和走位，方便看卡在哪里；点「继续」接着干。")
+        .defaultValue(false)
+        .build());
+
     private final Setting<Boolean> resume = sgGeneral.add(new BoolSetting.Builder()
         .name("继续")
         .description("暂停后打开这一项，回到当前面接着挖；会自动复位。")
@@ -112,6 +118,12 @@ public class FOVaultCorridor extends Module {
     private final Setting<Boolean> clearAbandoned = sgGeneral.add(new BoolSetting.Builder()
         .name("清空放弃记录")
         .description("清掉当前服务器记下的放弃宝库，重新扫描组网；会自动复位。")
+        .defaultValue(false)
+        .build());
+
+    private final Setting<Boolean> clearConnected = sgGeneral.add(new BoolSetting.Builder()
+        .name("清空已连")
+        .description("清掉当前服务器记下的已连宝库，重新扫描组网；会自动复位。")
         .defaultValue(false)
         .build());
 
@@ -520,6 +532,16 @@ public class FOVaultCorridor extends Module {
                 info("还没渲染完成，等组网/预先渲染完成后再点「开始」。");
             }
         }
+        if (pause.get()) {
+            pause.set(false);
+            if (stage == Stage.TRAVEL || stage == Stage.POSITION || stage == Stage.DIG) {
+                pauseManual("手动暂停：" + currentWorkLabel());
+            } else if (stage == Stage.PAUSED) {
+                info("已经在暂停中：%s。点「继续」接着干。", manualReason);
+            } else {
+                info("当前没有正在进行的挖掘或走位，不需要暂停。");
+            }
+        }
         if (resume.get()) {
             resume.set(false);
             if (stage == Stage.PAUSED || digger.isPaused()) {
@@ -538,6 +560,36 @@ public class FOVaultCorridor extends Module {
             stage = Stage.SCANNING;
             info("已清空 %d 条放弃记录，重新扫描。", removed);
         }
+        if (clearConnected.get()) {
+            clearConnected.set(false);
+            int removed = store.clearConnected(currentScope());
+            boolean saved = store.saveIfDirty();
+            resetPrediction();
+            resetScan();
+            resetNetwork();
+            PathManagers.get().stop();
+            stage = Stage.SCANNING;
+            info("已清空 %d 条已连记录%s，重新扫描组网。", removed, saved ? "" : "（保存失败，本次有效）");
+        }
+    }
+
+    /** 给手动暂停日志带上当前工作面/走位坐标，方便按日志定位卡点。 */
+    private String currentWorkLabel() {
+        if (stage == Stage.TRAVEL && travelGoal != null) {
+            return "去起点 " + travelGoal.toShortString();
+        }
+        if (stage == Stage.POSITION && positionGoal != null) {
+            return "回站位 " + positionGoal.toShortString();
+        }
+        if (faceIndex >= 0 && faceIndex < faces.size()) {
+            CorridorGeometry.Face face = faces.get(faceIndex);
+            return "第 " + (faceIndex + 1) + "/" + faces.size() + " 面，平面 "
+                + face.plane() + "，脚高 " + face.footY();
+        }
+        if (targetNode != null) {
+            return "目标宝库 (" + targetNode.x() + "," + targetNode.y() + "," + targetNode.z() + ")";
+        }
+        return "当前没有明确坐标";
     }
 
     private void resumeManual() {
