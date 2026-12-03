@@ -225,6 +225,7 @@ FO 自动挖矿
   1. `b4d0ea1` `fix(自动挖矿): 工具走彗星AutoTool、配方书合成、丢钻腾位、放置校验与统计HUD（7.4p1）`（代码 + 测试 + 版本号）
   2. `04fa249` `docs(自动挖矿): 7.4p1 修复项目书与变更清单`
   3. `811ad22` `docs(releases): 记录 7.4p1`
+  4. `4629f32` `fix(自动挖矿): 存盒统计只计真正存入过物品的盒子（7.4p1）`
 - 分支 `feat/auto-mining-7.4`，tag `7.4p1`，Release：https://github.com/jialebot6666/FO/releases/tag/7.4p1
 
 ---
