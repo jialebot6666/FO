@@ -1,13 +1,26 @@
 package com.fo.addon.pathing;
 
+import com.fo.addon.vault.BaritoneBuildPlan;
+import com.fo.addon.vault.CorridorGeometry;
+import com.fo.addon.vault.VaultGuardLogic;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
+import net.minecraft.block.VaultBlock;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.Registries;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
+import net.minecraft.util.math.Vec3i;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -29,6 +42,13 @@ public class BaritonePathManager implements IPathManager {
     private final Constructor<?> goalXZCtor;
     private final Constructor<?> goalGetToBlockCtor;
     private final Constructor<?> goalNearCtor;
+    private Object builderProcess;
+    private Method builderBuildM;
+    private Method builderIsActiveM;
+    private Method builderIsPausedM;
+    private Method builderPauseM;
+    private Class<?> schematicClass;
+    private boolean building;
 
     public static boolean isBaritonePresent() {
         try {
@@ -84,6 +104,24 @@ public class BaritonePathManager implements IPathManager {
         // 写 double 会 NoSuchMethodException 导致整个 Baritone 桥接初始化失败）。
         // range=0 → 玩家脚所在格必须等于目标格 = "一格空间都不留"（站到盒子紧邻格正中）。
         goalNearCtor = Class.forName("baritone.api.pathing.goals.GoalNear").getConstructor(BlockPos.class, int.class);
+
+        // BuilderProcess：直接复用男中音的搭路/放置/挖掘，不自己写点击器。
+        try {
+            schematicClass = Class.forName("baritone.api.schematic.ISchematic");
+            Class<?> builderApi = Class.forName("baritone.api.process.IBuilderProcess");
+            builderProcess = baritone.getClass().getMethod("getBuilderProcess").invoke(baritone);
+            builderBuildM = builderApi.getMethod("build", String.class, schematicClass, Vec3i.class);
+            builderIsActiveM = builderApi.getMethod("isActive");
+            builderIsPausedM = builderApi.getMethod("isPaused");
+            builderPauseM = builderApi.getMethod("pause");
+        } catch (Exception e) {
+            builderProcess = null;
+            builderBuildM = null;
+            builderIsActiveM = null;
+            builderIsPausedM = null;
+            builderPauseM = null;
+            schematicClass = null;
+        }
     }
 
     @Override
@@ -210,6 +248,8 @@ public class BaritonePathManager implements IPathManager {
             setSettingValue(settings, "allowPlaceInFluidsSource", Boolean.TRUE);
             backupTunnelSetting(settings, "allowPlaceInFluidsFlow");
             setSettingValue(settings, "allowPlaceInFluidsFlow", Boolean.TRUE);
+            backupTunnelSetting(settings, "allowInventory");
+            setSettingValue(settings, "allowInventory", Boolean.TRUE);
             // 允许下落搭桥/垫脚；数值越低越愿意放方块
             backupTunnelSetting(settings, "blockPlacementPenalty");
             setSettingValue(settings, "blockPlacementPenalty", 0.0d);
@@ -393,6 +433,192 @@ public class BaritonePathManager implements IPathManager {
         } catch (ReflectiveOperationException e) {
             return false;
         }
+    }
+
+    // ==================== 男中音 BuilderProcess 施工 ====================
+
+    @Override
+    public boolean buildFace(CorridorGeometry.Face face, String floorBlockId) {
+        if (builderProcess == null || builderBuildM == null || schematicClass == null) {
+            return false;
+        }
+        MinecraftClient mc = MinecraftClient.getInstance();
+        ClientWorld world = mc.world;
+        if (world == null) {
+            return false;
+        }
+        BlockState floorState = floorState(floorBlockId);
+        if (floorState == null) {
+            return false;
+        }
+
+        Map<Long, BlockState> targets = new LinkedHashMap<>();
+        int[] bounds = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE,
+            Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
+        for (BaritoneBuildPlan.Cell cell : BaritoneBuildPlan.faceCells(face)) {
+            addBuildTarget(targets, bounds, world, new BlockPos(cell.x(), cell.y(), cell.z()),
+                cell.floor() ? floorState : Blocks.AIR.getDefaultState());
+        }
+
+        if (targets.isEmpty()) {
+            return false;
+        }
+        int width = bounds[3] - bounds[0] + 1;
+        int height = bounds[4] - bounds[1] + 1;
+        int length = bounds[5] - bounds[2] + 1;
+        if (width <= 0 || height <= 0 || length <= 0) {
+            return false;
+        }
+        BlockPos origin = new BlockPos(bounds[0], bounds[1], bounds[2]);
+        Object schematic = makeFaceSchematic(width, height, length, targets, origin);
+        try {
+            builderBuildM.invoke(builderProcess, "FO盾构面", schematic, origin);
+            building = true;
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            e.printStackTrace();
+            building = false;
+            return false;
+        }
+    }
+
+    @Override
+    public boolean isBuilding() {
+        if (!building || builderProcess == null || builderIsActiveM == null) {
+            return false;
+        }
+        try {
+            boolean active = (boolean) builderIsActiveM.invoke(builderProcess);
+            if (!active) {
+                building = false;
+            }
+            return active;
+        } catch (ReflectiveOperationException e) {
+            building = false;
+            return false;
+        }
+    }
+
+    @Override
+    public boolean isBuildPaused() {
+        if (!building || builderProcess == null || builderIsPausedM == null) {
+            return false;
+        }
+        try {
+            return (boolean) builderIsPausedM.invoke(builderProcess);
+        } catch (ReflectiveOperationException e) {
+            return false;
+        }
+    }
+
+    @Override
+    public void stopBuilding() {
+        building = false;
+        if (builderProcess == null || builderPauseM == null) {
+            return;
+        }
+        try {
+            builderPauseM.invoke(builderProcess);
+        } catch (ReflectiveOperationException ignored) {
+        }
+    }
+
+    private BlockState floorState(String floorBlockId) {
+        Identifier id = Identifier.tryParse(floorBlockId);
+        if (id == null) {
+            return null;
+        }
+        Block block = Registries.BLOCK.get(id);
+        if (block == Blocks.AIR) {
+            return null;
+        }
+        return block.getDefaultState();
+    }
+
+    /** 把一面里的目标格加进小 schematic；已经完成的格不再加。 */
+    private void addBuildTarget(Map<Long, BlockState> targets, int[] bounds, ClientWorld world,
+                                BlockPos pos, BlockState desired) {
+        BlockState current = world.getBlockState(pos);
+        if (current.getBlock() instanceof VaultBlock) {
+            return;
+        }
+        String id = Registries.BLOCK.getId(current.getBlock()).toString();
+        if (VaultGuardLogic.isForbiddenBlock(id)) {
+            return;
+        }
+        if (desired.isAir() && current.isAir()) {
+            return;
+        }
+        if (!desired.isAir() && current.getBlock() == desired.getBlock()) {
+            return;
+        }
+        targets.put(pos.asLong(), desired);
+        bounds[0] = Math.min(bounds[0], pos.getX());
+        bounds[1] = Math.min(bounds[1], pos.getY());
+        bounds[2] = Math.min(bounds[2], pos.getZ());
+        bounds[3] = Math.max(bounds[3], pos.getX());
+        bounds[4] = Math.max(bounds[4], pos.getY());
+        bounds[5] = Math.max(bounds[5], pos.getZ());
+    }
+
+    /** 用一个动态代理实现 Baritone 的 ISchematic，避免把 FO 绑死在某个 Baritone 编译版本上。 */
+    private Object makeFaceSchematic(int width, int height, int length,
+                                     Map<Long, BlockState> targets, BlockPos origin) {
+        return Proxy.newProxyInstance(
+            BaritonePathManager.class.getClassLoader(),
+            new Class<?>[]{schematicClass},
+            (proxy, method, args) -> {
+                switch (method.getName()) {
+                    case "widthX" -> {
+                        return width;
+                    }
+                    case "heightY" -> {
+                        return height;
+                    }
+                    case "lengthZ" -> {
+                        return length;
+                    }
+                    case "inSchematic" -> {
+                        return targets.containsKey(BlockPos.asLong(
+                            origin.getX() + ((Number) args[0]).intValue(),
+                            origin.getY() + ((Number) args[1]).intValue(),
+                            origin.getZ() + ((Number) args[2]).intValue()));
+                    }
+                    case "desiredState" -> {
+                        BlockState desired = targets.get(BlockPos.asLong(
+                            origin.getX() + ((Number) args[0]).intValue(),
+                            origin.getY() + ((Number) args[1]).intValue(),
+                            origin.getZ() + ((Number) args[2]).intValue()));
+                        if (desired != null) {
+                            return desired;
+                        }
+                        return args[3] == null ? Blocks.AIR.getDefaultState() : args[3];
+                    }
+                    case "size" -> {
+                        Direction.Axis axis = (Direction.Axis) args[0];
+                        return switch (axis) {
+                            case X -> width;
+                            case Y -> height;
+                            case Z -> length;
+                        };
+                    }
+                    case "reset" -> {
+                        return null;
+                    }
+                    case "toString" -> {
+                        return "FO Face Schematic";
+                    }
+                    case "hashCode" -> {
+                        return System.identityHashCode(proxy);
+                    }
+                    case "equals" -> {
+                        return proxy == args[0];
+                    }
+                    default -> {
+                        return null;
+                    }
+                }
+            });
     }
 
     // ---- 自动挖矿避让设置（V4.30，移植 misaka AutoMining onActivate/onDeactivate）----

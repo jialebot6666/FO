@@ -1,5 +1,6 @@
 package com.fo.addon.pathing;
 
+import com.fo.addon.vault.CorridorGeometry;
 import net.minecraft.block.Block;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -83,6 +84,28 @@ public interface IPathManager {
 
     /** 挖掘进程是否正在工作（IMineProcess.isActive） */
     boolean isMining();
+
+    /**
+     * 用男中音的 BuilderProcess 施工一面：3×2 通道挖空、脚下和脚底后方铺地板。
+     * 返回 true 表示已启动；false 表示后端不支持或没有可做的格。
+     */
+    default boolean buildFace(CorridorGeometry.Face face, String floorBlockId) {
+        return false;
+    }
+
+    /** 男中音施工进程是否还在工作。 */
+    default boolean isBuilding() {
+        return false;
+    }
+
+    /** 男中音施工进程是否自己暂停了（通常是材料不够或无法放置）。 */
+    default boolean isBuildPaused() {
+        return false;
+    }
+
+    /** 停掉男中音施工进程（暂停，不丢当前 schematic）。 */
+    default void stopBuilding() {
+    }
 
     /**
      * 应用自动挖矿需要的 Baritone 避让/挖掘设置（V4.30，移植 misaka AutoMining）：

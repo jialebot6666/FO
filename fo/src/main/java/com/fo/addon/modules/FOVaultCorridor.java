@@ -11,6 +11,7 @@ import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.TrialChamberVaultPredictor;
 import com.fo.addon.vault.VaultCorridorStore;
+import com.fo.addon.vault.VaultGuardLogic;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
@@ -65,7 +66,7 @@ import java.util.concurrent.CompletableFuture;
 public class FOVaultCorridor extends Module {
 
     private enum Stage {
-        SCANNING, READY, TRAVEL, POSITION, DIG, PAUSED, DONE
+        SCANNING, READY, TRAVEL, POSITION, DIG, BUILD, PAUSED, DONE
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -131,6 +132,12 @@ public class FOVaultCorridor extends Module {
         .name("地板方块")
         .description("铺地板用的方块 id，必须是完整方块，默认海晶灯。")
         .defaultValue("minecraft:sea_lantern")
+        .build());
+
+    private final Setting<Boolean> useBaritone = sgDig.add(new BoolSetting.Builder()
+        .name("用男中音施工")
+        .description("交给男中音 Builder 挖通道和铺地板；没有男中音时自动回退自写放置器。")
+        .defaultValue(true)
         .build());
 
     private final Setting<Integer> minFloor = sgDig.add(new IntSetting.Builder()
@@ -302,6 +309,7 @@ public class FOVaultCorridor extends Module {
     private int travelTicks;
     private BlockPos positionGoal;
     private int positionTicks;
+    private int buildTicks;
     private boolean returning;
     private boolean repositionForFace;
 
@@ -333,6 +341,7 @@ public class FOVaultCorridor extends Module {
     @Override
     public void onDeactivate() {
         digger.stop();
+        PathManagers.get().stopBuilding();
         PathManagers.get().stop();
         PathManagers.get().endTunnelTravel();
         tunnelTravel = false;
@@ -427,8 +436,10 @@ public class FOVaultCorridor extends Module {
         travelTicks = 0;
         positionGoal = null;
         positionTicks = 0;
+        buildTicks = 0;
         returning = false;
         digger.stop();
+        PathManagers.get().stopBuilding();
     }
 
     // ==================== tick ====================
@@ -470,6 +481,7 @@ public class FOVaultCorridor extends Module {
             case TRAVEL -> tickTravel();
             case POSITION -> tickPosition();
             case DIG -> tickDig();
+            case BUILD -> tickBuild();
             case PAUSED -> {
                 if (System.currentTimeMillis() - lastPauseNoticeMs > 5000) {
                     lastPauseNoticeMs = System.currentTimeMillis();
@@ -530,7 +542,8 @@ public class FOVaultCorridor extends Module {
         }
         if (pause.get()) {
             pause.set(false);
-            if (stage == Stage.TRAVEL || stage == Stage.POSITION || stage == Stage.DIG) {
+            if (stage == Stage.TRAVEL || stage == Stage.POSITION || stage == Stage.DIG
+                || stage == Stage.BUILD) {
                 pauseManual("手动暂停：" + currentWorkLabel());
             } else if (stage == Stage.PAUSED) {
                 info("已经在暂停中：%s。点「继续」接着干。", manualReason);
@@ -632,6 +645,7 @@ public class FOVaultCorridor extends Module {
         }
         manualReason = reason == null ? "未知原因" : reason;
         digger.stop();
+        PathManagers.get().stopBuilding();
         PathManagers.get().stop();
         PathManagers.get().endTunnelTravel();
         tunnelTravel = false;
@@ -1310,6 +1324,17 @@ public class FOVaultCorridor extends Module {
             if (!travelTo(goal, true)) return;
             return;
         }
+        if (useBaritone.get()) {
+            PathManagers.get().beginTunnelTravel();
+            if (PathManagers.get().buildFace(face, options().floorBlockId())) {
+                buildTicks = 0;
+                stage = Stage.BUILD;
+                info("男中音施工：第 %d/%d 面 (%d,%d,%d)，交给 Builder 挖和铺。",
+                    faceIndex + 1, faces.size(), face.plane(), face.footY(), face.center());
+                return;
+            }
+            PathManagers.get().endTunnelTravel();
+        }
         digger.start(face, options());
         stage = Stage.DIG;
     }
@@ -1360,6 +1385,87 @@ public class FOVaultCorridor extends Module {
             default -> {
             }
         }
+    }
+
+    private void tickBuild() {
+        buildTicks++;
+        if (buildTicks <= 2) {
+            return;
+        }
+        if (PathManagers.get().isBuilding()) {
+            if (PathManagers.get().isBuildPaused()) {
+                PathManagers.get().stopBuilding();
+                PathManagers.get().endTunnelTravel();
+                pauseManual("男中音施工暂停：第 " + (faceIndex + 1) + "/" + faces.size()
+                    + " 面材料不够或放不下");
+                return;
+            }
+            if (buildTicks > 20 * 120) {
+                PathManagers.get().stopBuilding();
+                PathManagers.get().endTunnelTravel();
+                pauseManual("男中音施工超时：第 " + (faceIndex + 1) + "/" + faces.size() + " 面");
+            }
+            return;
+        }
+        PathManagers.get().endTunnelTravel();
+        CorridorGeometry.Face face = faces.get(faceIndex);
+        if (!faceComplete(face)) {
+            pauseManual("男中音施工结束，但第 " + (faceIndex + 1) + "/" + faces.size()
+                + " 面没完成，可能材料不够或被挡住");
+            return;
+        }
+        if (targetNode != null && face.hasVaultOnRight(targetNode.x(), targetNode.z())) {
+            markConnected(targetNode);
+        }
+        faceIndex++;
+        if (faceIndex >= faces.size()) {
+            endEdge();
+        } else {
+            startFace();
+        }
+    }
+
+    /** 施工结束后按和自写放置器一样的标准回读校验，避免男中音说做完了其实漏了。 */
+    private boolean faceComplete(CorridorGeometry.Face face) {
+        if (mc.world == null) {
+            return false;
+        }
+        for (int[] b : CorridorGeometry.faceBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            if (isProtected(pos)) continue;
+            if (!mc.world.getBlockState(pos).isAir()) return false;
+        }
+        for (int[] b : CorridorGeometry.stepHeadroomBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            if (isProtected(pos)) continue;
+            if (!mc.world.getBlockState(pos).isAir()) return false;
+        }
+        for (int[] b : CorridorGeometry.floorBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            if (isProtected(pos)) continue;
+            if (!isPlacedFloor(pos)) return false;
+        }
+        int back = face.plane() - face.dir();
+        for (int column : face.columns()) {
+            BlockPos pos = face.axis() == CorridorGeometry.Axis.X
+                ? new BlockPos(back, face.footY() - 1, column)
+                : new BlockPos(column, face.footY() - 1, back);
+            if (isProtected(pos)) continue;
+            if (!isPlacedFloor(pos)) return false;
+        }
+        return true;
+    }
+
+    private boolean isProtected(BlockPos pos) {
+        if (vaultKeys().contains(pos.asLong())) {
+            return true;
+        }
+        if (mc.world == null) {
+            return false;
+        }
+        BlockState state = mc.world.getBlockState(pos);
+        return state.getBlock() instanceof VaultBlock
+            || VaultGuardLogic.isForbiddenBlock(Registries.BLOCK.getId(state.getBlock()).toString());
     }
 
     private void endEdge() {
