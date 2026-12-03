@@ -1,6 +1,7 @@
 package com.fo.addon.vault;
 
 import com.fo.addon.ancient.core.AncientGeometry;
+import com.fo.addon.ancient.core.AncientJigsawSimulator;
 import com.fo.addon.ancient.core.AncientGeometry.BoundingBox;
 import com.fo.addon.ancient.core.AncientPool;
 import com.fo.addon.ancient.core.AncientRandom;
@@ -10,8 +11,11 @@ import com.fo.addon.utils.StructurePlacementPure;
 import com.seedfinding.mccore.util.pos.CPos;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 26.1 试炼之地「起点不详宝库」种子推演（纯逻辑，可单测）。
@@ -20,10 +24,9 @@ import java.util.Map;
  * {@code corridor/end_1} 和 {@code corridor/end_2} 两个模板，两个模板都带一个
  * {@code reward/ominous_vault} 拼图。也就是说，<b>每座试炼之地的起点走廊里必有一个不详宝库</b>。
  *
- * <p>这里不把整座试炼之地拼完（那需要 20 层 jigsaw 和拼图池别名），只推起点这一件：
- * 起点高度、旋转、起点模板都由结构 RNG 决定；起点模板里的宝库拼图位置固定；
- * 目标模板 {@code reward/ominous_vault} 只有一个拼图，旋转由“前口相对”唯一确定。
- * 因此每个试炼之地起点宝库的坐标可以精确算出来。结构里的其他宝库，等区块加载后由实地扫描补齐。
+ * <p>{@link #predictAt} 只推起点这一件，用于快速验证；{@link #predictAllAt}
+ * 用 20 层 jigsaw 模拟把整座试炼之地拼出来，收集所有模板里的不祥宝库，
+ * 因此未加载区块里的其他宝库也能算。
  *
  * <p>结构位置用 {@link StructurePlacementPure}（已用 26.1 官方 jar 对拍过 random_spread）。
  */
@@ -44,6 +47,12 @@ public final class TrialChamberVaultPredictor {
 
     private static final StructurePlacementPure.Config PLACEMENT =
         new StructurePlacementPure.Config(SPACING, SEPARATION, SALT, false);
+
+    /** 全量模拟很重；同一个种子/起点区块只算一次。 */
+    private record CacheKey(long seed, int chunkX, int chunkZ) {
+    }
+
+    private static final Map<CacheKey, List<PredictedVault>> ALL_CACHE = new ConcurrentHashMap<>();
 
     private TrialChamberVaultPredictor() {
     }
@@ -98,6 +107,93 @@ public final class TrialChamberVaultPredictor {
             }
         }
         return out;
+    }
+
+    /**
+     * 扫描附近所有试炼之地，返回整座结构里全部不详宝库（不只起点）。
+     * 结果按种子 + 起点区块缓存，避免每 5 秒重复跑 20 层模拟。
+     */
+    public static List<PredictedVault> predictAll(long seed, int centerX, int centerZ, int radius) {
+        return predictAll(seed, centerX, centerZ, radius, structures(), pools());
+    }
+
+    public static List<PredictedVault> predictAll(long seed, int centerX, int centerZ, int radius,
+                                                  AncientResourceSource structureSource,
+                                                  AncientResourceSource poolSource) {
+        List<PredictedVault> out = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        int chunkRadius = (int) Math.ceil(radius / 16.0);
+        int centerChunkX = centerX >> 4;
+        int centerChunkZ = centerZ >> 4;
+        int minRegionX = Math.floorDiv(centerChunkX - chunkRadius, SPACING);
+        int maxRegionX = Math.floorDiv(centerChunkX + chunkRadius, SPACING);
+        int minRegionZ = Math.floorDiv(centerChunkZ - chunkRadius, SPACING);
+        int maxRegionZ = Math.floorDiv(centerChunkZ + chunkRadius, SPACING);
+
+        for (int rx = minRegionX; rx <= maxRegionX; rx++) {
+            for (int rz = minRegionZ; rz <= maxRegionZ; rz++) {
+                CPos start = StructurePlacementPure.getInRegion(seed, rx, rz, PLACEMENT);
+                for (PredictedVault vault : predictAllAt(seed, start.getX(), start.getZ(),
+                    structureSource, poolSource)) {
+                    double dx = vault.x() - centerX;
+                    double dz = vault.z() - centerZ;
+                    if (dx * dx + dz * dz > (radius + 16.0) * (radius + 16.0)) continue;
+                    if (seen.add(vault.key())) out.add(vault);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 推某一个结构起点区块里的全部不详宝库；模拟失败返回空列表。 */
+    public static List<PredictedVault> predictAllAt(long seed, int chunkX, int chunkZ,
+                                                    AncientResourceSource structureSource,
+                                                    AncientResourceSource poolSource) {
+        CacheKey cacheKey = new CacheKey(seed, chunkX, chunkZ);
+        List<PredictedVault> cached = ALL_CACHE.get(cacheKey);
+        if (cached != null) return cached;
+
+        List<PredictedVault> out = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        List<AncientJigsawSimulator.Piece> pieces;
+        try {
+            pieces = AncientJigsawSimulator.simulateTrial(seed, chunkX, chunkZ,
+                structureSource, poolSource);
+        } catch (RuntimeException e) {
+            ALL_CACHE.put(cacheKey, List.of());
+            return List.of();
+        }
+        for (AncientJigsawSimulator.Piece piece : pieces) {
+            String location = piece.location();
+            if (!location.startsWith("minecraft:trial_chambers/")) continue;
+            AncientTemplate template = AncientTemplate.load(location, structureSource);
+            if (template == null) continue;
+            for (Map<String, Object> block : template.blocks) {
+                int stateIdx = block.get("state") instanceof Number n ? n.intValue() : 0;
+                if (stateIdx < 0 || stateIdx >= template.palette.size()) continue;
+                Map<String, Object> state = template.palette.get(stateIdx);
+                if (!"minecraft:vault".equals(state.get("Name"))) continue;
+                Map<?, ?> props = state.get("Properties") instanceof Map<?, ?> m ? m : Map.of();
+                if (!"true".equals(props.get("ominous"))) continue;
+                int[] local = new int[]{0, 0, 0};
+                if (block.get("pos") instanceof List<?> pl) {
+                    for (int i = 0; i < 3 && i < pl.size(); i++) {
+                        local[i] = ((Number) pl.get(i)).intValue();
+                    }
+                }
+                int[] rotated = AncientGeometry.transform(local, piece.rotation);
+                int x = piece.position[0] + rotated[0];
+                int y = piece.position[1] + rotated[1];
+                int z = piece.position[2] + rotated[2];
+                long key = net.minecraft.util.math.BlockPos.asLong(x, y, z);
+                if (seen.add(key)) {
+                    out.add(new PredictedVault(x, y, z, chunkX, chunkZ));
+                }
+            }
+        }
+        List<PredictedVault> result = List.copyOf(out);
+        ALL_CACHE.put(cacheKey, result);
+        return result;
     }
 
     /** 推某一个结构起点区块（chunkX/chunkZ）里的起点不详宝库；没有返回 null。 */

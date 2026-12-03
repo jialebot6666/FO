@@ -1,12 +1,19 @@
 package com.fo.addon.pathing;
 
 import net.minecraft.block.Block;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.util.math.BlockPos;
 
+import java.util.List;
 import java.util.function.Predicate;
 
 public interface IPathManager {
+    /** 当前有没有可用的寻路后端（没有 Baritone 时为 false）。 */
+    default boolean isAvailable() {
+        return true;
+    }
+
     boolean isPathing();
 
     void stop();
@@ -32,6 +39,29 @@ public interface IPathManager {
      * 无路可走并超时放弃，而不是把人家基地挖穿。默认空实现（没有 Baritone 时无影响）。
      */
     default void setAllowBreak(boolean allow) {
+    }
+
+    /** 临时开关 Baritone 的「允许放置」。默认空实现。 */
+    default void setAllowPlace(boolean allow) {
+    }
+
+    /** 设置 Baritone 可用来垫脚的方块列表。默认空实现。 */
+    default void setThrowawayItems(List<Item> items) {
+    }
+
+    /**
+     * 进入「去起点/去当前面」模式：允许挖、允许放、允许水里放，垫脚方块保留默认并加海晶灯，
+     * 同时把 vault 加进不许挖名单。退出时必须调用 {@link #endTunnelTravel()} 恢复原设置。
+     */
+    default void beginTunnelTravel() {
+    }
+
+    /** 退出「去起点/去当前面」模式，恢复进入前的 Baritone 设置。 */
+    default void endTunnelTravel() {
+    }
+
+    /** 临时把 vault 加进/移出 Baritone 的不许挖名单。默认空实现。 */
+    default void setTunnelSafety(boolean protect) {
     }
 
     /**
@@ -67,13 +97,21 @@ public interface IPathManager {
     /**
      * 设置 Baritone 自动换工具（autoTool）。V4.31 方案 B：自动挖矿开启时设为 false，
      * 让 Baritone 只用当前手持工具挖掘，由 FO 自己锁定时运镐（防止 Baritone 扫热键栏
-     * 选中精准采集镐挖钻石 → 掉原矿）。关闭模块时随 resetMiningAvoidance 一起恢复。
+     * 选中精准采集镐挖钻石 → 掉原矿）。7.4p1 起自动挖矿改用 {@link #setAssumeExternalAutoTool(boolean)}，
+     * 不再调用本方法。
      */
     void setAutoTool(boolean enabled);
 
     /**
-     * 设置 Baritone mineScanDroppedItems（V4.42）：mine 进程找不到新矿石时，
-     * 把地面掉落物也当目标走过去捡起（兜住"挖了没捡到钻石"）。关闭模块时随 resetMiningAvoidance 恢复。
+     * 设置 Baritone 的「假设外部自动工具」。7.4p1 起自动挖矿开启时写 true：
+     * Baritone 不自己换工具，实际换工具交给彗星 AutoTool。
+     * 不备份、关闭模块不恢复（用户要求保持 true）。
+     */
+    void setAssumeExternalAutoTool(boolean enabled);
+
+    /**
+     * 设置 Baritone mineScanDroppedItems：地上的掉落物也当挖掘目标，供存盒后回头捡钻石。
+     * 7.4p1 起自动挖矿开启时无条件写 true；不备份、关闭模块不恢复（用户要求保持 true）。
      */
     void setMineScanDroppedItems(boolean enabled);
 

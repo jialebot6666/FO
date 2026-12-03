@@ -268,7 +268,7 @@ public class FOHellFlight extends Module {
             start.set(false);
             return;
         }
-        if (!BaritonePathManager.isAvailable()) {
+        if (!BaritonePathManager.isBaritonePresent()) {
             error("未检测到 Baritone，无法执行地面补给与起飞寻路");
             start.set(false);
             return;

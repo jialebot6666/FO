@@ -8,6 +8,11 @@ import java.util.function.Predicate;
 
 public class NopPathManager implements IPathManager {
     @Override
+    public boolean isAvailable() {
+        return false;
+    }
+
+    @Override
     public boolean isPathing() {
         return false;
     }
@@ -47,6 +52,10 @@ public class NopPathManager implements IPathManager {
 
     @Override
     public void setAutoTool(boolean enabled) {
+    }
+
+    @Override
+    public void setAssumeExternalAutoTool(boolean enabled) {
     }
 
     @Override

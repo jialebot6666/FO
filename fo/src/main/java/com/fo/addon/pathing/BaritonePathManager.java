@@ -1,12 +1,17 @@
 package com.fo.addon.pathing;
 
 import net.minecraft.block.Block;
+import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
+import net.minecraft.item.Items;
 import net.minecraft.util.math.BlockPos;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Predicate;
 
 /** 纯反射调用 BaritoneAPI，不依赖 baritone-api 编译期类。任何一步失败都会抛出异常，由 PathManagers 回退到空实现。 */
@@ -25,7 +30,7 @@ public class BaritonePathManager implements IPathManager {
     private final Constructor<?> goalGetToBlockCtor;
     private final Constructor<?> goalNearCtor;
 
-    public static boolean isAvailable() {
+    public static boolean isBaritonePresent() {
         try {
             Class.forName("baritone.api.BaritoneAPI");
             return true;
@@ -34,8 +39,13 @@ public class BaritonePathManager implements IPathManager {
         }
     }
 
+    @Override
+    public boolean isAvailable() {
+        return true;
+    }
+
     public BaritonePathManager() throws ReflectiveOperationException {
-        if (!isAvailable()) {
+        if (!isBaritonePresent()) {
             throw new IllegalStateException("Baritone API not available");
         }
 
@@ -141,6 +151,170 @@ public class BaritonePathManager implements IPathManager {
             }
         } catch (Exception ignored) {
             // Baritone 版本差异 / 设置名变化：静默跳过，不影响主流程
+        }
+    }
+
+    /** 去起点/去当前面期间备份的 Baritone 设置；key 是 Settings 字段名。 */
+    private final Map<String, Object[]> tunnelBackup = new LinkedHashMap<>();
+    private boolean tunnelActive;
+    private Boolean allowPlaceBackup;
+
+    @Override
+    public void setAllowPlace(boolean allow) {
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+            Object settingObj = settings.getClass().getField("allowPlace").get(settings);
+            java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+            if (!allow) {
+                if (allowPlaceBackup == null) allowPlaceBackup = (Boolean) vf.get(settingObj);
+                vf.set(settingObj, Boolean.FALSE);
+            } else if (allowPlaceBackup != null) {
+                vf.set(settingObj, allowPlaceBackup);
+                allowPlaceBackup = null;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void setThrowawayItems(List<Item> items) {
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+            Object settingObj = getSettingObject(settings, "acceptableThrowawayItems");
+            if (settingObj == null) {
+                return;
+            }
+            java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+            vf.set(settingObj, new ArrayList<>(items));
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void beginTunnelTravel() {
+        if (tunnelActive) {
+            return;
+        }
+        tunnelActive = true;
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+
+            backupTunnelSetting(settings, "allowBreak");
+            setSettingValue(settings, "allowBreak", Boolean.TRUE);
+            backupTunnelSetting(settings, "allowPlace");
+            setSettingValue(settings, "allowPlace", Boolean.TRUE);
+            backupTunnelSetting(settings, "allowPlaceInFluidsSource");
+            setSettingValue(settings, "allowPlaceInFluidsSource", Boolean.TRUE);
+            backupTunnelSetting(settings, "allowPlaceInFluidsFlow");
+            setSettingValue(settings, "allowPlaceInFluidsFlow", Boolean.TRUE);
+            // 允许下落搭桥/垫脚；数值越低越愿意放方块
+            backupTunnelSetting(settings, "blockPlacementPenalty");
+            setSettingValue(settings, "blockPlacementPenalty", 0.0d);
+
+            backupTunnelSetting(settings, "acceptableThrowawayItems");
+            Object throwaway = getSettingObject(settings, "acceptableThrowawayItems");
+            if (throwaway != null) {
+                java.lang.reflect.Field vf = throwaway.getClass().getField("value");
+                List<Item> items = new ArrayList<>();
+                Object old = vf.get(throwaway);
+                if (old instanceof List<?> list) {
+                    for (Object o : list) {
+                        if (o instanceof Item item && !items.contains(item)) {
+                            items.add(item);
+                        }
+                    }
+                }
+                if (!items.contains(Items.SEA_LANTERN)) {
+                    items.add(Items.SEA_LANTERN);
+                }
+                vf.set(throwaway, items);
+            }
+
+            backupTunnelSetting(settings, "blocksToDisallowBreaking");
+            Object disallow = getSettingObject(settings, "blocksToDisallowBreaking");
+            if (disallow != null) {
+                java.lang.reflect.Field vf = disallow.getClass().getField("value");
+                List<Block> blocks = new ArrayList<>();
+                Object old = vf.get(disallow);
+                if (old instanceof List<?> list) {
+                    for (Object o : list) {
+                        if (o instanceof Block b && !blocks.contains(b)) {
+                            blocks.add(b);
+                        }
+                    }
+                }
+                if (!blocks.contains(net.minecraft.block.Blocks.VAULT)) {
+                    blocks.add(net.minecraft.block.Blocks.VAULT);
+                }
+                vf.set(disallow, blocks);
+            }
+        } catch (Exception e) {
+            // 旧版 Baritone 缺字段时静默降级，不能因为设置失败把整条路卡死
+        }
+    }
+
+    @Override
+    public void endTunnelTravel() {
+        for (Object[] entry : tunnelBackup.values()) {
+            try {
+                Object settingObj = entry[0];
+                Object oldValue = entry[1];
+                java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+                vf.set(settingObj, oldValue);
+            } catch (Exception ignored) {
+            }
+        }
+        tunnelBackup.clear();
+        tunnelActive = false;
+    }
+
+    /** 备份一次 Baritone 设置（同名只备份第一次，避免重复 begin 叠加）。 */
+    private void backupTunnelSetting(Object settings, String fieldName) {
+        if (tunnelBackup.containsKey(fieldName)) {
+            return;
+        }
+        try {
+            Object settingObj = getSettingObject(settings, fieldName);
+            if (settingObj == null) {
+                return;
+            }
+            java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+            tunnelBackup.put(fieldName, new Object[]{settingObj, vf.get(settingObj)});
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void setTunnelSafety(boolean protect) {
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+            Object settingObj = getSettingObject(settings, "blocksToDisallowBreaking");
+            if (settingObj == null) {
+                return;
+            }
+            java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+            List<Block> blocks = new ArrayList<>();
+            Object old = vf.get(settingObj);
+            if (old instanceof List<?> list) {
+                for (Object o : list) {
+                    if (o instanceof Block b && !blocks.contains(b)) {
+                        blocks.add(b);
+                    }
+                }
+            }
+            if (protect) {
+                if (!blocks.contains(net.minecraft.block.Blocks.VAULT)) {
+                    blocks.add(net.minecraft.block.Blocks.VAULT);
+                }
+            } else {
+                blocks.remove(net.minecraft.block.Blocks.VAULT);
+            }
+            vf.set(settingObj, blocks);
+        } catch (Exception ignored) {
         }
     }
 
@@ -347,14 +521,25 @@ public class BaritonePathManager implements IPathManager {
         }
     }
 
-    /** V4.42：mine 找不到新矿时把地面掉落物当目标捡起（兜住挖了没捡到钻石） */
+    /** V4.42：mine 找不到新矿时把地面掉落物当目标捡起（7.4p1：无条件写 true，不备份、关闭不恢复） */
     @Override
     public void setMineScanDroppedItems(boolean enabled) {
         try {
             Class<?> api = Class.forName("baritone.api.BaritoneAPI");
             Object settings = api.getMethod("getSettings").invoke(null);
-            backupSetting(settings, "mineScanDroppedItems");
             setSettingValue(settings, "mineScanDroppedItems", enabled);
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
+    }
+
+    /** 7.4p1：假设外部自动工具（彗星 AutoTool），Baritone 自己不换工具；不备份、关闭不恢复 */
+    @Override
+    public void setAssumeExternalAutoTool(boolean enabled) {
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+            setSettingValue(settings, "assumeExternalAutoTool", enabled);
         } catch (Exception e) {
             e.printStackTrace();
         }

@@ -21,8 +21,10 @@ public final class CorridorGeometry {
     public static final int HEIGHT = 2;
     /** 一级台阶只允许 1 格。 */
     public static final int MAX_STEP_PER_BLOCK = 1;
-    /** 高度差上限。 */
-    public static final int MAX_LEVEL_DIFF = 16;
+    /** 折返坡的横向振幅：3 宽通道之间留 1 格墙。 */
+    private static final int RAMP_SIDE = 4;
+    /** 折返坡每一段前进的长度。 */
+    private static final int RAMP_FORWARD = 4;
 
     public enum Axis {
         X, Z
@@ -51,7 +53,8 @@ public final class CorridorGeometry {
         public boolean hasVaultOnRight(int vaultX, int vaultZ) {
             int vaultLateral = axis == Axis.X ? vaultZ : vaultX;
             int vaultAlong = axis == Axis.X ? vaultX : vaultZ;
-            return vaultAlong == plane && vaultLateral == center + 1;
+            int right = axis == Axis.X ? center + dir : center - dir;
+            return vaultAlong == plane && vaultLateral == right;
         }
     }
 
@@ -96,20 +99,26 @@ public final class CorridorGeometry {
     }
 
     /**
-     * 规划一条 L 形路线。返回 null 表示不支持（高差超过 16，或坡度不够）。
+     * 规划一条从起点到宝库的路线。高度差不再有上限，也不再因为水平长度不够而拒绝：
+     * 基础 L 形长度不够时，在前面接 90° 方波折返段，直到每一面最多升降 1 格。
      *
      * <p>两条候选：最后一段沿 X，或最后一段沿 Z。两条都能把宝库放到右列，
      * 取总长度更短的那条；总长一样时优先最后一段更长的那条（对线更稳）。
      */
     public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz) {
         int deltaY = vy - sy;
-        if (Math.abs(deltaY) > MAX_LEVEL_DIFF) {
-            return null;
-        }
         if (sx == vx && sz == vz) {
-            return deltaY == 0
-                ? new Route(List.of(), List.of(), sx, sz, sy, vx, vy, vz)
-                : null;
+            if (deltaY == 0) {
+                return new Route(List.of(), List.of(), sx, sz, sy, vx, vy, vz);
+            }
+            // 同一 XZ、不同 Y：用一条 3 段矩形回环把高差摊开，最后一面正好从西侧
+            // 顶到宝库所在 X，宝库落在 +X 方向的右列（z=sz）。这样不再有垂直死路。
+            List<Leg> loop = verticalLoop(sx, sz, deltaY);
+            if (loop == null) return null;
+            List<Leg> legs = withHeights(loop, sy, vy, totalLength(loop));
+            List<Face> faces = new ArrayList<>();
+            for (Leg leg : legs) appendFaces(faces, leg);
+            return new Route(List.copyOf(legs), List.copyOf(faces), sx, sz, sy, vx, vy, vz);
         }
 
         Option finalX = optionFinalX(sx, sz, vx, vz);
@@ -125,17 +134,143 @@ public final class CorridorGeometry {
                 ? new Route(List.of(), List.of(), sx, sz, sy, vx, vy, vz)
                 : null;
         }
-        // 45° 台阶的硬约束：水平每走 1 格最多抬 1 格，坡度不够直接判不支持
-        if (Math.abs(deltaY) > total) {
+
+        int need = Math.abs(deltaY);
+        List<Leg> raw = chosen.legs();
+        if (total < need) {
+            raw = addRamp(sx, sz, vx, vz, need);
+            if (raw == null) {
+                return null;
+            }
+            total = totalLength(raw);
+        }
+        if (total < need) {
             return null;
         }
 
-        List<Leg> legs = withHeights(chosen.legs(), sy, vy, total);
+        List<Leg> legs = withHeights(raw, sy, vy, total);
         List<Face> faces = new ArrayList<>();
         for (Leg leg : legs) {
             appendFaces(faces, leg);
         }
         return new Route(List.copyOf(legs), List.copyOf(faces), sx, sz, sy, vx, vy, vz);
+    }
+
+    /**
+     * 同 XZ 垂差的回环：向西 L 格 → 向北/南 1 格 → 向东 L 格回宝库 X。
+     * 最后一段是 +X，固定 z = sz-1，右列正好是 z=sz 的宝库。
+     */
+    private static List<Leg> verticalLoop(int sx, int sz, int deltaY) {
+        int need = Math.abs(deltaY);
+        int l = Math.max(1, (need + 1) / 2);
+        List<Leg> legs = new ArrayList<>(3);
+        legs.add(new Leg(Axis.X, -1, sz, sx, sx - l, 0, 0));
+        legs.add(new Leg(Axis.Z, -1, sx - l, sz, sz - 1, 0, 0));
+        legs.add(new Leg(Axis.X, 1, sz - 1, sx - l, sx, 0, 0));
+        return legs;
+    }
+
+    private static int totalLength(List<Leg> legs) {
+        int n = 0;
+        for (Leg leg : legs) {
+            n += leg.length();
+        }
+        return n;
+    }
+
+    /**
+     * 基础 L 形长度不够时，生成 90° 方波折返段，再从折返终点接一条到宝库的尾巴。
+     *
+     * <p>每一节是「侧移 +A → 前进 +B → 侧移 -A → 前进 +B」，三个 90° 弯，没有 180° 掉头；
+     * 两条平行通道中心距 4 格，中间留 1 格墙，不会串道。高差越大就接越多节，
+     * 直到「折返总长 + 尾巴长度」不小于高差；高度最后统一按面摊开。
+     */
+    private static List<Leg> addRamp(int sx, int sz, int vx, int vz, int need) {
+        Axis forwardAxis = Math.abs(vx - sx) >= Math.abs(vz - sz) ? Axis.X : Axis.Z;
+        int sign = forwardAxis == Axis.X ? Integer.compare(vx, sx) : Integer.compare(vz, sz);
+        if (sign == 0) {
+            forwardAxis = forwardAxis == Axis.X ? Axis.Z : Axis.X;
+            sign = forwardAxis == Axis.X ? Integer.compare(vx, sx) : Integer.compare(vz, sz);
+        }
+        if (sign == 0) {
+            return null;
+        }
+
+        List<Leg> detour = new ArrayList<>();
+        int qx = sx;
+        int qz = sz;
+        int guard = 0;
+        while (guard++ < 4096) {
+            Leg last = detour.isEmpty() ? null : detour.get(detour.size() - 1);
+            Option tail = chooseTail(qx, qz, vx, vz, last);
+            if (tail != null && totalLength(detour) + tail.totalLength() >= need) {
+                return concat(detour, tail.legs());
+            }
+            if (tail == null && detour.size() > 256) {
+                return null;
+            }
+            if (forwardAxis == Axis.X) {
+                detour.add(new Leg(Axis.Z, 1, qx, qz, qz + RAMP_SIDE, 0, 0));
+                qz += RAMP_SIDE;
+                detour.add(new Leg(Axis.X, sign, qz, qx, qx + sign * RAMP_FORWARD, 0, 0));
+                qx += sign * RAMP_FORWARD;
+                detour.add(new Leg(Axis.Z, -1, qx, qz, qz - RAMP_SIDE, 0, 0));
+                qz -= RAMP_SIDE;
+                detour.add(new Leg(Axis.X, sign, qz, qx, qx + sign * RAMP_FORWARD, 0, 0));
+                qx += sign * RAMP_FORWARD;
+            } else {
+                detour.add(new Leg(Axis.X, 1, qz, qx, qx + RAMP_SIDE, 0, 0));
+                qx += RAMP_SIDE;
+                detour.add(new Leg(Axis.Z, sign, qx, qz, qz + sign * RAMP_FORWARD, 0, 0));
+                qz += sign * RAMP_FORWARD;
+                detour.add(new Leg(Axis.X, -1, qz, qx, qx - RAMP_SIDE, 0, 0));
+                qx -= RAMP_SIDE;
+                detour.add(new Leg(Axis.Z, sign, qx, qz, qz + sign * RAMP_FORWARD, 0, 0));
+                qz += sign * RAMP_FORWARD;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 从折返终点接尾巴时，优先选不会沿上一段中心线原路折返的候选。
+     * 两条候选都原路折返时返回 null，让调用方再加一节折返，换一个终点。
+     */
+    private static Option chooseTail(int qx, int qz, int vx, int vz, Leg last) {
+        Option x = optionFinalX(qx, qz, vx, vz);
+        Option z = optionFinalZ(qx, qz, vx, vz);
+        Option safeX = startsReverse(last, x) ? null : x;
+        Option safeZ = startsReverse(last, z) ? null : z;
+        return choose(safeX, safeZ);
+    }
+
+    private static boolean startsReverse(Leg last, Option option) {
+        if (last == null || option == null || option.legs().isEmpty()) {
+            return false;
+        }
+        Leg first = option.legs().get(0);
+        return first.axis() == last.axis()
+            && first.fixed() == last.fixed()
+            && first.dir() == -last.dir();
+    }
+
+    /** 合并首尾同轴、同向、同一条中心线的两段，避免把直路拆成两段。 */
+    private static List<Leg> concat(List<Leg> first, List<Leg> second) {
+        List<Leg> out = new ArrayList<>(first.size() + second.size());
+        out.addAll(first);
+        for (Leg next : second) {
+            if (!out.isEmpty()) {
+                Leg prev = out.get(out.size() - 1);
+                if (prev.axis() == next.axis() && prev.dir() == next.dir()
+                    && prev.fixed() == next.fixed() && prev.to() == next.from()) {
+                    out.set(out.size() - 1, new Leg(prev.axis(), prev.dir(), prev.fixed(),
+                        prev.from(), next.to(), prev.footY(), next.endFootY()));
+                    continue;
+                }
+            }
+            out.add(next);
+        }
+        return out;
     }
 
     private record Option(List<Leg> legs) {
