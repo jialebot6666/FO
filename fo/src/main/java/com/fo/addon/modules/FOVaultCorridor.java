@@ -887,6 +887,8 @@ public class FOVaultCorridor extends Module {
     }
 
     private void addJoint(CorridorNetwork.Node node) {
+        addFloorBox(node.x() - 1, node.y() - 1, node.z() - 1,
+            node.x() + 2, node.y(), node.z() + 2);
         addTunnelBox(node.x() - 1, node.y(), node.z() - 1,
             node.x() + 2, node.y() + 2, node.z() + 2);
     }
