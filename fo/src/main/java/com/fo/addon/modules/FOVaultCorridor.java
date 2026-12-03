@@ -1,11 +1,14 @@
 package com.fo.addon.modules;
 
 import com.fo.addon.AddonTemplate;
+import com.fo.addon.ancient.core.AncientSearchLogic;
+import com.fo.addon.ancient.core.AncientSeedStore;
 import com.fo.addon.pathing.PathManagers;
 import com.fo.addon.utils.VaultEspLogic;
 import com.fo.addon.vault.CorridorDigger;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
+import com.fo.addon.vault.TrialChamberVaultPredictor;
 import com.fo.addon.vault.VaultCorridorStore;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -23,12 +26,12 @@ import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.Identifier;
 import net.minecraft.block.VaultBlock;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.item.ItemStack;
+import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.ChunkSection;
@@ -37,31 +40,35 @@ import net.minecraft.world.chunk.EmptyChunk;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
 /**
- * FO 宝库连廊（8.0p1）：一条 3 宽 2 高的高速，把 128 格内的不祥宝库串成一棵树。
+ * FO 宝库连廊（8.0p2）：一条 3 宽 2 高的高速，把 128 格内的不祥宝库串成一棵树。
  *
- * <p>核心行为（v6 方案）：
+ * <p>核心行为（v6 方案 + 8.0p2 修复）：
  * <ul>
  *   <li>宝库永远在前进方向的右手列，宝库那一格永远不挖；</li>
  *   <li>挖到宝库那一层不停，跳过宝库格，标记已连，继续往前；</li>
  *   <li>每面 3 宽 × 2 高，先挖面、再整层换海晶灯地板，一面一验，验完才前进；</li>
+ *   <li>地板放不下、走不到、液体封不住——暂停等人，不自动换下一个宝库；</li>
  *   <li>预演默认开，只画不挖；关掉预演先寻路到起点，再一格一格挖；</li>
+ *   <li>26.1 种子推演补齐未加载区块里的试炼之地起点宝库；</li>
  *   <li>全部连完自动关闭模块。</li>
  * </ul>
  */
 public class FOVaultCorridor extends Module {
 
     private enum Stage {
-        SCANNING, READY, TRAVEL, POSITION, DIG, DONE
+        SCANNING, READY, TRAVEL, POSITION, DIG, PAUSED, DONE
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgDig = settings.createGroup("挖掘");
+    private final SettingGroup sgSeed = settings.createGroup("种子");
     private final SettingGroup sgRender = settings.createGroup("渲染");
 
     private final Setting<Integer> scanRadius = sgGeneral.add(new IntSetting.Builder()
@@ -90,7 +97,7 @@ public class FOVaultCorridor extends Module {
 
     private final Setting<Boolean> resume = sgGeneral.add(new BoolSetting.Builder()
         .name("继续")
-        .description("液体暂停后打开这一项，立即重扫当前面接着挖；会自动复位。")
+        .description("暂停后打开这一项，回到当前面接着挖；会自动复位。")
         .defaultValue(false)
         .build());
 
@@ -152,10 +159,34 @@ public class FOVaultCorridor extends Module {
         .defaultValue(false)
         .build());
 
+    private final Setting<String> seedSetting = sgSeed.add(new StringSetting.Builder()
+        .name("种子")
+        .description("试炼之地推演用的世界种子，和古城同一个种子。")
+        .defaultValue("-7346913998703726680")
+        .build());
+
+    private final Setting<Boolean> applySeed = sgSeed.add(new BoolSetting.Builder()
+        .name("应用种子")
+        .description("保存输入框里的种子，之后开模块自动使用；会自动复位。")
+        .defaultValue(false)
+        .build());
+
+    private final Setting<Boolean> predict = sgSeed.add(new BoolSetting.Builder()
+        .name("种子推演")
+        .description("用种子推算未加载区块里的试炼之地起点不详宝库。")
+        .defaultValue(true)
+        .build());
+
     private final Setting<SettingColor> vaultColor = sgRender.add(new ColorSetting.Builder()
         .name("宝库颜色")
         .description("还没连上的宝库颜色。")
         .defaultValue(new SettingColor(255, 210, 40, 220))
+        .build());
+
+    private final Setting<SettingColor> predictedColor = sgRender.add(new ColorSetting.Builder()
+        .name("预测颜色")
+        .description("种子推演出来、还没实地确认的宝库颜色。")
+        .defaultValue(new SettingColor(255, 240, 120, 180))
         .build());
 
     private final Setting<SettingColor> targetColor = sgRender.add(new ColorSetting.Builder()
@@ -166,7 +197,7 @@ public class FOVaultCorridor extends Module {
 
     private final Setting<SettingColor> startColor = sgRender.add(new ColorSetting.Builder()
         .name("起点颜色")
-        .description("起点宝库的颜色，额外带一条光柱。")
+        .description("起点宝库的颜色，额外带一个 3×3×3 白框。")
         .defaultValue(new SettingColor(255, 255, 255, 240))
         .build());
 
@@ -190,8 +221,8 @@ public class FOVaultCorridor extends Module {
 
     private final Setting<SettingColor> floorColor = sgRender.add(new ColorSetting.Builder()
         .name("地板颜色")
-        .description("预演时画的 3 格宽地板带。")
-        .defaultValue(new SettingColor(0, 255, 200, 90))
+        .description("预演时画的 3 格宽海晶灯地板带。")
+        .defaultValue(new SettingColor(0, 160, 255, 120))
         .build());
 
     private final Setting<SettingColor> faceColor = sgRender.add(new ColorSetting.Builder()
@@ -218,6 +249,17 @@ public class FOVaultCorridor extends Module {
     private long nextGateNoticeMs;
     private Object lastDimension;
 
+    // ==================== 种子推演 ====================
+
+    private final AncientSeedStore seedStore = new AncientSeedStore();
+    private Long manualSeed;
+    private final Map<Long, TrialChamberVaultPredictor.PredictedVault> predicted = new LinkedHashMap<>();
+    private long lastPredictAtMs;
+    private int lastPredictX = Integer.MIN_VALUE;
+    private int lastPredictZ = Integer.MIN_VALUE;
+    private int lastPredictRadius = -1;
+    private int predictedNotified;
+
     // ==================== 组网 / 施工状态 ====================
 
     private final CorridorDigger digger = new CorridorDigger();
@@ -235,6 +277,7 @@ public class FOVaultCorridor extends Module {
     private List<CorridorGeometry.Face> faces = new ArrayList<>();
     private int faceIndex;
     private CorridorNetwork.Node targetNode;
+    private Object routeDimension;
 
     private BlockPos travelGoal;
     private int travelTicks;
@@ -243,12 +286,13 @@ public class FOVaultCorridor extends Module {
     private boolean returning;
     private boolean repositionForFace;
 
-    private final List<double[]> previewLines = new ArrayList<>();
-    private final List<double[]> previewTubes = new ArrayList<>();
     private final List<double[]> previewFloors = new ArrayList<>();
+    private final List<double[]> previewTunnels = new ArrayList<>();
+    private final Set<String> previewKeys = new HashSet<>();
     private boolean networkBuilt;
     private boolean pendingDisable;
     private long lastPauseNoticeMs;
+    private String manualReason = "";
 
     public FOVaultCorridor() {
         super(AddonTemplate.CATEGORY, "FO 宝库连廊",
@@ -258,7 +302,15 @@ public class FOVaultCorridor extends Module {
     @Override
     public void onActivate() {
         store = VaultCorridorStore.load();
+        loadSeed();
+        if (canResume()) {
+            lastDimension = mc.world == null ? null : mc.world.getRegistryKey();
+            info("继续上次没挖完的面：%s。", faces.get(faceIndex).toString());
+            resumeCurrentFace();
+            return;
+        }
         resetAll();
+        lastDimension = mc.world == null ? null : mc.world.getRegistryKey();
         info("开始扫描半径 %d 格内的不详宝库；预演%s。", scanRadius.get(),
             preview.get() ? "开（只画不挖）" : "关（关掉预演就开挖）");
     }
@@ -271,6 +323,25 @@ public class FOVaultCorridor extends Module {
         stage = Stage.SCANNING;
     }
 
+    private boolean canResume() {
+        return route != null && targetNode != null && !faces.isEmpty()
+            && faceIndex >= 0 && faceIndex < faces.size()
+            && Objects.equals(routeDimension, mc.world == null ? null : mc.world.getRegistryKey())
+            && !store.isConnected(currentScope(), targetNode.x(), targetNode.y(), targetNode.z());
+    }
+
+    private void loadSeed() {
+        seedStore.setSeed(AncientSeedStore.load().seed());
+        manualSeed = seedStore.seed();
+        if (manualSeed == null) {
+            try {
+                manualSeed = AncientSearchLogic.parseSeedInput(seedSetting.get().trim());
+            } catch (RuntimeException e) {
+                manualSeed = null;
+            }
+        }
+    }
+
     private void resetAll() {
         hits.clear();
         seenInPass.clear();
@@ -279,10 +350,16 @@ public class FOVaultCorridor extends Module {
         nextPassAtMs = 0;
         passCompleteOnce = false;
         lastDimension = null;
+        predicted.clear();
+        lastPredictAtMs = 0;
+        lastPredictX = Integer.MIN_VALUE;
+        lastPredictZ = Integer.MIN_VALUE;
+        lastPredictRadius = -1;
         resetNetwork();
         stage = Stage.SCANNING;
         pendingDisable = false;
         lastPauseNoticeMs = 0;
+        manualReason = "";
         digger.stop();
         PathManagers.get().stop();
     }
@@ -307,8 +384,13 @@ public class FOVaultCorridor extends Module {
         faces = new ArrayList<>();
         faceIndex = 0;
         targetNode = null;
-        previewLines.clear();
+        routeDimension = null;
+        previewFloors.clear();
+        previewTunnels.clear();
+        previewKeys.clear();
         networkBuilt = false;
+        rootMarked = false;
+        predictedNotified = 0;
         travelGoal = null;
         travelTicks = 0;
         positionGoal = null;
@@ -331,11 +413,13 @@ public class FOVaultCorridor extends Module {
             lastDimension = dimension;
             resetScan();
             resetNetwork();
+            predicted.clear();
             stage = Stage.SCANNING;
             info("维度变了，重新扫描。");
         }
 
         scanTick();
+        predictTick();
 
         switch (stage) {
             case SCANNING -> {
@@ -344,13 +428,23 @@ public class FOVaultCorridor extends Module {
                 }
             }
             case READY -> {
-                if (!preview.get() && gateOk()) {
-                    startTravel();
+                if (!preview.get()) {
+                    if (gateOk()) {
+                        startTravel();
+                    } else {
+                        pauseManual(gateReason());
+                    }
                 }
             }
             case TRAVEL -> tickTravel();
             case POSITION -> tickPosition();
             case DIG -> tickDig();
+            case PAUSED -> {
+                if (System.currentTimeMillis() - lastPauseNoticeMs > 5000) {
+                    lastPauseNoticeMs = System.currentTimeMillis();
+                    info("暂停中：%s。处理完点「继续」。", manualReason);
+                }
+            }
             case DONE -> {
                 if (pendingDisable) {
                     pendingDisable = false;
@@ -363,11 +457,34 @@ public class FOVaultCorridor extends Module {
     }
 
     private void handleSettings() {
+        if (applySeed.get()) {
+            applySeed.set(false);
+            String text = seedSetting.get().trim();
+            if (text.isEmpty()) {
+                manualSeed = null;
+                seedStore.setSeed(null);
+                seedStore.save();
+                predicted.clear();
+                info("已清除种子。");
+            } else {
+                try {
+                    manualSeed = AncientSearchLogic.parseSeedInput(text);
+                    seedStore.setSeed(manualSeed);
+                    boolean saved = seedStore.save();
+                    predicted.clear();
+                    resetScan();
+                    resetNetwork();
+                    stage = Stage.SCANNING;
+                    info("已应用种子 %s%s。", text, saved ? "" : "（保存失败，本次有效）");
+                } catch (RuntimeException e) {
+                    info("种子解析失败：%s", e.getMessage());
+                }
+            }
+        }
         if (resume.get()) {
             resume.set(false);
-            if (digger.isPaused() && route != null && faceIndex < faces.size()) {
-                digger.start(faces.get(faceIndex), options());
-                info("继续：重扫当前面，接着挖。");
+            if (stage == Stage.PAUSED || digger.isPaused()) {
+                resumeManual();
             } else {
                 info("当前没有暂停的挖掘。");
             }
@@ -376,11 +493,63 @@ public class FOVaultCorridor extends Module {
             clearAbandoned.set(false);
             int removed = store.clearAbandoned(currentScope());
             store.saveIfDirty();
+            predicted.clear();
             resetScan();
             resetNetwork();
             stage = Stage.SCANNING;
             info("已清空 %d 条放弃记录，重新扫描。", removed);
         }
+    }
+
+    private void resumeManual() {
+        manualReason = "";
+        if (route != null && !faces.isEmpty() && faceIndex >= 0 && faceIndex < faces.size()) {
+            if (!gateOk()) {
+                pauseManual(gateReason());
+                return;
+            }
+            resumeCurrentFace();
+            return;
+        }
+        if (targetNode != null) {
+            beginEdge();
+            return;
+        }
+        if (rootIndex >= 0 && rootIndex < nodes.size()) {
+            digger.stop();
+            startTravel();
+            return;
+        }
+        resetScan();
+        resetNetwork();
+        stage = Stage.SCANNING;
+        info("没有可续的进度，重新扫描。");
+    }
+
+    private void resumeCurrentFace() {
+        digger.stop();
+        CorridorGeometry.Face face = faces.get(faceIndex);
+        int[] stand = CorridorGeometry.standPos(face);
+        positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
+        positionTicks = 0;
+        repositionForFace = true;
+        returning = false;
+        stage = Stage.POSITION;
+        PathManagers.get().setAllowBreak(false);
+        PathManagers.get().moveToPrecise(positionGoal);
+        info("回到当前面挖掘位 (%d,%d,%d)。", positionGoal.getX(), positionGoal.getY(), positionGoal.getZ());
+    }
+
+    private void pauseManual(String reason) {
+        if (stage == Stage.PAUSED && reason.equals(manualReason)) {
+            return;
+        }
+        manualReason = reason == null ? "未知原因" : reason;
+        digger.stop();
+        PathManagers.get().stop();
+        stage = Stage.PAUSED;
+        lastPauseNoticeMs = System.currentTimeMillis();
+        info("暂停：%s。处理完点「继续」。", manualReason);
     }
 
     // ==================== 扫描 ====================
@@ -408,6 +577,7 @@ public class FOVaultCorridor extends Module {
             pendingChunks.clear();
             pendingCursor = 0;
             hits.keySet().retainAll(seenInPass);
+            prunePredicted();
             nextPassAtMs = System.currentTimeMillis()
                 + (long) Math.max(500.0, rescanInterval.get() * 1000.0);
             passCompleteOnce = true;
@@ -499,6 +669,90 @@ public class FOVaultCorridor extends Module {
             && Boolean.TRUE.equals(state.get(VaultBlock.OMINOUS));
     }
 
+    // ==================== 种子推演 ====================
+
+    private void predictTick() {
+        if (!predict.get()) {
+            if (!predicted.isEmpty()) {
+                predicted.clear();
+            }
+            return;
+        }
+        Long seed = currentSeed();
+        if (seed == null || mc.player == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        int px = mc.player.getBlockX();
+        int pz = mc.player.getBlockZ();
+        int radius = scanRadius.get();
+        boolean moved = Math.abs(px - lastPredictX) > 16 || Math.abs(pz - lastPredictZ) > 16
+            || radius != lastPredictRadius;
+        if (!moved && now - lastPredictAtMs < 5000) {
+            return;
+        }
+        lastPredictAtMs = now;
+        lastPredictX = px;
+        lastPredictZ = pz;
+        lastPredictRadius = radius;
+
+        List<TrialChamberVaultPredictor.PredictedVault> list;
+        try {
+            list = TrialChamberVaultPredictor.predict(seed, px, pz, radius);
+        } catch (RuntimeException e) {
+            if (predictedNotified >= 0) {
+                predictedNotified = -1;
+                info("种子推演失败：%s（只靠实地扫描继续）", e.getMessage());
+            }
+            return;
+        }
+        Map<Long, TrialChamberVaultPredictor.PredictedVault> next = new LinkedHashMap<>();
+        String scope = currentScope();
+        for (TrialChamberVaultPredictor.PredictedVault v : list) {
+            if (store.isConnected(scope, v.x(), v.y(), v.z())
+                || store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+                continue;
+            }
+            if (hits.containsKey(v.key())) {
+                continue;
+            }
+            // 已加载的区块以实地扫描为准；预测只在没加载的地方补位
+            if (mc.world.getChunkManager().isChunkLoaded(v.x() >> 4, v.z() >> 4)) {
+                continue;
+            }
+            next.put(v.key(), v);
+        }
+        predicted.clear();
+        predicted.putAll(next);
+        if (!predicted.isEmpty() && predictedNotified != predicted.size()) {
+            predictedNotified = predicted.size();
+            info("种子推演：%d 个未加载的试炼之地起点宝库。", predicted.size());
+        }
+    }
+
+    private Long currentSeed() {
+        if (manualSeed != null) {
+            return manualSeed;
+        }
+        try {
+            return AncientSearchLogic.parseSeedInput(seedSetting.get().trim());
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** 已加载区块里实地没扫到，就判预测失败，别让路线一直往空处挖。 */
+    private void prunePredicted() {
+        if (predicted.isEmpty()) {
+            return;
+        }
+        predicted.values().removeIf(v -> {
+            int cx = v.x() >> 4;
+            int cz = v.z() >> 4;
+            return mc.world.getChunkManager().isChunkLoaded(cx, cz) && !hits.containsKey(v.key());
+        });
+    }
+
     // ==================== 组网 ====================
 
     private void buildNetwork() {
@@ -509,19 +763,30 @@ public class FOVaultCorridor extends Module {
 
         String scope = currentScope();
         List<CorridorNetwork.Node> list = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
         for (VaultEspLogic.Hit hit : hits.values()) {
-            if (store.isConnected(scope, hit.x(), hit.y(), hit.z())) {
+            long key = BlockPos.asLong(hit.x(), hit.y(), hit.z());
+            if (store.isConnected(scope, hit.x(), hit.y(), hit.z())
+                || store.isAbandoned(scope, hit.x(), hit.y(), hit.z())) {
                 continue;
             }
-            if (store.isAbandoned(scope, hit.x(), hit.y(), hit.z())) {
+            if (seen.add(key)) {
+                list.add(new CorridorNetwork.Node(hit.x(), hit.y(), hit.z()));
+            }
+        }
+        for (TrialChamberVaultPredictor.PredictedVault v : predicted.values()) {
+            if (store.isConnected(scope, v.x(), v.y(), v.z())
+                || store.isAbandoned(scope, v.x(), v.y(), v.z())) {
                 continue;
             }
-            list.add(new CorridorNetwork.Node(hit.x(), hit.y(), hit.z()));
+            if (seen.add(v.key())) {
+                list.add(new CorridorNetwork.Node(v.x(), v.y(), v.z()));
+            }
         }
         nodes = list;
 
         if (nodes.isEmpty()) {
-            info("收工：范围内没有可连的不祥宝库（已连 %d，放弃 %d）。",
+            info("收工：范围内没有可连的不详宝库（已连 %d，放弃 %d）。",
                 store.connectedCount(scope), store.abandonedCount(scope));
             stage = Stage.DONE;
             pendingDisable = true;
@@ -537,12 +802,19 @@ public class FOVaultCorridor extends Module {
             return;
         }
         steps = CorridorNetwork.dfsOrder(nodes, edges, rootIndex);
-        buildPreviewLines();
+        CorridorNetwork.Node root = nodes.get(rootIndex);
+        if (steps.isEmpty()) {
+            markConnected(root);
+            info("范围内只有 1 个可连宝库，已标记为起点并收工。");
+            stage = Stage.DONE;
+            pendingDisable = true;
+            return;
+        }
+        buildPreview();
         stage = Stage.READY;
 
-        CorridorNetwork.Node root = nodes.get(rootIndex);
-        info("组网：%d 个宝库、%d 条边；起点 %d,%d,%d。",
-            nodes.size(), steps.size(), root.x(), root.y(), root.z());
+        info("组网：%d 个宝库（预测 %d）、%d 条边；起点 %d,%d,%d。",
+            nodes.size(), predicted.size(), steps.size(), root.x(), root.y(), root.z());
         if (preview.get()) {
             info("预演模式：只画不挖；关掉「预演」就出发。");
         }
@@ -565,40 +837,26 @@ public class FOVaultCorridor extends Module {
         return d;
     }
 
-    private void buildPreviewLines() {
-        previewLines.clear();
-        previewTubes.clear();
+    // ==================== 预演绘制 ====================
+
+    private void buildPreview() {
         previewFloors.clear();
+        previewTunnels.clear();
+        previewKeys.clear();
         int totalFaces = 0;
         for (CorridorNetwork.Step step : steps) {
             CorridorNetwork.Node a = nodes.get(step.from());
             CorridorNetwork.Node b = nodes.get(step.to());
             CorridorGeometry.Route r = CorridorGeometry.planRoute(a.x(), a.y(), a.z(), b.x(), b.y(), b.z());
-            if (r == null || r.legs().isEmpty()) {
+            if (r == null || r.faces().isEmpty()) {
                 continue;
             }
             totalFaces += r.faces().size();
-            for (CorridorGeometry.Leg leg : r.legs()) {
-                addLegBoxes(leg);
+            for (CorridorGeometry.Face face : r.faces()) {
+                addFaceBoxes(face);
             }
-            if (r.legs().size() >= 2) {
-                CorridorGeometry.Leg first = r.legs().get(0);
-                int cx = first.axis() == CorridorGeometry.Axis.X ? first.fixed() : first.to();
-                int cz = first.axis() == CorridorGeometry.Axis.X ? first.to() : first.fixed();
-                previewLines.add(new double[]{
-                    a.x() + 0.5, a.y() + 0.5, a.z() + 0.5,
-                    cx + 0.5, a.y() + 0.5, cz + 0.5
-                });
-                previewLines.add(new double[]{
-                    cx + 0.5, a.y() + 0.5, cz + 0.5,
-                    b.x() + 0.5, b.y() + 0.5, b.z() + 0.5
-                });
-            } else {
-                previewLines.add(new double[]{
-                    a.x() + 0.5, a.y() + 0.5, a.z() + 0.5,
-                    b.x() + 0.5, b.y() + 0.5, b.z() + 0.5
-                });
-            }
+            addJoint(a);
+            addJoint(b);
         }
         if (totalFaces > 0) {
             int floorCount = totalFaces * 3;
@@ -608,31 +866,43 @@ public class FOVaultCorridor extends Module {
         }
     }
 
-    private void addLegBoxes(CorridorGeometry.Leg leg) {
-        if (leg.length() <= 0) {
-            return;
-        }
+    private void addFaceBoxes(CorridorGeometry.Face face) {
         int x1;
         int x2;
         int z1;
         int z2;
-        if (leg.axis() == CorridorGeometry.Axis.X) {
-            int a = leg.from() + leg.dir();
-            x1 = Math.min(a, leg.to());
-            x2 = Math.max(a, leg.to()) + 1;
-            z1 = leg.fixed() - 1;
-            z2 = leg.fixed() + 2;
+        if (face.axis() == CorridorGeometry.Axis.X) {
+            x1 = face.plane();
+            x2 = face.plane() + 1;
+            z1 = face.center() - 1;
+            z2 = face.center() + 2;
         } else {
-            int a = leg.from() + leg.dir();
-            z1 = Math.min(a, leg.to());
-            z2 = Math.max(a, leg.to()) + 1;
-            x1 = leg.fixed() - 1;
-            x2 = leg.fixed() + 2;
+            z1 = face.plane();
+            z2 = face.plane() + 1;
+            x1 = face.center() - 1;
+            x2 = face.center() + 2;
         }
-        int y1 = Math.min(leg.footY(), leg.endFootY());
-        int y2 = Math.max(leg.footY(), leg.endFootY()) + 2;
-        previewTubes.add(new double[]{x1, y1, z1, x2, y2, z2});
-        previewFloors.add(new double[]{x1, y1 - 1.0, z1, x2, y1, z2});
+        addFloorBox(x1, face.footY() - 1, z1, x2, face.footY(), z2);
+        addTunnelBox(x1, face.footY(), z1, x2, face.footY() + 2, z2);
+    }
+
+    private void addJoint(CorridorNetwork.Node node) {
+        addTunnelBox(node.x() - 1, node.y(), node.z() - 1,
+            node.x() + 2, node.y() + 2, node.z() + 2);
+    }
+
+    private void addFloorBox(int x1, int y1, int z1, int x2, int y2, int z2) {
+        String key = "F" + x1 + "," + y1 + "," + z1 + "," + x2 + "," + y2 + "," + z2;
+        if (previewKeys.add(key)) {
+            previewFloors.add(new double[]{x1, y1, z1, x2, y2, z2});
+        }
+    }
+
+    private void addTunnelBox(int x1, int y1, int z1, int x2, int y2, int z2) {
+        String key = "T" + x1 + "," + y1 + "," + z1 + "," + x2 + "," + y2 + "," + z2;
+        if (previewKeys.add(key)) {
+            previewTunnels.add(new double[]{x1, y1, z1, x2, y2, z2});
+        }
     }
 
     // ==================== 出发 / 走位 ====================
@@ -641,22 +911,21 @@ public class FOVaultCorridor extends Module {
         if (mc.player == null) {
             return false;
         }
+        return countFloor() >= minFloor.get() && hasUsablePickaxe();
+    }
+
+    private String gateReason() {
+        if (mc.player == null) {
+            return "玩家不可用";
+        }
         int floors = countFloor();
         if (floors < minFloor.get()) {
-            if (System.currentTimeMillis() >= nextGateNoticeMs) {
-                nextGateNoticeMs = System.currentTimeMillis() + 3000;
-                info("海晶灯不够：背包 %d，最少 %d。", floors, minFloor.get());
-            }
-            return false;
+            return "海晶灯不够：背包 " + floors + "，最少 " + minFloor.get();
         }
         if (!hasUsablePickaxe()) {
-            if (System.currentTimeMillis() >= nextGateNoticeMs) {
-                nextGateNoticeMs = System.currentTimeMillis() + 3000;
-                info("背包里没有能用的镐。");
-            }
-            return false;
+            return "背包里没有能用的镐";
         }
-        return true;
+        return "材料不足";
     }
 
     private int countFloor() {
@@ -689,6 +958,10 @@ public class FOVaultCorridor extends Module {
         if (rootIndex < 0 || rootIndex >= nodes.size()) {
             return;
         }
+        if (!gateOk()) {
+            pauseManual(gateReason());
+            return;
+        }
         CorridorNetwork.Node root = nodes.get(rootIndex);
         travelGoal = new BlockPos(root.x(), root.y(), root.z());
         travelTicks = 0;
@@ -713,12 +986,12 @@ public class FOVaultCorridor extends Module {
                 return;
             }
             PathManagers.get().stop();
-            fail("走不到起点：没装 Baritone 或被地形挡住");
+            pauseManual("走不到起点 " + travelGoal.toShortString() + "（没装 Baritone 或被地形挡住）");
             return;
         }
         if (travelTicks > 20 * 120) {
             PathManagers.get().stop();
-            fail("走到起点超时");
+            pauseManual("走到起点超时");
         }
     }
 
@@ -745,20 +1018,20 @@ public class FOVaultCorridor extends Module {
 
         CorridorNetwork.Node target = nodes.get(step.to());
         if (!gateOk()) {
-            stage = Stage.DONE;
-            info("材料不够，已停在当前进度；补货后重新开启。");
+            pauseManual(gateReason());
             return;
         }
         BlockPos start = mc.player.getBlockPos();
-        route = CorridorGeometry.planRoute(start.getX(), start.getY(), start.getZ(),
+        CorridorGeometry.Route planned = CorridorGeometry.planRoute(start.getX(), start.getY(), start.getZ(),
             target.x(), target.y(), target.z());
-        if (route == null) {
-            abandon(target, "坡度不够或高差超过 16 格");
-            stepIndex++;
-            beginEdge();
+        if (planned == null) {
+            targetNode = target;
+            route = null;
+            faces = new ArrayList<>();
+            pauseManual("这一段规划失败（坡度不够或高差超过 16 格），请手动挖通/换站位后点「继续」");
             return;
         }
-        if (route.faces().isEmpty()) {
+        if (planned.faces().isEmpty()) {
             markConnected(target);
             currentNode = step.to();
             stepIndex++;
@@ -767,7 +1040,9 @@ public class FOVaultCorridor extends Module {
         }
 
         targetNode = target;
-        faces = route.faces();
+        route = planned;
+        routeDimension = mc.world.getRegistryKey();
+        faces = planned.faces();
         faceIndex = 0;
         returning = false;
         repositionForFace = false;
@@ -798,12 +1073,13 @@ public class FOVaultCorridor extends Module {
                 return;
             }
             PathManagers.get().stop();
-            fail(exact ? "走不到这一面的挖掘位" : "走不到这一面的起点");
+            pauseManual(exact ? "走不到这一面的挖掘位 " + positionGoal.toShortString()
+                : "走不到这一面的起点 " + positionGoal.toShortString());
             return;
         }
         if (positionTicks > 20 * 40) {
             PathManagers.get().stop();
-            fail("走位超时");
+            pauseManual("走位超时 " + positionGoal.toShortString());
         }
     }
 
@@ -852,20 +1128,21 @@ public class FOVaultCorridor extends Module {
             case RUNNING -> {
             }
             case PAUSED -> {
-                long now = System.currentTimeMillis();
-                if (now - lastPauseNoticeMs > 4000) {
-                    lastPauseNoticeMs = now;
-                    info("暂停：%s", digger.pauseReason());
+                if (digger.isPaused()) {
+                    pauseManual(digger.pauseReason());
+                } else {
+                    long now = System.currentTimeMillis();
+                    if (now - lastPauseNoticeMs > 4000) {
+                        lastPauseNoticeMs = now;
+                        info("暂停：%s", digger.pauseReason().isEmpty() ? "界面打开" : digger.pauseReason());
+                    }
                 }
             }
             case FAILED -> {
-                info("这一段失败：%s", digger.failReason());
-                abandon(targetNode, digger.failReason());
-                stepIndex++;
-                route = null;
-                faces = new ArrayList<>();
-                faceIndex = 0;
-                beginEdge();
+                info("停止：%s", digger.failReason());
+                stage = Stage.DONE;
+                digger.stop();
+                PathManagers.get().stop();
             }
             case NEED_BACK -> {
                 CorridorGeometry.Face face = faces.get(faceIndex);
@@ -914,6 +1191,7 @@ public class FOVaultCorridor extends Module {
         if (node == null) {
             return;
         }
+        predicted.remove(BlockPos.asLong(node.x(), node.y(), node.z()));
         if (store.markConnected(currentScope(), node.x(), node.y(), node.z())) {
             store.saveIfDirty();
             info("已连上 (%d,%d,%d)，继续往前。", node.x(), node.y(), node.z());
@@ -949,17 +1227,17 @@ public class FOVaultCorridor extends Module {
             return;
         }
         String scope = currentScope();
-        info("收工：已连 %d 个宝库，放弃 %d 个。",
-            store.connectedCount(scope), store.abandonedCount(scope));
+        int left = 0;
+        for (TrialChamberVaultPredictor.PredictedVault v : predicted.values()) {
+            if (!store.isConnected(scope, v.x(), v.y(), v.z())) {
+                left++;
+            }
+        }
+        info("收工：已连 %d 个宝库，放弃 %d 个%s。",
+            store.connectedCount(scope), store.abandonedCount(scope),
+            left > 0 ? "；还有 " + left + " 个预测宝库在未加载区块，走近后重开可继续" : "");
         stage = Stage.DONE;
         pendingDisable = true;
-        digger.stop();
-        PathManagers.get().stop();
-    }
-
-    private void fail(String reason) {
-        info("停止：%s", reason);
-        stage = Stage.DONE;
         digger.stop();
         PathManagers.get().stop();
     }
@@ -973,6 +1251,9 @@ public class FOVaultCorridor extends Module {
         Set<Long> keys = new HashSet<>();
         for (VaultEspLogic.Hit hit : hits.values()) {
             keys.add(BlockPos.asLong(hit.x(), hit.y(), hit.z()));
+        }
+        for (TrialChamberVaultPredictor.PredictedVault v : predicted.values()) {
+            keys.add(v.key());
         }
         for (CorridorNetwork.Node node : nodes) {
             keys.add(BlockPos.asLong(node.x(), node.y(), node.z()));
@@ -1019,28 +1300,29 @@ public class FOVaultCorridor extends Module {
             event.renderer.box(pos, color, color, shapeMode.get(), 0);
         }
 
+        for (TrialChamberVaultPredictor.PredictedVault v : predicted.values()) {
+            BlockPos pos = new BlockPos(v.x(), v.y(), v.z());
+            event.renderer.box(pos, predictedColor.get(), predictedColor.get(), ShapeMode.Lines, 0);
+        }
+
         if (rootIndex >= 0 && rootIndex < nodes.size()) {
             CorridorNetwork.Node root = nodes.get(rootIndex);
-            event.renderer.line(root.x() + 0.5, root.y() + 0.5, root.z() + 0.5,
-                root.x() + 0.5, root.y() + 8.5, root.z() + 0.5, startColor.get());
             event.renderer.box(root.x() - 1, root.y(), root.z() - 1,
                 root.x() + 2, root.y() + 3, root.z() + 2,
                 startColor.get(), startColor.get(), ShapeMode.Lines, 0);
         }
 
-        for (double[] line : previewLines) {
-            event.renderer.line(line[0], line[1], line[2], line[3], line[4], line[5], routeColor.get());
+        if (preview.get()) {
+            for (double[] box : previewFloors) {
+                event.renderer.box(box[0], box[1], box[2], box[3], box[4], box[5],
+                    floorColor.get(), floorColor.get(), ShapeMode.Sides, 0);
+            }
+            for (double[] box : previewTunnels) {
+                event.renderer.box(box[0], box[1], box[2], box[3], box[4], box[5],
+                    routeColor.get(), routeColor.get(), ShapeMode.Lines, 0);
+            }
         }
-        for (double[] box : previewTubes) {
-            event.renderer.box(box[0], box[1], box[2], box[3], box[4], box[5],
-                routeColor.get(), routeColor.get(), ShapeMode.Lines, 0);
-        }
-        for (double[] box : previewFloors) {
-            event.renderer.box(box[0], box[1], box[2], box[3], box[4], box[5],
-                floorColor.get(), floorColor.get(), ShapeMode.Sides, 0);
-        }
-
-        if (route != null && faceIndex < faces.size()) {
+        if (route != null && faceIndex >= 0 && faceIndex < faces.size()) {
             CorridorGeometry.Face face = faces.get(faceIndex);
             for (int[] b : CorridorGeometry.faceBlocks(face)) {
                 event.renderer.box(new BlockPos(b[0], b[1], b[2]),

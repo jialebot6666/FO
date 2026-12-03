@@ -3,22 +3,18 @@ package com.fo.addon.vault;
 import com.fo.addon.vault.CorridorGeometry.Axis;
 import com.fo.addon.vault.CorridorGeometry.Face;
 import net.minecraft.block.BlockState;
-import net.minecraft.block.BlockWithEntity;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.fluid.FluidState;
 import net.minecraft.fluid.Fluids;
-import net.minecraft.item.BlockItem;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.network.packet.c2s.play.PlayerMoveC2SPacket;
 import net.minecraft.registry.Registries;
 import net.minecraft.registry.tag.ItemTags;
-import net.minecraft.util.ActionResult;
 import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
@@ -33,25 +29,32 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 盾构机（v6 重写）：一面一面往前挖，挖完一面墙、铺好这一面地板，才挖下一面。
+ * 盾构机（8.0p2）：一面一面往前挖，挖完一面墙、铺好这一面地板，才挖下一面。
  *
  * <p>一面 = 3 宽 × 2 高 = 6 格；地板 = 下方 3 格，整层换成设定方块（默认海晶灯）。
- * 宝库格永远跳过，不挖、不放。液体先填后挖，回流两次就暂停等人。
+ * 宝库格永远跳过，不挖、不放。
  *
- * <p>所有可及距离硬夹 4.5 格；同一个方块 60 tick 挖不掉就判失败。
+ * <p>8.0p2 的关键变化：任何“这一段做不下去”的情况都转 {@link Result#PAUSED} 等人，
+ * 不再 {@code FAILED} 后由模块自动放弃当前宝库、换下一个。只有玩家/世界不可用才是 FAILED。
+ * 挖用原版攻击起手 + 每 tick 进度；放走 {@link LegalPlacer} 的蹲下/支撑面/边缘命中。
  */
 public final class CorridorDigger {
 
     /** 原版交互距离上限。 */
     public static final double MAX_REACH = 4.5;
-    /** 同一个方块连续这么多 tick 没挖掉，判挖不动。 */
-    private static final int BREAK_TIMEOUT_TICKS = 60;
+    /** 同一个方块最多连续挖这么多 tick（按硬度/工具速度算，见 {@link #breakLimit}）。 */
+    private static final int MIN_BREAK_TICKS = 20;
+    private static final int MAX_BREAK_TICKS = 600;
     /** 前进一格最多等这么多 tick。 */
-    private static final int ADVANCE_TIMEOUT_TICKS = 80;
+    private static final int ADVANCE_TIMEOUT_TICKS = 100;
     /** 同一个位置填液体最多尝试这么多次。 */
     private static final int LIQUID_RETRIES = 2;
+    /** 同一个地板格最多尝试放这么多次。 */
+    private static final int PLACE_RETRIES = 3;
     /** 单步模式每次动作后的停顿。 */
     private static final int STEP_DELAY_TICKS = 8;
+    /** 挥手间隔。 */
+    private static final int SWING_INTERVAL = 4;
 
     public record Options(double reach, int pickPercent, int stuckTicks, boolean autoWalk, boolean stepMode,
                           String floorBlockId, int minFloorBlocks, Set<Long> vaults) {
@@ -65,23 +68,29 @@ public final class CorridorDigger {
         DIG, FLOOR, ADVANCE
     }
 
-    private static final Direction[] PLACE_ORDER = {
-        Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, Direction.UP
-    };
-
     private final MinecraftClient mc = MinecraftClient.getInstance();
     private final Map<Long, Integer> liquidTries = new HashMap<>();
+    private final LegalPlacer placer = new LegalPlacer();
 
     private boolean active;
+    private boolean paused;
     private Face face;
     private Options options;
     private Phase phase = Phase.DIG;
     private BlockPos breaking;
+    private Direction breakingSide = Direction.UP;
     private int breakTicks;
+    private int breakLimit = MIN_BREAK_TICKS;
+    private int swingTicks;
+    private int lookTicks;
+    private int toolSlot = -1;
     private int idleTicks;
     private int advanceTicks;
     private int delayTicks;
-    private boolean paused;
+    private int placeWaitTicks;
+    private int placeTries;
+    private BlockPos placeTarget;
+    private boolean pausedByScreen;
     private String failReason = "";
     private String pauseReason = "";
     private String status = "待机";
@@ -111,29 +120,38 @@ public final class CorridorDigger {
     }
 
     public void start(Face face, Options options) {
+        releaseAll();
         this.face = face;
         this.options = options;
         this.active = true;
         this.paused = false;
+        this.pausedByScreen = false;
         this.pauseReason = "";
         this.failReason = "";
         this.phase = Phase.DIG;
         this.breaking = null;
+        this.breakingSide = Direction.UP;
         this.breakTicks = 0;
+        this.breakLimit = MIN_BREAK_TICKS;
+        this.swingTicks = 0;
+        this.lookTicks = 0;
+        this.toolSlot = -1;
         this.idleTicks = 0;
         this.advanceTicks = 0;
         this.delayTicks = 0;
+        this.placeWaitTicks = 0;
+        this.placeTries = 0;
+        this.placeTarget = null;
         this.liquidTries.clear();
         this.status = "开挖";
     }
 
     public void stop() {
+        releaseAll();
         active = false;
+        paused = false;
+        pausedByScreen = false;
         face = null;
-        releaseKeys();
-        if (mc.interactionManager != null) {
-            mc.interactionManager.cancelBlockBreaking();
-        }
         breaking = null;
         breakTicks = 0;
         status = "待机";
@@ -142,23 +160,18 @@ public final class CorridorDigger {
     private void fail(String reason) {
         failReason = reason;
         active = false;
-        releaseKeys();
-        if (mc.interactionManager != null) {
-            mc.interactionManager.cancelBlockBreaking();
-        }
-        breaking = null;
+        paused = false;
+        pausedByScreen = false;
+        releaseAll();
         status = "停止：" + reason;
     }
 
     private void pause(String reason) {
         pauseReason = reason;
         paused = true;
+        pausedByScreen = false;
         active = false;
-        releaseKeys();
-        if (mc.interactionManager != null) {
-            mc.interactionManager.cancelBlockBreaking();
-        }
-        breaking = null;
+        releaseAll();
         status = "暂停：" + reason;
     }
 
@@ -175,10 +188,13 @@ public final class CorridorDigger {
             return Result.FAILED;
         }
         if (mc.currentScreen != null || p.isUsingItem()) {
-            releaseKeys();
+            // 界面/吃东西只是软暂停：不置 paused，关掉界面自动接着挖
+            releaseAll();
+            pausedByScreen = true;
             status = "暂停：界面打开 / 正在吃东西";
             return Result.PAUSED;
         }
+        pausedByScreen = false;
         if (delayTicks > 0) {
             delayTicks--;
             holdMovement();
@@ -186,20 +202,11 @@ public final class CorridorDigger {
             return Result.RUNNING;
         }
 
-        switch (phase) {
-            case DIG -> {
-                return tickDig(p, w);
-            }
-            case FLOOR -> {
-                return tickFloor(p, w);
-            }
-            case ADVANCE -> {
-                return tickAdvance(p);
-            }
-            default -> {
-                return Result.RUNNING;
-            }
-        }
+        return switch (phase) {
+            case DIG -> tickDig(p, w);
+            case FLOOR -> tickFloor(p, w);
+            case ADVANCE -> tickAdvance(p);
+        };
     }
 
     // ==================== 挖面 ====================
@@ -221,15 +228,16 @@ public final class CorridorDigger {
             }
             String blockId = Registries.BLOCK.getId(state.getBlock()).toString();
             if (VaultGuardLogic.isForbiddenBlock(blockId)) {
-                fail("保护区方块 " + blockId + " " + pos.toShortString());
-                return Result.FAILED;
+                pause("保护区方块 " + blockId + " " + pos.toShortString() + "，请手动处理");
+                return Result.PAUSED;
             }
-            if (!state.getFluidState().isEmpty()) {
+            if (!state.getFluidState().isEmpty()
+                && state.getCollisionShape(w, pos).isEmpty()) {
                 return handleFluid(p, w, pos);
             }
             if (!breakable(state, pos)) {
-                fail("挖不动 " + blockId + " " + pos.toShortString());
-                return Result.FAILED;
+                pause("挖不动 " + blockId + " " + pos.toShortString() + "，请手动处理");
+                return Result.PAUSED;
             }
             if (reachable(p, pos, breakRange())) {
                 targets.add(pos);
@@ -252,15 +260,16 @@ public final class CorridorDigger {
             }
             String blockId = Registries.BLOCK.getId(state.getBlock()).toString();
             if (VaultGuardLogic.isForbiddenBlock(blockId)) {
-                fail("台阶头顶保护区 " + blockId + " " + pos.toShortString());
-                return Result.FAILED;
+                pause("台阶头顶保护区 " + blockId + " " + pos.toShortString() + "，请手动处理");
+                return Result.PAUSED;
             }
-            if (!state.getFluidState().isEmpty()) {
+            if (!state.getFluidState().isEmpty()
+                && state.getCollisionShape(w, pos).isEmpty()) {
                 return handleFluid(p, w, pos);
             }
             if (!breakable(state, pos)) {
-                fail("台阶头顶挖不动 " + blockId + " " + pos.toShortString());
-                return Result.FAILED;
+                pause("台阶头顶挖不动 " + blockId + " " + pos.toShortString() + "，请手动处理");
+                return Result.PAUSED;
             }
             if (reachable(p, pos, breakRange())) {
                 targets.add(pos);
@@ -270,50 +279,25 @@ public final class CorridorDigger {
         }
 
         if (targets.isEmpty() && unreachable != null) {
-            fail("够不到 " + unreachable.toShortString() + "，站位不对或超出 4.5 格");
-            return Result.FAILED;
+            pause("够不到 " + unreachable.toShortString() + "，请走到位或手动挖掉后点「继续」");
+            return Result.PAUSED;
         }
 
         if (targets.isEmpty()) {
             phase = Phase.FLOOR;
             breaking = null;
             breakTicks = 0;
+            toolSlot = -1;
+            placeTries = 0;
             status = "铺地板";
             return Result.RUNNING;
         }
 
         targets.sort(Comparator.<BlockPos>comparingInt(pos -> -pos.getY())
-            .thenComparingDouble(pos -> p.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos))));
+            .thenComparingDouble(pos -> distanceToBlock(p.getEyePos(), pos)));
         BlockPos target = breaking != null && targets.contains(breaking) ? breaking : targets.get(0);
-        mine(p, w, target);
-        if (!active) {
-            return Result.FAILED;
-        }
-
-        if (w.getBlockState(target).isAir()) {
-            breaking = null;
-            breakTicks = 0;
-            idleTicks = 0;
-            afterProgress();
-        } else if (target.equals(breaking)) {
-            breakTicks++;
-            idleTicks++;
-        } else {
-            breaking = target;
-            breakTicks = 0;
-            idleTicks++;
-        }
-
-        if (breakTicks > BREAK_TIMEOUT_TICKS) {
-            fail("挖不动 " + target.toShortString() + "（保护区 / 超出距离 / 服务端拦截）");
-            return Result.FAILED;
-        }
-        if (idleTicks > options.stuckTicks()) {
-            fail("卡住 " + options.stuckTicks() + " tick，没有一块挖掉");
-            return Result.FAILED;
-        }
-        status = "挖面（剩 " + targets.size() + " 块）";
-        return Result.RUNNING;
+        mineBlock(p, w, target);
+        return active ? Result.RUNNING : (paused ? Result.PAUSED : Result.FAILED);
     }
 
     private Result handleFluid(ClientPlayerEntity p, ClientWorld w, BlockPos pos) {
@@ -323,25 +307,45 @@ public final class CorridorDigger {
             pause("液体回流 " + pos.toShortString() + "，请手动封堵后点「继续」");
             return Result.PAUSED;
         }
-        if (tries == 0) {
-            BlockPos source = findSource(w, pos);
-            if (source != null && place(p, w, source)) {
-                liquidTries.put(key, 1);
+
+        // 先把上方 4 格内的静水源/岩浆源封掉，再填当前格；否则填了也会被水冲回来
+        BlockPos source = findSource(w, pos);
+        if (source != null && !source.equals(pos)) {
+            LegalPlacer.Result seal = placer.place(source, options.floorBlockId(), placeRange());
+            if (seal == LegalPlacer.Result.PLACED) {
+                liquidTries.put(key, tries + 1);
                 idleTicks = 0;
                 status = "封源 " + source.toShortString();
                 afterProgress();
                 return Result.RUNNING;
             }
+            if (seal == LegalPlacer.Result.NO_ITEM || seal == LegalPlacer.Result.NO_HOTBAR) {
+                pause(placer.error());
+                return Result.PAUSED;
+            }
         }
-        liquidTries.put(key, tries + 1);
-        if (place(p, w, pos)) {
+
+        // 再试着直接拿地板方块把液体填死
+        LegalPlacer.Result fill = placer.place(pos, options.floorBlockId(), placeRange());
+        if (fill == LegalPlacer.Result.PLACED) {
+            liquidTries.put(key, tries + 1);
             idleTicks = 0;
             status = "填液体 " + pos.toShortString();
             afterProgress();
             return Result.RUNNING;
         }
-        fail("液体填不进去 " + pos.toShortString() + "（够不到或没有支撑面）");
-        return Result.FAILED;
+        if (fill == LegalPlacer.Result.NO_ITEM || fill == LegalPlacer.Result.NO_HOTBAR) {
+            pause(placer.error());
+            return Result.PAUSED;
+        }
+
+        liquidTries.put(key, tries + 1);
+        if (tries + 1 >= LIQUID_RETRIES) {
+            pause("液体封不住 " + pos.toShortString() + "，请手动清掉液体后点「继续」");
+            return Result.PAUSED;
+        }
+        status = "液体待处理 " + pos.toShortString();
+        return Result.RUNNING;
     }
 
     /** 在液体上方 4 格内找静水源/岩浆源；找到就放方块封住。 */
@@ -369,10 +373,12 @@ public final class CorridorDigger {
     // ==================== 铺地板 ====================
 
     private Result tickFloor(ClientPlayerEntity p, ClientWorld w) {
+        placer.sneak();
+
         int mineable = 0;
         int placeable = 0;
         BlockPos mineTarget = null;
-        BlockPos placeTarget = null;
+        BlockPos nextPlaceTarget = null;
 
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
@@ -383,16 +389,11 @@ public final class CorridorDigger {
             if (isFloorBlock(state)) {
                 continue;
             }
-            if (!state.getFluidState().isEmpty()) {
-                if (placeTarget == null) {
-                    placeTarget = pos;
-                }
-                placeable++;
-                continue;
-            }
-            if (state.isAir() || state.isReplaceable()) {
-                if (placeTarget == null) {
-                    placeTarget = pos;
+            boolean openLiquid = !state.getFluidState().isEmpty()
+                && state.getCollisionShape(w, pos).isEmpty();
+            if (state.isAir() || state.isReplaceable() || openLiquid) {
+                if (nextPlaceTarget == null) {
+                    nextPlaceTarget = pos;
                 }
                 placeable++;
             } else if (breakable(state, pos)) {
@@ -400,52 +401,64 @@ public final class CorridorDigger {
                     mineTarget = pos;
                 }
                 mineable++;
+            } else {
+                pause("地板位置有挖不动的方块 " + pos.toShortString() + "，请手动处理");
+                return Result.PAUSED;
             }
         }
 
         if (mineable == 0 && placeable == 0) {
+            placer.releaseSneak();
             phase = Phase.ADVANCE;
             advanceTicks = 0;
+            breaking = null;
             status = "前进";
             return Result.RUNNING;
         }
 
         if (mineTarget != null) {
-            mine(p, w, mineTarget);
-            if (!active) {
-                return Result.FAILED;
-            }
-            if (w.getBlockState(mineTarget).isAir()) {
+            mineBlock(p, w, mineTarget);
+            return active ? Result.RUNNING : (paused ? Result.PAUSED : Result.FAILED);
+        }
+
+        if (!nextPlaceTarget.equals(placeTarget)) {
+            placeTarget = nextPlaceTarget;
+            placeTries = 0;
+            placeWaitTicks = 0;
+        }
+
+        if (placeWaitTicks > 0) {
+            placeWaitTicks--;
+            if (isFloorBlock(w.getBlockState(placeTarget))) {
+                placeTries = 0;
+                idleTicks = 0;
                 afterProgress();
-            } else {
-                idleTicks++;
-                if (idleTicks > options.stuckTicks()) {
-                    fail("地板挖不动 " + mineTarget.toShortString());
-                    return Result.FAILED;
-                }
+                status = "铺地板 " + placeTarget.toShortString();
             }
-            status = "挖地板 " + mineTarget.toShortString();
             return Result.RUNNING;
         }
 
-        if (placeTarget != null) {
-            if (!place(p, w, placeTarget)) {
-                fail("地板放不下 " + placeTarget.toShortString() + "（没有" + options.floorBlockId() + "或够不到）");
-                return Result.FAILED;
-            }
-            if (!isFloorBlock(w.getBlockState(placeTarget))) {
-                idleTicks++;
-                if (idleTicks > options.stuckTicks()) {
-                    fail("地板放不上 " + placeTarget.toShortString());
-                    return Result.FAILED;
-                }
-            } else {
-                afterProgress();
-            }
+        LegalPlacer.Result placed = placer.place(placeTarget, options.floorBlockId(), placeRange());
+        if (placed == LegalPlacer.Result.PLACED) {
+            placeTries++;
+            placeWaitTicks = 2;
             status = "铺地板 " + placeTarget.toShortString();
             return Result.RUNNING;
         }
+        if (placed == LegalPlacer.Result.NO_ITEM || placed == LegalPlacer.Result.NO_HOTBAR) {
+            pause(placer.error());
+            return Result.PAUSED;
+        }
 
+        placeTries++;
+        idleTicks++;
+        status = "地板放不下 " + placeTarget.toShortString();
+        if (placeTries >= PLACE_RETRIES) {
+            pause("地板放不下 " + placeTarget.toShortString() + "：" + placer.error()
+                + "。请手动清掉液体/方块或站到能点到边缘的位置，再点「继续」");
+            return Result.PAUSED;
+        }
+        placeWaitTicks = 2;
         return Result.RUNNING;
     }
 
@@ -456,7 +469,7 @@ public final class CorridorDigger {
         int along = coord(face.axis(), pos);
         boolean at = along == face.plane() && pos.getY() == face.footY();
         if (at) {
-            releaseKeys();
+            releaseAll();
             if (verifyFace(p)) {
                 active = false;
                 face = null;
@@ -465,7 +478,7 @@ public final class CorridorDigger {
             }
             // 人已经站在面里了，验不过就退回上一格重挖，避免在脚下挖地板
             active = false;
-            releaseKeys();
+            releaseAll();
             status = "退回重挖";
             return Result.NEED_BACK;
         }
@@ -477,9 +490,9 @@ public final class CorridorDigger {
         mc.options.jumpKey.setPressed(needUp && p.isOnGround() && p.horizontalCollision);
 
         if (advanceTicks > ADVANCE_TIMEOUT_TICKS) {
-            releaseKeys();
-            fail("走不到 " + face.plane() + "（被挡 / 掉坑 / 服务端拉回）");
-            return Result.FAILED;
+            releaseAll();
+            pause("走不到 " + face.plane() + "（被挡/掉坑/服务端拉回），请手动走到位后点「继续」");
+            return Result.PAUSED;
         }
         status = "前进到 " + face.plane();
         return Result.RUNNING;
@@ -516,32 +529,11 @@ public final class CorridorDigger {
             if (!allowed(pos)) {
                 continue;
             }
-            BlockState state = w.getBlockState(pos);
-            if (!isFloorBlock(state) && breakable(state, pos)) {
+            if (!isFloorBlock(w.getBlockState(pos))) {
                 return false;
             }
         }
         return true;
-    }
-
-    private boolean needsFloor() {
-        ClientWorld w = mc.world;
-        if (w == null) {
-            return false;
-        }
-        for (int[] b : CorridorGeometry.floorBlocks(face)) {
-            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (!allowed(pos)) {
-                continue;
-            }
-            BlockState state = w.getBlockState(pos);
-            if (!isFloorBlock(state)
-                && (breakable(state, pos) || state.isAir() || state.isReplaceable()
-                    || !state.getFluidState().isEmpty())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private void afterProgress() {
@@ -556,8 +548,16 @@ public final class CorridorDigger {
         mc.options.jumpKey.setPressed(false);
     }
 
-    private void releaseKeys() {
+    private void releaseAll() {
         holdMovement();
+        placer.releaseSneak();
+        if (mc.interactionManager != null) {
+            mc.interactionManager.cancelBlockBreaking();
+        }
+        breaking = null;
+        breakTicks = 0;
+        swingTicks = 0;
+        toolSlot = -1;
     }
 
     // ==================== 方块判定 ====================
@@ -588,98 +588,120 @@ public final class CorridorDigger {
     }
 
     private boolean reachable(ClientPlayerEntity p, BlockPos pos, double range) {
-        return p.getEyePos().distanceTo(Vec3d.ofCenter(pos)) <= range;
+        return distanceToBlock(p.getEyePos(), pos) <= range;
+    }
+
+    private static double distanceToBlock(Vec3d eye, BlockPos pos) {
+        double x = MathHelper.clamp(eye.x, pos.getX(), pos.getX() + 1);
+        double y = MathHelper.clamp(eye.y, pos.getY(), pos.getY() + 1);
+        double z = MathHelper.clamp(eye.z, pos.getZ(), pos.getZ() + 1);
+        return eye.distanceTo(new Vec3d(x, y, z));
     }
 
     private static int coord(Axis axis, BlockPos pos) {
         return axis == Axis.X ? pos.getX() : pos.getZ();
     }
 
-    // ==================== 挖掘 / 放置 ====================
+    // ==================== 挖掘 ====================
 
-    private void mine(ClientPlayerEntity p, ClientWorld w, BlockPos pos) {
+    private void mineBlock(ClientPlayerEntity p, ClientWorld w, BlockPos pos) {
         BlockState state = w.getBlockState(pos);
-        int tool = bestTool(p, state);
-        if (tool == ONLY_WORN_TOOLS) {
-            fail("镐快坏了（耐久低于 " + options.pickPercent() + "%）");
+        if (state.isAir()) {
+            afterProgress();
             return;
         }
-        if (tool >= 0) {
-            select(p, tool);
-        } else if (isWorn(p.getMainHandStack())) {
-            selectFirstNotDamageable(p);
+        if (state.getBlock() instanceof net.minecraft.block.VaultBlock) {
+            return;
+        }
+        if (!state.getFluidState().isEmpty()
+            && state.getCollisionShape(w, pos).isEmpty()) {
+            return;
         }
 
-        setYaw(p);
+        if (!pos.equals(breaking)) {
+            if (mc.interactionManager != null) {
+                mc.interactionManager.cancelBlockBreaking();
+            }
+            breaking = pos;
+            breakingSide = facingSide(p.getEyePos(), pos);
+            breakTicks = 0;
+            breakLimit = MAX_BREAK_TICKS;
+            swingTicks = 0;
+            lookTicks = 0;
+            toolSlot = -1;
+        }
+
+        if (toolSlot < 0 || toolSlot >= 36) {
+            int tool = bestTool(p, state);
+            if (tool == ONLY_WORN_TOOLS) {
+                pause("镐快坏了（耐久低于 " + options.pickPercent() + "%），请换镐后点「继续」");
+                return;
+            }
+            if (tool >= 0) {
+                if (!select(p, tool)) {
+                    pause("快捷栏没有空位，换不了镐，请手动整理背包后点「继续」");
+                    return;
+                }
+                toolSlot = p.getInventory().getSelectedSlot();
+            } else {
+                toolSlot = p.getInventory().getSelectedSlot();
+            }
+        }
+
+        handleLook(p, pos);
+        if (breakTicks == 0) {
+            breakLimit = breakLimit(p, w, state, pos);
+            if (!mc.interactionManager.attackBlock(pos, breakingSide)) {
+                pause("服务端拒绝开挖 " + pos.toShortString() + "，请手动处理");
+                return;
+            }
+        } else {
+            mc.interactionManager.updateBlockBreakingProgress(pos, breakingSide);
+            if (swingTicks % SWING_INTERVAL == 0) {
+                p.swingHand(Hand.MAIN_HAND);
+            }
+        }
+
+        breakTicks++;
+        swingTicks++;
+
+        if (w.getBlockState(pos).isAir()) {
+            breaking = null;
+            breakTicks = 0;
+            breakLimit = MIN_BREAK_TICKS;
+            toolSlot = -1;
+            idleTicks = 0;
+            afterProgress();
+            return;
+        }
+
+        if (breakTicks > breakLimit) {
+            pause("挖不动 " + pos.toShortString() + "（超时 " + breakLimit + " tick），"
+                + "请手动挖掉或换个站位后点「继续」");
+            return;
+        }
+    }
+
+    private void handleLook(ClientPlayerEntity p, BlockPos pos) {
+        if (lookTicks % 10 != 0) {
+            lookTicks++;
+            return;
+        }
+        lookTicks++;
         look(p, Vec3d.ofCenter(pos));
-        Direction side = facingSide(p.getEyePos(), pos);
-        if (mc.interactionManager.updateBlockBreakingProgress(pos, side)) {
-            p.swingHand(Hand.MAIN_HAND);
-        }
     }
 
-    private boolean place(ClientPlayerEntity p, ClientWorld w, BlockPos pos) {
-        if (!selectFloorBlock(p)) {
-            return false;
+    private int breakLimit(ClientPlayerEntity p, ClientWorld w, BlockState state, BlockPos pos) {
+        float hardness = state.getHardness(w, pos);
+        if (hardness < 0) {
+            return MIN_BREAK_TICKS;
         }
-        Direction dir = findSupport(w, pos);
-        if (dir == null) {
-            return false;
-        }
-        BlockPos support = pos.offset(dir);
-        Direction faceSide = dir.getOpposite();
-        Vec3d hit = Vec3d.ofCenter(support)
-            .add(faceSide.getOffsetX() * 0.5, faceSide.getOffsetY() * 0.5, faceSide.getOffsetZ() * 0.5);
-        if (p.getEyePos().distanceTo(Vec3d.ofCenter(pos)) > placeRange()) {
-            return false;
-        }
-
-        look(p, hit);
-        ActionResult result = mc.interactionManager.interactBlock(p, Hand.MAIN_HAND,
-            new BlockHitResult(hit, faceSide, support, false));
-        if (result.isAccepted()) {
-            p.swingHand(Hand.MAIN_HAND);
-            return true;
-        }
-        return false;
-    }
-
-    private boolean selectFloorBlock(ClientPlayerEntity p) {
-        for (int i = 0; i < 36; i++) {
-            ItemStack stack = p.getInventory().getStack(i);
-            if (stack.isEmpty()) {
-                continue;
-            }
-            if (!Registries.ITEM.getId(stack.getItem()).toString().equals(options.floorBlockId())) {
-                continue;
-            }
-            if (i >= 9) {
-                if (p.currentScreenHandler != p.playerScreenHandler) {
-                    return false;
-                }
-                int hotbar = freeHotbarSlot(p);
-                if (hotbar < 0) {
-                    return false;
-                }
-                mc.interactionManager.clickSlot(p.playerScreenHandler.syncId, i, hotbar,
-                    net.minecraft.screen.slot.SlotActionType.SWAP, p);
-                i = hotbar;
-            }
-            p.getInventory().setSelectedSlot(i);
-            return true;
-        }
-        return false;
-    }
-
-    private Direction findSupport(ClientWorld w, BlockPos pos) {
-        for (Direction d : PLACE_ORDER) {
-            BlockState s = w.getBlockState(pos.offset(d));
-            if (s.isReplaceable() || s.getBlock() instanceof BlockWithEntity) {
-                continue;
-            }
-            return d;
-        }
-        return null;
+        ItemStack stack = p.getMainHandStack();
+        float speed = Math.max(1.0f, stack.getMiningSpeedMultiplier(state));
+        boolean canHarvest = !state.isToolRequired() || stack.isSuitableFor(state);
+        double factor = canHarvest ? 1.5 : 5.0;
+        double ticks = hardness * factor * 20.0 / speed;
+        return (int) MathHelper.clamp(Math.ceil(ticks * 2.5) + 20, MIN_BREAK_TICKS, MAX_BREAK_TICKS);
     }
 
     // ==================== 工具 ====================
@@ -727,32 +749,27 @@ public final class CorridorDigger {
         return left * 100L < (long) max * options.pickPercent();
     }
 
-    private void select(ClientPlayerEntity p, int index) {
+    private boolean select(ClientPlayerEntity p, int index) {
         if (index < 0) {
-            return;
+            return true;
         }
         if (index >= 9) {
             if (p.currentScreenHandler != p.playerScreenHandler) {
-                return;
+                return false;
             }
             int hotbar = freeHotbarSlot(p);
             if (hotbar < 0) {
-                return;
+                return false;
             }
             mc.interactionManager.clickSlot(p.playerScreenHandler.syncId, index, hotbar,
                 net.minecraft.screen.slot.SlotActionType.SWAP, p);
             index = hotbar;
         }
         p.getInventory().setSelectedSlot(index);
-    }
-
-    private void selectFirstNotDamageable(ClientPlayerEntity p) {
-        for (int i = 0; i < 9; i++) {
-            if (!p.getInventory().getStack(i).isDamageable()) {
-                p.getInventory().setSelectedSlot(i);
-                return;
-            }
+        if (p.networkHandler != null) {
+            p.networkHandler.sendPacket(new net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket(index));
         }
+        return true;
     }
 
     private int freeHotbarSlot(ClientPlayerEntity p) {
@@ -765,8 +782,7 @@ public final class CorridorDigger {
             ItemStack stack = p.getInventory().getStack(i);
             if (stack.isIn(ItemTags.PICKAXES) || stack.contains(DataComponentTypes.FOOD)
                 || Registries.ITEM.getId(stack.getItem()).toString().equals(options.floorBlockId())
-                || stack.isOf(Items.ENDER_CHEST) || stack.isOf(Items.TOTEM_OF_UNDYING)
-                || stack.getItem() instanceof BlockItem) {
+                || stack.isOf(Items.ENDER_CHEST) || stack.isOf(Items.TOTEM_OF_UNDYING)) {
                 continue;
             }
             return i;
@@ -795,8 +811,10 @@ public final class CorridorDigger {
         pitch = MathHelper.clamp(pitch, -90f, 90f);
         p.setYaw(yaw);
         p.setPitch(pitch);
-        p.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
-            yaw, pitch, p.isOnGround(), p.horizontalCollision));
+        if (p.networkHandler != null) {
+            p.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+                yaw, pitch, p.isOnGround(), p.horizontalCollision));
+        }
     }
 
     private static Direction facingSide(Vec3d eye, BlockPos pos) {
