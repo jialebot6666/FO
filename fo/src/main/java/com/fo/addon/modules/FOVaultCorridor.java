@@ -5,6 +5,7 @@ import com.fo.addon.ancient.core.AncientSearchLogic;
 import com.fo.addon.ancient.core.AncientSeedStore;
 import com.fo.addon.pathing.PathManagers;
 import com.fo.addon.utils.VaultEspLogic;
+import com.fo.addon.utils.VaultPreviewLogic;
 import com.fo.addon.vault.CorridorDigger;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
@@ -16,7 +17,6 @@ import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.ColorSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
-import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
@@ -251,11 +251,7 @@ public class FOVaultCorridor extends Module {
         .defaultValue(new SettingColor(255, 255, 255, 200))
         .build());
 
-    private final Setting<ShapeMode> shapeMode = sgRender.add(new EnumSetting.Builder<ShapeMode>()
-        .name("渲染模式")
-        .description("方块框的绘制方式。")
-        .defaultValue(ShapeMode.Both)
-        .build());
+    // 预先渲染统一只画方框线，不填色，避免挡住视野。
 
     // ==================== 扫描状态 ====================
 
@@ -1492,7 +1488,7 @@ public class FOVaultCorridor extends Module {
             } else {
                 color = vaultColor.get();
             }
-            event.renderer.box(pos, color, color, shapeMode.get(), 0);
+            event.renderer.box(pos, color, color, ShapeMode.Lines, 0);
         }
 
         for (TrialChamberVaultPredictor.PredictedVault v : predicted.values()) {
@@ -1511,14 +1507,7 @@ public class FOVaultCorridor extends Module {
         }
 
         if (preview.get()) {
-            for (double[] box : previewFloors) {
-                event.renderer.box(box[0], box[1], box[2], box[3], box[4], box[5],
-                    floorColor.get(), floorColor.get(), ShapeMode.Sides, 0);
-            }
-            for (double[] box : previewTunnels) {
-                event.renderer.box(box[0], box[1], box[2], box[3], box[4], box[5],
-                    routeColor.get(), routeColor.get(), ShapeMode.Lines, 0);
-            }
+            renderPreview(event);
         }
         if (route != null && faceIndex >= 0 && faceIndex < faces.size()) {
             CorridorGeometry.Face face = faces.get(faceIndex);
@@ -1527,5 +1516,71 @@ public class FOVaultCorridor extends Module {
                     faceColor.get(), faceColor.get(), ShapeMode.Lines, 0);
             }
         }
+    }
+
+    /**
+     * 预先渲染只画方框线，并按实际世界状态剔除已完成的格子：
+     * 海晶灯已经铺上的地板格不画；2 格高都已经挖成空气的通道格也不画。
+     */
+    private void renderPreview(Render3DEvent event) {
+        Set<Long> drawnFloors = new HashSet<>();
+        for (double[] box : previewFloors) {
+            int x1 = (int) Math.floor(box[0]);
+            int y1 = (int) Math.floor(box[1]);
+            int z1 = (int) Math.floor(box[2]);
+            int x2 = (int) Math.ceil(box[3]);
+            int y2 = (int) Math.ceil(box[4]);
+            int z2 = (int) Math.ceil(box[5]);
+            for (int x = x1; x < x2; x++) {
+                for (int y = y1; y < y2; y++) {
+                    for (int z = z1; z < z2; z++) {
+                        BlockPos pos = new BlockPos(x, y, z);
+                        if (isPlacedFloor(pos) || !drawnFloors.add(pos.asLong())) {
+                            continue;
+                        }
+                        event.renderer.box(x, y, z, x + 1, y + 1, z + 1,
+                            floorColor.get(), floorColor.get(), ShapeMode.Lines, 0);
+                    }
+                }
+            }
+        }
+
+        Set<Long> drawnTunnel = new HashSet<>();
+        for (double[] box : previewTunnels) {
+            int x1 = (int) Math.floor(box[0]);
+            int y1 = (int) Math.floor(box[1]);
+            int z1 = (int) Math.floor(box[2]);
+            int x2 = (int) Math.ceil(box[3]);
+            int y2 = (int) Math.ceil(box[4]);
+            int z2 = (int) Math.ceil(box[5]);
+            for (int x = x1; x < x2; x++) {
+                for (int z = z1; z < z2; z++) {
+                    // 2 格高都已经是空气，说明这一柱通道已经挖通，整柱不画。
+                    if (VaultPreviewLogic.hideFinishedColumn(isAirAt(x, y1, z), isAirAt(x, y1 + 1, z))) {
+                        continue;
+                    }
+                    for (int y = y1; y < y2; y++) {
+                        BlockPos pos = new BlockPos(x, y, z);
+                        if (isAirAt(x, y, z) || !drawnTunnel.add(pos.asLong())) {
+                            continue;
+                        }
+                        event.renderer.box(x, y, z, x + 1, y + 1, z + 1,
+                            routeColor.get(), routeColor.get(), ShapeMode.Lines, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean isPlacedFloor(BlockPos pos) {
+        if (mc.world == null) {
+            return false;
+        }
+        String actual = Registries.BLOCK.getId(mc.world.getBlockState(pos).getBlock()).toString();
+        return VaultPreviewLogic.hidePlacedFloor(options().floorBlockId(), actual);
+    }
+
+    private boolean isAirAt(int x, int y, int z) {
+        return mc.world != null && mc.world.getBlockState(new BlockPos(x, y, z)).isAir();
     }
 }
