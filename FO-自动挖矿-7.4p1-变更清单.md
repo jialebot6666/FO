@@ -105,7 +105,7 @@
 **旧**：`placeBlockAt` 发包后直接记 `placedPos`，10 tick 后开容器。
 
 **新**：每次放置后：
-1. 等 5 tick；
+1. 等 10 tick（给服务器延迟留余量）；
 2. 检查 `mc.world.getBlockState(placedPos)` 是否为预期方块（工作台 / 任意颜色潜影盒 / 末影箱）；
 3. 不对 → `placedPos = null`，换一个放置格重试，最多 3 次；
 4. 3 次仍失败 → 中文报错并关闭模块。
@@ -150,7 +150,7 @@
 
 **新增文件**：`utils/MiningStats.java`（纯逻辑，可单测）
 
-- 统计项：本局挖到的钻石数量（钻石 + 钻石块 ×9，按价值算）、合成钻石块数、存盒次数、时长、效率（颗/小时）。
+- 统计项：本局挖到的钻石数量（钻石 + 钻石块 ×9，按价值算）、合成钻石块数、存盒次数（只统计真正存入过钻石/钻石块的盒子）、时长、效率（颗/小时）。
 - 计数规则：
   - 每 20 tick 采样一次背包价值；
   - 正增长累加；负增长只重置基准（存盒造成的不算倒退）；
@@ -221,11 +221,11 @@ FO 自动挖矿
   - `ToolChoiceTest`：工作台选斧头、钻石矿选时运镐、末影箱选精准镐。
 - `./gradlew build` 0 failures / 0 errors。
 - `mod-version = 7.4p1`，产物 `FO-7.4p1-1.21.11.jar`，tag `7.4p1`，Release 勾 Pre-release。
-- commit 拆分：
-  1. `fix(自动挖矿): 工具走彗星AutoTool评分、放置校验、修镐锁定、安全点与深暗超时（7.4p1）`
-  2. `fix(自动挖矿): 配方书合成、丢钻腾位、mineScanDroppedItems/assumeExternalAutoTool 常开（7.4p1）`
-  3. `feat(自动挖矿): 挖矿统计HUD与聊天汇报（7.4p1）`
-  4. `docs(releases): 记录 7.4p1`
+- 实际提交：
+  1. `b4d0ea1` `fix(自动挖矿): 工具走彗星AutoTool、配方书合成、丢钻腾位、放置校验与统计HUD（7.4p1）`（代码 + 测试 + 版本号）
+  2. `04fa249` `docs(自动挖矿): 7.4p1 修复项目书与变更清单`
+  3. `811ad22` `docs(releases): 记录 7.4p1`
+- 分支 `feat/auto-mining-7.4`，tag `7.4p1`，Release：https://github.com/jialebot6666/FO/releases/tag/7.4p1
 
 ---
 

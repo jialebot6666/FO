@@ -71,7 +71,7 @@
 **现象**：放工作台/潜影盒/末影箱被服务器拒绝时，模块仍以为放好了，对着空气右键，20 秒后「打开超时」直接断线。
 
 **改法**：
-- 放置后等 5 tick，检查 `mc.world.getBlockState(placedPos)` 是否真的变成目标方块（工作台/任意颜色潜影盒/末影箱）。
+- 放置后等 10 tick，检查 `mc.world.getBlockState(placedPos)` 是否真的变成目标方块（工作台/任意颜色潜影盒/末影箱）。
 - 没变成 → 换一个放置格重试，最多 3 次；仍失败 → 中文报错并关闭模块，不再傻等 20 秒。
 - `openContainer()` 改成每 4 tick 右键一次，避免高延迟下每 tick 发包把界面开了又关。
 - 打开超时仍保留，但只在方块确实放好之后才计时。
@@ -133,7 +133,7 @@
 - 新增 `utils/MiningStats.java`（纯逻辑：价值折算、效率、格式化，可单测）。
 - 模块在 `onActivate` 记录起点与初始背包价值；每 20 tick 采样一次，正增长累加，负增长只重置基准。
 - HUD 用 `Render2DEvent.drawContext.drawText(...)` 绘制，`TextRenderer` 取流星自带的。
-- 存盒次数在 `storingItems` 完成时 +1。
+- 存盒次数在 `storingItems` 完成时 +1，且只统计真正存入过目标物品的盒子。
 
 ---
 
