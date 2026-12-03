@@ -73,6 +73,15 @@ public final class VaultCorridorStore {
         return set == null ? 0 : set.size();
     }
 
+    /** 清空某个作用域的放弃记录；返回清掉的条数。 */
+    public int clearAbandoned(String scope) {
+        if (scope == null) return 0;
+        Set<String> removed = abandoned.remove(scope);
+        if (removed == null || removed.isEmpty()) return 0;
+        dirty = true;
+        return removed.size();
+    }
+
     public boolean isDirty() {
         return dirty;
     }
