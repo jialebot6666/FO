@@ -99,7 +99,7 @@ public class FOAutoMinecart extends Module {
     private final Setting<Boolean> notify = sgGeneral.add(new BoolSetting.Builder()
         .name("提示")
         .description("每次尝试上车在聊天栏说一句。")
-        .defaultValue(true)
+        .defaultValue(false)
         .build()
     );
 
