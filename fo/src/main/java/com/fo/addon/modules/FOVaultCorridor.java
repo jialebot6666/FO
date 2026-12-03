@@ -950,6 +950,13 @@ public class FOVaultCorridor extends Module {
         }
         addFloorBox(x1, face.footY() - 1, z1, x2, face.footY(), z2);
         addTunnelBox(x1, face.footY(), z1, x2, face.footY() + 2, z2);
+        // 脚底这一排也画出来：下台阶/开放空间靠它给新地板当侧向支撑。
+        int back = face.plane() - face.dir();
+        if (face.axis() == CorridorGeometry.Axis.X) {
+            addFloorBox(back, face.footY() - 1, z1, back + 1, face.footY(), z2);
+        } else {
+            addFloorBox(x1, face.footY() - 1, back, x2, face.footY(), back + 1);
+        }
     }
 
     private void addJoint(CorridorNetwork.Node node) {

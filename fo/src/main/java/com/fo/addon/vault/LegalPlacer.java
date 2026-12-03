@@ -23,7 +23,9 @@ import net.minecraft.world.RaycastContext;
 import net.minecraft.util.PlayerInput;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 合法放置器（8.0p2）。
@@ -44,6 +46,8 @@ public final class LegalPlacer {
         NO_SUPPORT,
         NO_VIEW,
         OUT_OF_RANGE,
+        /** 没有直接支撑面，但先放好了一块邻近支撑方块；下一 tick 重试目标格。 */
+        SUPPORT_PLACED,
         REJECTED
     }
 
@@ -152,6 +156,148 @@ public final class LegalPlacer {
         return sawOutOfRange ? Result.OUT_OF_RANGE : Result.NO_VIEW;
     }
 
+    /** 目标格当前是否有看得见、够得着的直接支撑面（不选物品、不发交互）。 */
+    public boolean hasVisibleSupport(BlockPos target, double reachSetting) {
+        ClientPlayerEntity p = mc.player;
+        ClientWorld w = mc.world;
+        if (p == null || w == null) return false;
+        double reach = Math.min(Math.min(reachSetting, MAX_REACH), Math.max(0.0, p.getBlockInteractionRange()));
+        if (reach <= 0) reach = MAX_REACH;
+        for (Support support : supports(p, w, target)) {
+            if (findVisibleHit(p, w, target, support, reach) != null) return true;
+        }
+        return false;
+    }
+
+    /**
+     * 隔墙/被挡住时的兜底：不跑客户端射线，直接拿一个真实存在的支撑面发包。
+     * 服务端如果认这条射线就会放下；不认仍然返回失败，由盾构机暂停。
+     * 只在目标已经有支撑方块时使用，不会凭空点空气。
+     */
+    public Result placeBlind(BlockPos target, String blockId, double reachSetting) {
+        error = "";
+        ClientPlayerEntity p = mc.player;
+        ClientWorld w = mc.world;
+        if (p == null || w == null || mc.interactionManager == null) {
+            error = "世界或玩家不可用";
+            return Result.REJECTED;
+        }
+        BlockState targetState = w.getBlockState(target);
+        if (!targetState.isAir() && !targetState.isReplaceable()
+            && targetState.getFluidState().isEmpty()) {
+            error = "目标格不是空气/液体";
+            return Result.REJECTED;
+        }
+        Result selected = selectFloorBlock(p, blockId);
+        if (selected != Result.PLACED) return selected;
+        double reach = Math.min(Math.min(reachSetting, MAX_REACH), Math.max(0.0, p.getBlockInteractionRange()));
+        if (reach <= 0) reach = MAX_REACH;
+
+        sneak();
+        Box playerBox = p.getBoundingBox().expand(0.05);
+        Vec3d targetCenter = Vec3d.ofCenter(target);
+        Support bestSupport = null;
+        Vec3d bestPoint = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (Support support : supports(p, w, target)) {
+            for (double u : CENTER_FIRST) {
+                for (double v : CENTER_FIRST) {
+                    Vec3d point = facePoint(support.box, support.side, u, v);
+                    if (point == null) continue;
+                    point = point.add(support.side.getOffsetX() * 0.001,
+                        support.side.getOffsetY() * 0.001, support.side.getOffsetZ() * 0.001);
+                    if (playerBox.contains(point)) continue;
+                    double eyeDistance = p.getEyePos().distanceTo(point);
+                    if (eyeDistance > reach + 1.0E-6) continue;
+                    double d = point.squaredDistanceTo(targetCenter);
+                    if (d < bestDistance) {
+                        bestDistance = d;
+                        bestSupport = support;
+                        bestPoint = point;
+                    }
+                }
+            }
+        }
+        if (bestSupport == null || bestPoint == null) {
+            error = "六个方向都没有可用的支撑面";
+            return Result.NO_SUPPORT;
+        }
+        look(p, bestPoint);
+        p.swingHand(Hand.MAIN_HAND);
+        BlockHitResult result = new BlockHitResult(bestPoint, bestSupport.side, bestSupport.pos, false);
+        ActionResult action = mc.interactionManager.interactBlock(p, Hand.MAIN_HAND, result);
+        if (action.isAccepted()) return Result.PLACED;
+        error = "服务端拒绝隔墙放置 " + bestSupport.pos.toShortString();
+        return Result.REJECTED;
+    }
+
+    /**
+     * 先按正常支撑面放目标格；六邻都没有支撑时，从目标旁边挑一个能放的空格先搭一块
+    /**
+     * 先按正常支撑面放目标格；六邻都没有支撑时，从目标旁边挑一个能放的空格先搭一块
+     * 临时支撑（优先下方，其次朝玩家/侧面），下一 tick 再放目标格。
+     * 只递归两层，避免在开放空间里无限搭桥。
+     */
+    public Result placeWithSupport(BlockPos target, String blockId, double reachSetting) {
+        return placeWithSupport(target, blockId, reachSetting, 2, new HashSet<>());
+    }
+
+    private Result placeWithSupport(BlockPos target, String blockId, double reachSetting,
+                                    int depth, Set<Long> visited) {
+        Result result = place(target, blockId, reachSetting);
+        if (result == Result.NO_VIEW) {
+            Result blind = placeBlind(target, blockId, reachSetting);
+            if (blind == Result.PLACED) return Result.PLACED;
+        }
+        if (result != Result.NO_SUPPORT && result != Result.NO_VIEW && result != Result.OUT_OF_RANGE) {
+            return result;
+        }
+        if (depth <= 0 || mc.player == null || mc.world == null) {
+            return result;
+        }
+        visited.add(target.asLong());
+        for (Direction dir : supportCandidateDirections(target, mc.player)) {
+            BlockPos support = target.offset(dir);
+            if (visited.contains(support.asLong()) || !canSupportCell(support)) continue;
+            Result sub = placeWithSupport(support, blockId, reachSetting, depth - 1, visited);
+            if (sub == Result.PLACED) {
+                return Result.SUPPORT_PLACED;
+            }
+            if (sub == Result.SUPPORT_PLACED) {
+                return Result.SUPPORT_PLACED;
+            }
+            if (sub == Result.NO_ITEM || sub == Result.NO_HOTBAR || sub == Result.REJECTED) {
+                return sub;
+            }
+        }
+        return result;
+    }
+
+    /** 能用来搭临时支撑的格子：空气/可替换/液体，且不压到玩家。 */
+    private boolean canSupportCell(BlockPos pos) {
+        ClientPlayerEntity p = mc.player;
+        ClientWorld w = mc.world;
+        if (p == null || w == null) return false;
+        BlockState state = w.getBlockState(pos);
+        if (!state.isAir() && !state.isReplaceable() && state.getFluidState().isEmpty()) {
+            return false;
+        }
+        Box playerBox = p.getBoundingBox().expand(0.05);
+        return !playerBox.intersects(new Box(pos));
+    }
+
+    private List<Direction> supportCandidateDirections(BlockPos target, ClientPlayerEntity p) {
+        List<Direction> dirs = new ArrayList<>(6);
+        dirs.add(Direction.DOWN);
+        Direction toward = horizontalToward(p, target);
+        if (toward != null) dirs.add(toward);
+        dirs.add(Direction.UP);
+        for (Direction d : new Direction[]{Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST}) {
+            if (!dirs.contains(d)) dirs.add(d);
+        }
+        return dirs;
+    }
+
     // ==================== 支撑面 ====================
 
     private record Support(BlockPos pos, Direction side, Box box, boolean outOfRange) {
@@ -176,7 +322,8 @@ public final class LegalPlacer {
         for (Direction supportDir : order) {
             BlockPos supportPos = target.offset(supportDir);
             BlockState state = w.getBlockState(supportPos);
-            if (state.isAir() || state.isReplaceable() || !state.getFluidState().isEmpty()) {
+            // 水浸的实心方块（水下的石头、台阶等）仍然能点；只有空气/可替换/无碰撞的液体才不能当支撑。
+            if (state.isAir() || state.isReplaceable()) {
                 continue;
             }
             if (state.getBlock() instanceof net.minecraft.block.VaultBlock) {

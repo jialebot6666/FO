@@ -311,12 +311,16 @@ public final class CorridorDigger {
         // 先把上方 4 格内的静水源/岩浆源封掉，再填当前格；否则填了也会被水冲回来
         BlockPos source = findSource(w, pos);
         if (source != null && !source.equals(pos)) {
-            LegalPlacer.Result seal = placer.place(source, options.floorBlockId(), placeRange());
+            LegalPlacer.Result seal = placer.placeWithSupport(source, options.floorBlockId(), placeRange());
             if (seal == LegalPlacer.Result.PLACED) {
                 liquidTries.put(key, tries + 1);
                 idleTicks = 0;
                 status = "封源 " + source.toShortString();
                 afterProgress();
+                return Result.RUNNING;
+            }
+            if (seal == LegalPlacer.Result.SUPPORT_PLACED) {
+                status = "给封源搭支撑 " + source.toShortString();
                 return Result.RUNNING;
             }
             if (seal == LegalPlacer.Result.NO_ITEM || seal == LegalPlacer.Result.NO_HOTBAR) {
@@ -326,12 +330,16 @@ public final class CorridorDigger {
         }
 
         // 再试着直接拿地板方块把液体填死
-        LegalPlacer.Result fill = placer.place(pos, options.floorBlockId(), placeRange());
+        LegalPlacer.Result fill = placer.placeWithSupport(pos, options.floorBlockId(), placeRange());
         if (fill == LegalPlacer.Result.PLACED) {
             liquidTries.put(key, tries + 1);
             idleTicks = 0;
             status = "填液体 " + pos.toShortString();
             afterProgress();
+            return Result.RUNNING;
+        }
+        if (fill == LegalPlacer.Result.SUPPORT_PLACED) {
+            status = "给填液搭支撑 " + pos.toShortString();
             return Result.RUNNING;
         }
         if (fill == LegalPlacer.Result.NO_ITEM || fill == LegalPlacer.Result.NO_HOTBAR) {
@@ -379,6 +387,25 @@ public final class CorridorDigger {
         int placeable = 0;
         BlockPos mineTarget = null;
         BlockPos nextPlaceTarget = null;
+        java.util.List<BlockPos> placeCandidates = new java.util.ArrayList<>(6);
+
+        // 先把脚底这一排（面后方一格、和新地板同高）纳入铺设。
+        // 下台阶/开放空间里，新面地板没有直接支撑时，这一排就是它的侧向支撑。
+        int backAlong = face.plane() - face.dir();
+        for (int col : face.columns()) {
+            BlockPos pos = face.axis() == Axis.X
+                ? new BlockPos(backAlong, face.footY() - 1, col)
+                : new BlockPos(col, face.footY() - 1, backAlong);
+            if (!allowed(pos) || !isFloorCandidate(w, pos)) {
+                continue;
+            }
+            if (placeCandidates.add(pos)) {
+                placeable++;
+                if (nextPlaceTarget == null) {
+                    nextPlaceTarget = pos;
+                }
+            }
+        }
 
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
@@ -392,6 +419,7 @@ public final class CorridorDigger {
             boolean openLiquid = !state.getFluidState().isEmpty()
                 && state.getCollisionShape(w, pos).isEmpty();
             if (state.isAir() || state.isReplaceable() || openLiquid) {
+                placeCandidates.add(pos);
                 if (nextPlaceTarget == null) {
                     nextPlaceTarget = pos;
                 }
@@ -421,10 +449,22 @@ public final class CorridorDigger {
             return active ? Result.RUNNING : (paused ? Result.PAUSED : Result.FAILED);
         }
 
-        if (!nextPlaceTarget.equals(placeTarget)) {
+        if (!isFloorCandidate(w, placeTarget)) {
             placeTarget = nextPlaceTarget;
             placeTries = 0;
             placeWaitTicks = 0;
+        }
+        // 当前地板格六邻没支撑时，先换到三列里有支撑的那一列，别死磕第一列。
+        if (placeTarget != null && !placer.hasVisibleSupport(placeTarget, placeRange())) {
+            for (BlockPos candidate : placeCandidates) {
+                if (candidate.equals(placeTarget)) continue;
+                if (placer.hasVisibleSupport(candidate, placeRange())) {
+                    placeTarget = candidate;
+                    placeTries = 0;
+                    placeWaitTicks = 0;
+                    break;
+                }
+            }
         }
 
         if (placeWaitTicks > 0) {
@@ -438,11 +478,17 @@ public final class CorridorDigger {
             return Result.RUNNING;
         }
 
-        LegalPlacer.Result placed = placer.place(placeTarget, options.floorBlockId(), placeRange());
+        LegalPlacer.Result placed = placer.placeWithSupport(placeTarget, options.floorBlockId(), placeRange());
         if (placed == LegalPlacer.Result.PLACED) {
-            placeTries++;
+            placeTries = 0;
             placeWaitTicks = 2;
             status = "铺地板 " + placeTarget.toShortString();
+            return Result.RUNNING;
+        }
+        if (placed == LegalPlacer.Result.SUPPORT_PLACED) {
+            placeTries = 0;
+            placeWaitTicks = 2;
+            status = "给地板搭支撑 " + placeTarget.toShortString();
             return Result.RUNNING;
         }
         if (placed == LegalPlacer.Result.NO_ITEM || placed == LegalPlacer.Result.NO_HOTBAR) {
@@ -577,6 +623,16 @@ public final class CorridorDigger {
 
     private boolean isFloorBlock(BlockState state) {
         return Registries.BLOCK.getId(state.getBlock()).toString().equals(options.floorBlockId());
+    }
+
+    /** 这个格子现在能不能放地板：空气/可替换，或无碰撞的液体。 */
+    private boolean isFloorCandidate(ClientWorld w, BlockPos pos) {
+        if (pos == null) return false;
+        BlockState state = w.getBlockState(pos);
+        if (isFloorBlock(state)) return false;
+        boolean openLiquid = !state.getFluidState().isEmpty()
+            && state.getCollisionShape(w, pos).isEmpty();
+        return state.isAir() || state.isReplaceable() || openLiquid;
     }
 
     private double breakRange() {
