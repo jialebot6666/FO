@@ -71,7 +71,7 @@ public class FOChorusFarmPrinter extends Module {
     private final Setting<Double> range = sgGeneral.add(new DoubleSetting.Builder()
         .name("种植范围（手长）")
         .description("以玩家为中心，只在这个距离内找末地石种。")
-        .defaultValue(2.0)
+        .defaultValue(2.5)
         .min(1)
         .sliderRange(1, 6)
         .build()
@@ -89,7 +89,7 @@ public class FOChorusFarmPrinter extends Module {
     private final Setting<Integer> blocksPerRound = sgPlace.add(new IntSetting.Builder()
         .name("每次种植数量")
         .description("每一轮最多种几朵。")
-        .defaultValue(1)
+        .defaultValue(2)
         .min(1)
         .sliderRange(1, 6)
         .build()
@@ -125,7 +125,7 @@ public class FOChorusFarmPrinter extends Module {
     private final Setting<Boolean> renderLocked = sgDebug.add(new BoolSetting.Builder()
         .name("显示冷却位置")
         .description("把还在冷却的格子画上方框，方便看哪些在等。")
-        .defaultValue(false)
+        .defaultValue(true)
         .build()
     );
 
