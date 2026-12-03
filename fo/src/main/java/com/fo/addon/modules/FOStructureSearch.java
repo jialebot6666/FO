@@ -8,9 +8,11 @@ import com.fo.addon.utils.StructureBiomeTags;
 import com.fo.addon.utils.StructurePlacementPure;
 import com.fo.addon.utils.StructurePlacementPure.FrequencyMethod;
 import com.fo.addon.utils.StrongholdRingPure;
+import com.fo.addon.utils.XaeroWaypointLedger;
 import com.seedfinding.mccore.rand.ChunkRand;
 import com.seedfinding.mccore.util.pos.CPos;
 import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
@@ -73,6 +75,14 @@ public class FOStructureSearch extends Module {
         .description("把当前维度的结果写入 Xaero 小地图，重复搜索自动去重。")
         .defaultValue(true)
         .build());
+
+    private final Setting<XaeroWaypointBridge.Preference> waypointChannelSetting =
+        sgGeneral.add(new EnumSetting.Builder<XaeroWaypointBridge.Preference>()
+            .name("路径点写入方式")
+            .description("玩家路径点集（默认）：等同自己按 B 加的点；官方接口不占自己的路径点列表。")
+            .defaultValue(XaeroWaypointBridge.Preference.WAYPOINT_SET)
+            .visible(xaeroSync::get)
+            .build());
 
     private final Setting<Integer> maxWaypoints = sgGeneral.add(new IntSetting.Builder()
         .name("每种结构航点上限")
@@ -157,6 +167,7 @@ public class FOStructureSearch extends Module {
 
     private volatile boolean searching;
     private volatile int searchGeneration;
+    private final XaeroWaypointLedger waypointLedger = new XaeroWaypointLedger();
 
     public FOStructureSearch() {
         super(AddonTemplate.CATEGORY, "FO 结构搜索",
@@ -167,6 +178,18 @@ public class FOStructureSearch extends Module {
     public void onDeactivate() {
         ++searchGeneration;
         searching = false;
+        // 关闭模块：只清理本模块记录过、且属于当前服务器+维度的航点。
+        // 先抬代次再清理，保证后台结果不会在清理后又写回来。
+        if (mc.world != null) {
+            int removed = waypointLedger.clearScope(currentScope(), XaeroWaypointBridge::removeWaypointAt);
+            int left = waypointLedger.size();
+            if (removed > 0) {
+                info("已移除 " + removed + " 个本模块写入的 Xaero 航点。");
+            }
+            if (left > 0) {
+                info("另有 " + left + " 个航点属于其它服务器/维度，未动；回到对应世界再开关一次模块即可清理。");
+            }
+        }
     }
 
     private void startSearch() {
@@ -488,38 +511,54 @@ public class FOStructureSearch extends Module {
 
         Dim currentDim = currentDim();
         int cap = maxWaypoints.get();
-        if (xaeroSync.get() && cap > 0 && XaeroWaypointBridge.isXaeroPresent()) {
-            Map<String, Integer> perType = new HashMap<>();
-            int count = 0;
-            int otherDim = 0;
-            for (Loc l : locations) {
-                if (l.dim() != currentDim) {
-                    ++otherDim;
-                    continue;
-                }
-                int used = perType.getOrDefault(l.name(), 0);
-                if (used >= cap) {
-                    continue;
-                }
-                perType.put(l.name(), used + 1);
-                String group = l.name() + "（FO）";
-                if (XaeroWaypointBridge.addWaypoint(XaeroWaypointBridge.Preference.AUTO,
-                    l.x(), 64, l.z(), shortName(l.name()) + (used + 1), group, "GOLD")) {
-                    ++count;
-                }
-            }
-            if (count > 0) {
-                info("已同步 " + count + " 个结构航点到 Xaero 小地图。");
-            } else if (otherDim == locations.size()) {
-                warning("结果都不在当前维度，未写入 Xaero 航点；聊天坐标仍可使用。");
+        if (xaeroSync.get() && cap > 0) {
+            if (!XaeroWaypointBridge.isXaeroPresent()) {
+                warning(XaeroWaypointBridge.statusText());
             } else {
-                warning("Xaero 航点写入失败，聊天坐标仍可使用。");
+                XaeroWaypointBridge.Preference pref = waypointChannelSetting.get();
+                XaeroWaypointBridge.Channel channel = XaeroWaypointBridge.pick(pref);
+                if (channel == XaeroWaypointBridge.Channel.NONE) {
+                    warning(XaeroWaypointBridge.statusText() + "，无法写入航点；聊天坐标仍可使用。");
+                    if (pref != XaeroWaypointBridge.Preference.AUTO) {
+                        warning("当前「路径点写入方式」为「" + pref + "」，可改回「自动」再试。");
+                    }
+                } else {
+                    String scope = currentScope();
+                    Map<String, Integer> perType = new HashMap<>();
+                    int count = 0;
+                    int otherDim = 0;
+                    for (Loc l : locations) {
+                        if (l.dim() != currentDim) {
+                            ++otherDim;
+                            continue;
+                        }
+                        int used = perType.getOrDefault(l.name(), 0);
+                        if (used >= cap) {
+                            continue;
+                        }
+                        perType.put(l.name(), used + 1);
+                        String group = l.name() + "（FO）";
+                        if (XaeroWaypointBridge.addWaypoint(pref,
+                            l.x(), 64, l.z(), shortName(l.name()) + (used + 1), group, "GOLD")) {
+                            waypointLedger.record(l.x(), l.z(), scope);
+                            ++count;
+                        }
+                    }
+                    if (count > 0) {
+                        String channelName = channel == XaeroWaypointBridge.Channel.OFFICIAL
+                            ? "官方第三方接口（不占用你自己的路径点列表）"
+                            : "玩家路径点集（会出现在你自己的路径点列表里）";
+                        info("已写入 " + count + " 个结构航点到 Xaero，通道: " + channelName);
+                    } else if (otherDim == locations.size()) {
+                        warning("结果都不在当前维度，未写入 Xaero 航点；聊天坐标仍可使用。");
+                    } else {
+                        warning("Xaero 航点写入失败，聊天坐标仍可使用。");
+                    }
+                    if (otherDim > 0 && otherDim < locations.size()) {
+                        info("另有 " + otherDim + " 个结果在其他维度，未写入航点。");
+                    }
+                }
             }
-            if (otherDim > 0 && otherDim < locations.size()) {
-                info("另有 " + otherDim + " 个结果在其他维度，未写入航点。");
-            }
-        } else if (xaeroSync.get() && cap > 0 && !XaeroWaypointBridge.isXaeroPresent()) {
-            warning(XaeroWaypointBridge.statusText());
         }
 
         int shown = Math.min(locations.size(), 20);
@@ -556,6 +595,17 @@ public class FOStructureSearch extends Module {
             return Dim.END;
         }
         return Dim.OVERWORLD;
+    }
+
+    /** 当前作用域：服务器地址（单人则「单人:主世界种子」）+ 维度，避免跨服/跨维度误删航点。 */
+    private String currentScope() {
+        if (mc.world == null) {
+            return null;
+        }
+        String server = mc.getCurrentServerEntry() != null
+            ? mc.getCurrentServerEntry().address
+            : "单人:" + (mc.getServer() != null ? mc.getServer().getOverworld().getSeed() : "?");
+        return server + "|" + mc.world.getRegistryKey().getValue();
     }
 
     private void onStartButton() {
