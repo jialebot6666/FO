@@ -229,8 +229,14 @@ public class AutoTrash extends Module {
             // 但必须把下界岩和石英写进保留规则（白名单加入，黑名单移除）。
             java.util.List<Item> list = new java.util.ArrayList<>(items.get());
             if (mode.get() == TrashLogic.Mode.WHITELIST) {
-                if (!list.contains(Items.NETHERRACK)) list.add(Items.NETHERRACK);
-                if (!list.contains(Items.QUARTZ)) list.add(Items.QUARTZ);
+                if (list.isEmpty()) {
+                    // 空白名单原本受保护不丢东西；一旦加入下界岩就会变成“只留下界岩/石英”，
+                    // 所以空列表时补齐整套保留物品，避免把镐/镐盒/食物一起丢掉。
+                    addNetherrackKeepItems(list);
+                } else {
+                    if (!list.contains(Items.NETHERRACK)) list.add(Items.NETHERRACK);
+                    if (!list.contains(Items.QUARTZ)) list.add(Items.QUARTZ);
+                }
                 items.set(list);
             } else {
                 boolean changed = list.removeIf(item -> item == Items.NETHERRACK || item == Items.QUARTZ);
@@ -241,6 +247,23 @@ public class AutoTrash extends Module {
         }
         mode.set(TrashLogic.Mode.WHITELIST);
         java.util.List<Item> list = new java.util.ArrayList<>(items.get());
+        addNetherrackKeepItems(list);
+        items.set(list);
+        linkedByNetherrack = true;
+        if (!isActive()) toggle();
+
+        try {
+            MeteorToast toast = new MeteorToast.Builder("已联动开启 FO 自动扔垃圾（下界岩采集）")
+                .icon(Items.SHULKER_BOX)
+                .text("白名单模式，已保留下界岩/镐/潜影盒/食物/图腾/石英（" + list.size() + " 项）")
+                .build();
+            mc.getToastManager().add(toast);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 下界岩采集联动需要保留的物品：下界岩/石英、镐、镐盒、食物、图腾、末影箱、药水。 */
+    private void addNetherrackKeepItems(java.util.List<Item> list) {
         for (Item keep : List.of(Items.NETHERRACK, Items.QUARTZ, Items.TOTEM_OF_UNDYING, Items.ENDER_CHEST,
             Items.POTION, Items.SPLASH_POTION, Items.LINGERING_POTION)) {
             if (!list.contains(keep)) list.add(keep);
@@ -255,18 +278,6 @@ public class AutoTrash extends Module {
             if (item.getComponents().contains(DataComponentTypes.FOOD) && !list.contains(item)) {
                 list.add(item);
             }
-        }
-        items.set(list);
-        linkedByNetherrack = true;
-        if (!isActive()) toggle();
-
-        try {
-            MeteorToast toast = new MeteorToast.Builder("已联动开启 FO 自动扔垃圾（下界岩采集）")
-                .icon(Items.SHULKER_BOX)
-                .text("白名单模式，已保留下界岩/镐/潜影盒/食物/图腾/石英（" + list.size() + " 项）")
-                .build();
-            mc.getToastManager().add(toast);
-        } catch (Exception ignored) {
         }
     }
 

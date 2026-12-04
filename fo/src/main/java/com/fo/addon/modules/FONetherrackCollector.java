@@ -519,7 +519,8 @@ public class FONetherrackCollector extends Module {
                             || p.equals(pointCenter.down())) {
                             continue;
                         }
-                        if (!mc.world.getBlockState(p).isAir()) {
+                        if (!mc.world.getBlockState(p).isAir()
+                            && mc.world.getBlockState(p).getBlock() != Blocks.ANCIENT_DEBRIS) {
                             clearBlocks.add(p);
                         }
                     }
@@ -679,6 +680,12 @@ public class FONetherrackCollector extends Module {
             return;
         }
         craftQuartzBlock();
+        int netherrack = countItem(Items.NETHERRACK);
+        if (autoStore.get() && NetherrackStoreLogic.shouldStore(emptySlots(), storeEmptySlots.get(), false, netherrack)) {
+            PathManagers.get().stop();
+            startStore(false);
+            return;
+        }
 
         // 关闭 Nuker 后交给 Baritone 的 MineProcess：自己寻路、搭桥、挖下界岩。
         // FO 不再自己找站位/手动发包。
