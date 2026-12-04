@@ -804,16 +804,12 @@ public class FONetherrackCollector extends Module {
 
     private boolean isPointValid(BlockPos center) {
         if (!NetherrackTargetLogic.isYInRange(center.getY())) return false;
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                BlockPos floor = center.add(dx, -1, dz);
-                BlockState fs = mc.world.getBlockState(floor);
-                if (fs.isAir() || !fs.getFluidState().isEmpty()) return false;
-                if (fs.getBlock() == Blocks.LAVA || fs.getBlock() == Blocks.MAGMA_BLOCK) return false;
-                if (!fs.isSolidBlock(mc.world, floor)) return false;
-                if (fs.getBlock() == Blocks.ANCIENT_DEBRIS) return false;
-            }
-        }
+        BlockPos floor = center.down();
+        BlockState fs = mc.world.getBlockState(floor);
+        if (fs.isAir() || !fs.getFluidState().isEmpty()) return false;
+        if (fs.getBlock() == Blocks.LAVA || fs.getBlock() == Blocks.MAGMA_BLOCK) return false;
+        if (!fs.isSolidBlock(mc.world, floor)) return false;
+        if (fs.getBlock() == Blocks.ANCIENT_DEBRIS) return false;
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 for (int dy = 0; dy <= 1; dy++) {

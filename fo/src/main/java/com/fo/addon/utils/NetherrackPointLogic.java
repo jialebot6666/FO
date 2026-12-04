@@ -61,13 +61,13 @@ public final class NetherrackPointLogic {
     /**
      * 固定点是否可用。
      *
-     * @param floor3x3Solid  脚底 3×3 地板全实体
+     * @param floorCenterSolid 脚底中心方块为实体（不要求整块 3×3 都是实体）
      * @param space3x2Clear  上方 3×3×2 只含空气/下界岩（可清）
      * @param lavaFree       3×3×3 范围内无岩浆/流体
      * @param yInRange       Y 在 40~100
      */
-    public static boolean isValidPoint(boolean floor3x3Solid, boolean space3x2Clear,
+    public static boolean isValidPoint(boolean floorCenterSolid, boolean space3x2Clear,
                                        boolean lavaFree, boolean yInRange) {
-        return floor3x3Solid && space3x2Clear && lavaFree && yInRange;
+        return floorCenterSolid && space3x2Clear && lavaFree && yInRange;
     }
 }
