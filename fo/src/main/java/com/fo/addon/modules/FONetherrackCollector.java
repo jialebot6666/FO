@@ -167,6 +167,7 @@ public class FONetherrackCollector extends Module {
     private int pointIndex;
     private int pointPathFails;
     private int pointNoTargetTicks;
+    private int pointBatchMisses;
     private int collectTicks;
     private boolean collectAdvancePoint;
 
@@ -175,6 +176,9 @@ public class FONetherrackCollector extends Module {
     private BlockPos baritoneStand;
     private final Set<BlockPos> baritoneBlacklist = new HashSet<>();
     private int pathTimeoutTicks;
+    private int baritoneIdleTicks;
+    private int baritoneRestartTick;
+    private boolean bootstrapPick;
 
     private BlockPos safeSpot;
     private BlockPos placedPos;
@@ -232,7 +236,13 @@ public class FONetherrackCollector extends Module {
             toggle();
             return;
         }
-        if (findFortunePickaxeSlot() == -1) {
+        if (findSilkTouchPickaxeSlot() == -1) {
+            error("背包缺少精准采集镐，无法开启下界岩采集");
+            toggle();
+            return;
+        }
+        boolean hasLoosePick = findFortunePickaxeSlot() != -1;
+        if (!hasLoosePick && findPickaxeBoxSlot() == -1) {
             error("背包缺少时运镐，已停止");
             toggle();
             return;
@@ -263,6 +273,7 @@ public class FONetherrackCollector extends Module {
         }
 
         resetRunState();
+        bootstrapPick = !hasLoosePick;
         pointOrigin = mc.player.getBlockPos();
         if (!NetherrackTargetLogic.isYInRange(pointOrigin.getY())) {
             info("当前 Y=" + pointOrigin.getY() + " 不在 40~100，先回到作业范围");
@@ -304,6 +315,7 @@ public class FONetherrackCollector extends Module {
         pointIndex = 0;
         pointPathFails = 0;
         pointNoTargetTicks = 0;
+        pointBatchMisses = 0;
         collectTicks = 0;
         collectAdvancePoint = false;
         nukerTarget = null;
@@ -311,6 +323,9 @@ public class FONetherrackCollector extends Module {
         baritoneStand = null;
         baritoneBlacklist.clear();
         pathTimeoutTicks = 0;
+        baritoneIdleTicks = 0;
+        baritoneRestartTick = 0;
+        bootstrapPick = false;
         safeSpot = null;
         placedPos = null;
         minePos = null;
@@ -400,11 +415,25 @@ public class FONetherrackCollector extends Module {
     // ================= 固定点 =================
 
     private void findingPoint() {
+        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
+            state = State.RETURN_TO_RANGE;
+            return;
+        }
         if (pointOrigin == null) {
             pointOrigin = mc.player.getBlockPos();
         }
         if (pointOffsets.isEmpty()) {
             pointOffsets = NetherrackPointLogic.spiral(64, NUKER_RANGE * 2);
+        }
+        if (pointIndex >= pointOffsets.size()) {
+            if (++pointBatchMisses >= 3) {
+                fail("连续 3 批固定点都找不到可用位置，已停止");
+                return;
+            }
+            pointOrigin = mc.player.getBlockPos();
+            pointOffsets = NetherrackPointLogic.spiral(64, NUKER_RANGE * 2);
+            pointIndex = 0;
+            info("64 个固定点已扫完，围绕当前位置展开下一批");
         }
         while (pointIndex < pointOffsets.size()) {
             NetherrackPointLogic.Offset o = pointOffsets.get(pointIndex++);
@@ -414,6 +443,7 @@ public class FONetherrackCollector extends Module {
                     pointCenter = center;
                     pointPathFails = 0;
                     pointNoTargetTicks = 0;
+                    pointBatchMisses = 0;
                     baritoneBlacklist.clear();
                     debug("固定点 " + pointCenter.toShortString());
                     state = State.PATH_TO_POINT;
@@ -421,7 +451,14 @@ public class FONetherrackCollector extends Module {
                 }
             }
         }
-        fail("找不到可用的 3×3 安全点，已停止");
+        if (++pointBatchMisses >= 3) {
+            fail("连续 3 批固定点都找不到可用位置，已停止");
+            return;
+        }
+        pointOrigin = mc.player.getBlockPos();
+        pointOffsets = NetherrackPointLogic.spiral(64, NUKER_RANGE * 2);
+        pointIndex = 0;
+        info("本批固定点没有可用位置，围绕当前位置换一批");
     }
 
     private void pathingToPoint() {
@@ -461,12 +498,17 @@ public class FONetherrackCollector extends Module {
             return;
         }
         if (mc.currentScreen != null) return;
-        if (!ensureFortuneInHand()) {
-            fail("背包没有可用的时运镐，已停止");
-            return;
-        }
-        if (checkLowPickaxe()) {
-            return;
+        if (bootstrapPick) {
+            // 没有散装时运镐时先用空手/现有工具清点，清完再放镐盒取镐。
+            if (ensureFortuneInHand()) bootstrapPick = false;
+        } else {
+            if (!ensureFortuneInHand()) {
+                fail("背包没有可用的时运镐，已停止");
+                return;
+            }
+            if (checkLowPickaxe()) {
+                return;
+            }
         }
         if (clearBlocks.isEmpty()) {
             for (int dx = -1; dx <= 1; dx++) {
@@ -512,6 +554,7 @@ public class FONetherrackCollector extends Module {
             return;
         }
 
+        if (tryBootstrapPick()) return;
         if (!ensureFortuneInHand()) {
             fail("背包没有可用的时运镐，已停止");
             return;
@@ -528,7 +571,16 @@ public class FONetherrackCollector extends Module {
             return;
         }
 
-        state = nuker.get() ? State.NUKER : State.BARITONE_MINE;
+        if (nuker.get()) {
+            PathManagers.get().setAllowPlace(false);
+            state = State.NUKER;
+        } else {
+            PathManagers.get().setAllowPlace(true);
+            PathManagers.get().mine(Blocks.NETHERRACK);
+            baritoneIdleTicks = 0;
+            baritoneRestartTick = tickCount;
+            state = State.BARITONE_MINE;
+        }
     }
 
     private void pointComplete() {
@@ -568,6 +620,7 @@ public class FONetherrackCollector extends Module {
             return;
         }
         if (mc.currentScreen != null) return;
+        if (tryBootstrapPick()) return;
         if (!ensureFortuneInHand()) {
             fail("背包没有可用的时运镐，已停止");
             return;
@@ -617,6 +670,7 @@ public class FONetherrackCollector extends Module {
             return;
         }
         if (mc.currentScreen != null) return;
+        if (tryBootstrapPick()) return;
         if (!ensureFortuneInHand()) {
             fail("背包没有可用的时运镐，已停止");
             return;
@@ -625,75 +679,23 @@ public class FONetherrackCollector extends Module {
             return;
         }
         craftQuartzBlock();
-        if (mc.player.getBlockPos().getSquaredDistance(pointCenter) > 25.0) {
-            state = State.PATH_TO_POINT;
-            return;
-        }
 
-        if (baritoneTarget == null || !isLegalTarget(baritoneTarget, false)
-            || baritoneBlacklist.contains(baritoneTarget)) {
-            baritoneTarget = findNextTarget(pointCenter, NUKER_RANGE, false);
-            baritoneStand = null;
-        }
-        if (baritoneTarget == null) {
-            if (++pointNoTargetTicks >= 40) {
+        // 关闭 Nuker 后交给 Baritone 的 MineProcess：自己寻路、搭桥、挖下界岩。
+        // FO 不再自己找站位/手动发包。
+        PathManagers.get().setAllowPlace(true);
+        PathManagers.get().setMiningYRange(NetherrackTargetLogic.MIN_Y, NetherrackTargetLogic.MAX_Y);
+        if (!PathManagers.get().isMining()) {
+            if (++baritoneIdleTicks >= 100) {
                 pointComplete();
-            }
-            return;
-        }
-        pointNoTargetTicks = 0;
-
-        if (isWithinReach(baritoneTarget)) {
-            PathManagers.get().stop();
-            PathManagers.get().setMiningYRange(NetherrackTargetLogic.MIN_Y, NetherrackTargetLogic.MAX_Y);
-            if (mineBlockKeepingHand(baritoneTarget)) {
-                baritoneTarget = null;
-                baritoneStand = null;
-            }
-            return;
-        }
-
-        if (baritoneStand == null) {
-            baritoneStand = findStandPosFor(baritoneTarget);
-            if (baritoneStand == null) {
-                baritoneBlacklist.add(baritoneTarget);
-                baritoneTarget = null;
                 return;
             }
-            standingTarget = null;
-            pathTimeoutTicks = 0;
-        }
-
-        if (mc.player.getBlockPos().getSquaredDistance(baritoneStand) < 2.25) {
-            PathManagers.get().stop();
-            if (isWithinReach(baritoneTarget)) {
-                return;
-            }
-            baritoneBlacklist.add(baritoneTarget);
-            baritoneTarget = null;
-            baritoneStand = null;
-            return;
-        }
-
-        if (baritoneStand.equals(standingTarget)) {
-            if (++pathTimeoutTicks > 400) {
-                PathManagers.get().stop();
-                baritoneBlacklist.add(baritoneTarget);
-                baritoneTarget = null;
-                baritoneStand = null;
-                standingTarget = null;
-                info("单目标寻路超时，跳过该方块");
-                return;
-            }
-            if (!PathManagers.get().isPathing()) {
-                PathManagers.get().moveTo(baritoneStand, false);
+            if (tickCount - baritoneRestartTick >= 40) {
+                PathManagers.get().mine(Blocks.NETHERRACK);
+                baritoneRestartTick = tickCount;
             }
             return;
         }
-
-        standingTarget = baritoneStand;
-        PathManagers.get().moveTo(baritoneStand, false);
-        pathTimeoutTicks = 0;
+        baritoneIdleTicks = 0;
     }
 
     private BlockPos findNextTarget(BlockPos center, int range, boolean requireReach) {
@@ -738,17 +740,8 @@ public class FONetherrackCollector extends Module {
     }
 
     private boolean hasAncientDebrisNearby(BlockPos pos) {
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    if (dx == 0 && dy == 0 && dz == 0) continue;
-                    if (mc.world.getBlockState(pos.add(dx, dy, dz)).getBlock() == Blocks.ANCIENT_DEBRIS) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        // 只跳过残骸本身，周围下界岩照常挖，不再留 3×3×3 的壳。
+        return mc.world.getBlockState(pos).getBlock() == Blocks.ANCIENT_DEBRIS;
     }
 
     private BlockPos findStandPosFor(BlockPos target) {
@@ -1105,6 +1098,16 @@ public class FONetherrackCollector extends Module {
             case ENDER_CHEST -> state = State.STORE_PLACE_BOX;
             case PICK_BOX -> {
                 ItemStack held = mc.player.getInventory().getStack(pickSwapHotbar);
+                if (bootstrapPick) {
+                    if (!isFortunePickaxe(held)) {
+                        fail("从镐盒取镐失败，已停止");
+                        return;
+                    }
+                    bootstrapPick = false;
+                    info("已从镐盒取出时运镐，继续采集");
+                    state = State.PATH_TO_POINT;
+                    return;
+                }
                 int newRemaining = held.isEmpty() ? 0
                     : NetherrackTargetLogic.remainingDurability(held.getMaxDamage(), held.getDamage());
                 if (!isFortunePickaxe(held) || newRemaining <= pickOldRemaining) {
@@ -1132,6 +1135,37 @@ public class FONetherrackCollector extends Module {
     }
 
     // ================= 镐盒 =================
+
+    /**
+     * 启动时所有时运镐都在镐盒里：先按正常换镐流程放下镐盒，取一把再继续。
+     * 只负责进入 PICK_PLACE_BOX；真正取镐在 openingPickBox 的 bootstrap 分支。
+     */
+    private boolean tryBootstrapPick() {
+        if (!bootstrapPick) return false;
+        if (ensureFortuneInHand()) {
+            bootstrapPick = false;
+            return false;
+        }
+        if (pointCenter == null) return false;
+        int boxSlot = findPickaxeBoxSlot();
+        if (boxSlot == -1) {
+            fail("背包找不到装时运镐的镐盒，已停止");
+            return true;
+        }
+        int hotbarSlot = mc.player.getInventory().getSelectedSlot();
+        ItemStack held = mc.player.getInventory().getStack(hotbarSlot);
+        pickSwapHotbar = hotbarSlot;
+        pickSwapBoxSlot = boxSlot;
+        pickOldDamage = held.getDamage();
+        pickOldRemaining = 0;
+        safeSpot = pointCenter;
+        PathManagers.get().stop();
+        nukerTarget = null;
+        baritoneTarget = null;
+        info("背包没有散装时运镐，先从镐盒取一把");
+        state = State.PICK_PLACE_BOX;
+        return true;
+    }
 
     private boolean ensureFortuneInHand() {
         int selected = mc.player.getInventory().getSelectedSlot();
@@ -1242,6 +1276,18 @@ public class FONetherrackCollector extends Module {
             return;
         }
 
+        if (bootstrapPick) {
+            int boxSlot = PickaxeBoxLogic.selectBestPickSlot(picks);
+            if (boxSlot == -1) {
+                fail("镐盒里没有可用的时运镐，已停止");
+                return;
+            }
+            mc.interactionManager.clickSlot(h.syncId, boxSlot, pickSwapHotbar, SlotActionType.SWAP, mc.player);
+            info("已从镐盒取出一把时运镐，等待同步");
+            waitTicks(State.PICK_CLOSE_BOX, 4);
+            return;
+        }
+
         if (PickaxeBoxLogic.shouldRepair(picks)) {
             int empty = findEmptyShulkerSlot(h);
             if (empty == -1) {
@@ -1256,7 +1302,7 @@ public class FONetherrackCollector extends Module {
                 repairHotbar = pickSwapHotbar;
                 repairOriginBoxSlot = first;
                 repairFullBox = true;
-                        info("盒内时运镐都低于 4%，镐盒已满，开始轮换修复");
+                info("盒内时运镐都低于 4%，镐盒已满，开始轮换修复");
                 waitTicks(State.REPAIR_START, 4);
                 return;
             }
@@ -1499,9 +1545,12 @@ public class FONetherrackCollector extends Module {
     }
 
     private void returnToRange() {
+        // 回程允许 Baritone 搭桥/挖掘，修完镐不再被 24 格水平 / 64 格垂直的搜索框卡死。
+        PathManagers.get().setAllowPlace(true);
         if (NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY()) && mc.player.isOnGround()) {
             PathManagers.get().stop();
             PathManagers.get().setMiningYRange(NetherrackTargetLogic.MIN_Y, NetherrackTargetLogic.MAX_Y);
+            PathManagers.get().setAllowPlace(!nuker.get());
             if (pointOrigin == null || !NetherrackTargetLogic.isYInRange(pointOrigin.getY())) {
                 pointOrigin = mc.player.getBlockPos();
             }
@@ -1519,7 +1568,7 @@ public class FONetherrackCollector extends Module {
                 }
                 standingTarget = null;
             } else {
-                if (++pathTimeoutTicks > 800) {
+                if (++pathTimeoutTicks > 1600) {
                     fail("修完后回到 Y40~100 超时，已停止");
                     return;
                 }
@@ -1543,13 +1592,14 @@ public class FONetherrackCollector extends Module {
         BlockPos origin = mc.player.getBlockPos();
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
-        for (int r = 0; r <= 24; r++) {
+        int minDy = NetherrackTargetLogic.MIN_Y - origin.getY();
+        int maxDy = NetherrackTargetLogic.MAX_Y - origin.getY();
+        for (int r = 0; r <= 64; r++) {
             for (int dx = -r; dx <= r; dx++) {
                 for (int dz = -r; dz <= r; dz++) {
                     if (r > 0 && Math.abs(dx) != r && Math.abs(dz) != r) continue;
-                    for (int dy = -64; dy <= 64; dy++) {
+                    for (int dy = minDy; dy <= maxDy; dy++) {
                         BlockPos p = origin.add(dx, dy, dz);
-                        if (!NetherrackTargetLogic.isYInRange(p.getY())) continue;
                         if (!isStandable(p)) continue;
                         double dist = origin.getSquaredDistance(p);
                         if (dist < bestDist) {

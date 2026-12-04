@@ -225,7 +225,17 @@ public class AutoTrash extends Module {
      */
     public void enableForNetherrackLink() {
         if (isActive()) {
-            // 用户或其它模块已经开着 AutoTrash：保持原设置，不抢配置，也不在停止时关掉它。
+            // 用户或其它模块已经开着 AutoTrash：不抢模式、不接管开关，
+            // 但必须把下界岩和石英写进保留规则（白名单加入，黑名单移除）。
+            java.util.List<Item> list = new java.util.ArrayList<>(items.get());
+            if (mode.get() == TrashLogic.Mode.WHITELIST) {
+                if (!list.contains(Items.NETHERRACK)) list.add(Items.NETHERRACK);
+                if (!list.contains(Items.QUARTZ)) list.add(Items.QUARTZ);
+                items.set(list);
+            } else {
+                boolean changed = list.removeIf(item -> item == Items.NETHERRACK || item == Items.QUARTZ);
+                if (changed) items.set(list);
+            }
             linkedByNetherrack = false;
             return;
         }
