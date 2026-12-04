@@ -10,9 +10,12 @@ import com.fo.addon.utils.NukerSphericalLogic;
 import com.fo.addon.utils.PickaxeBoxLogic;
 import com.fo.addon.utils.PickaxeBoxLogic.BoxCandidate;
 import com.fo.addon.utils.PickaxeBoxLogic.PickCandidate;
+import com.fo.addon.utils.PickaxeModeLogic;
+import com.fo.addon.utils.PickaxeModeLogic.Mode;
 import meteordevelopment.meteorclient.events.entity.player.BlockBreakingCooldownEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
@@ -59,7 +62,7 @@ import java.util.function.Predicate;
  *
  * <p>以自动挖矿残骸模式状态机为骨架：固定点 3×3 地板 + 3×3×2 站立空间，
  * 清完一点存盒再换下一点；Nuker 只挖下界岩 Y 40~100，关闭后由 Baritone 寻路逐块挖。
- * 手持时运镐剩余耐久低于 4% 时放镐盒、一次 SWAP 换新镐；
+ * 镐子模式分普通/多镐：普通单镐不自动换修，多镐扫描镐盒、低于 4% 一次 SWAP 换新镐；
  * 盒内每把都低于 4% 才逐把挖石英修到满耐久。不改 AutoMining 钻石模式。
  */
 public class FONetherrackCollector extends Module {
@@ -76,6 +79,12 @@ public class FONetherrackCollector extends Module {
         .name("核爆挖掘（Nuker）")
         .description("开启：固定点极速挖下界岩；关闭：Baritone 寻路逐块挖。两种方式 Y 都限 40~100")
         .defaultValue(true)
+        .build());
+
+    private final Setting<Mode> pickaxeMode = sgGeneral.add(new EnumSetting.Builder<Mode>()
+        .name("镐子模式")
+        .description("普通模式：单镐采集，不自动换镐/修镐；多镐模式：扫描镐盒自动换镐、修镐")
+        .defaultValue(Mode.MULTI)
         .build());
 
     private final Setting<Boolean> autoTrash = sgGeneral.add(new BoolSetting.Builder()
@@ -229,8 +238,8 @@ public class FONetherrackCollector extends Module {
             toggle();
             return;
         }
-        if (findPickaxeBoxSlot() == -1) {
-            error("背包缺少装时运镐的镐盒，已停止");
+        if (PickaxeModeLogic.requiresPickaxeBox(pickaxeMode.get()) && findPickaxeBoxSlot() == -1) {
+            error("多镐模式缺少装时运镐的镐盒，已停止");
             toggle();
             return;
         }
@@ -263,7 +272,7 @@ public class FONetherrackCollector extends Module {
         pointOffsets = NetherrackPointLogic.spiral(64, NUKER_RANGE * 2);
         pointIndex = 0;
         state = State.FIND_POINT;
-        info("已启动：固定点下界岩采集，Nuker=" + (nuker.get() ? "开" : "关"));
+        info("已启动：镐子模式=" + pickaxeMode.get() + "，Nuker=" + (nuker.get() ? "开" : "关"));
     }
 
     @Override
@@ -573,6 +582,10 @@ public class FONetherrackCollector extends Module {
     private void baritoneMineTick() {
         if (pointCenter == null) {
             state = State.FIND_POINT;
+            return;
+        }
+        if (nuker.get()) {
+            state = State.MINING_POINT;
             return;
         }
         if (mc.currentScreen != null) return;
@@ -1092,7 +1105,13 @@ public class FONetherrackCollector extends Module {
         int selected = mc.player.getInventory().getSelectedSlot();
         ItemStack held = mc.player.getInventory().getStack(selected);
         if (!isFortunePickaxe(held)) return false;
-        if (!NetherrackTargetLogic.isLowDurability(held.getMaxDamage(), held.getDamage())) return false;
+        boolean low = NetherrackTargetLogic.isLowDurability(held.getMaxDamage(), held.getDamage());
+        if (!low) return false;
+        if (PickaxeModeLogic.shouldStopForLowDurability(pickaxeMode.get(), true)) {
+            error("普通模式：时运镐剩余耐久低于 4%，已停止（不自动换镐）");
+            toggle();
+            return true;
+        }
         startPickSwap(selected, held);
         return true;
     }
