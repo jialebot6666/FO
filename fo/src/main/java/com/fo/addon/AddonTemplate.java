@@ -36,6 +36,7 @@ import meteordevelopment.meteorclient.systems.modules.Category;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.settings.Setting;
 import com.fo.addon.modules.FOAutoMinecart;
+import com.fo.addon.modules.FOAncientFlightRoute;
 import com.fo.addon.modules.FOChorusFarmPrinter;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import net.minecraft.client.MinecraftClient;
@@ -177,6 +178,7 @@ public class AddonTemplate extends MeteorAddon {
         Modules.get().add(new com.fo.addon.modules.FOAutoBrewer());
         Modules.get().add(new FOChorusFarmPrinter());
         Modules.get().add(new FOAutoMinecart());
+        Modules.get().add(new FOAncientFlightRoute());
     }
 
     @Override
