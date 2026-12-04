@@ -1610,9 +1610,12 @@ public class AutoMining extends Module {
         // 走配方书：服务端按配方把材料铺进合成格
         RecipeDisplayEntry recipe = AutoMiningCrafting.findRecipe(Items.DIAMOND_BLOCK);
         if (recipe == null) {
-            info("服务器未解锁钻石块配方，无法合成，先存储现有物品");
+            // 7.4p2：配方书里没有钻石块 → 提示用户手动合一次解锁，并关闭模块；
+            // 解锁后重新打开模块即可走配方书自动合成。
             tookOutBlock = false;
-            return true;
+            toggle();
+            info("您当前未解锁钻石块配方书，请手动合成一次钻石块以便解锁配方书才能自动合成。");
+            return false;
         }
         if (++craftAttempts > 5) {
             info("合成连续5次没有结果，先存储现有物品");
