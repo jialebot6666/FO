@@ -13,6 +13,7 @@ import com.fo.addon.modules.AutoTree;
 import com.fo.addon.modules.ElytraCollector;
 import com.fo.addon.modules.FOEnchantedGoldCollector;
 import com.fo.addon.modules.FOHellFlight;
+import com.fo.addon.modules.FONetherrackCollector;
 import com.fo.addon.modules.FOKillAura;
 import com.fo.addon.modules.FOVaultEsp;
 import com.fo.addon.modules.FOVaultLoot;
@@ -179,6 +180,7 @@ public class AddonTemplate extends MeteorAddon {
         Modules.get().add(new com.fo.addon.modules.FOAutoBrewer());
         Modules.get().add(new FOChorusFarmPrinter());
         Modules.get().add(new FOAutoMinecart());
+        Modules.get().add(new FONetherrackCollector());
     }
 
     @Override

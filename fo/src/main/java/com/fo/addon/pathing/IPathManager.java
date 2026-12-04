@@ -90,4 +90,29 @@ public interface IPathManager {
      * 恢复随 resetMiningAvoidance 一起处理。
      */
     void setMiningYRange(int minY, int maxY);
+
+    /**
+     * 7.5 下界岩采集：临时关闭 Baritone 的自动搭桥/放置，避免为了够到下界岩铺黑石或搭平台。
+     * 默认空实现；Baritone 实现会备份并在 {@link #setAllowPlace(boolean)} 传 true 时恢复。
+     */
+    default void setAllowPlace(boolean allow) {
+    }
+
+    /**
+     * 7.5 下界岩采集：临时设置 Baritone 禁挖方块名单（残骸、基岩、潜影盒、末影箱等），
+     * 防止寻路时把保护区或存储容器挖掉。默认空实现。
+     */
+    default void setProtectedBlocks(java.util.List<Block> blocks) {
+    }
+
+    /** 恢复 {@link #setProtectedBlocks(java.util.List)} 之前的禁挖名单。默认空实现。 */
+    default void restoreProtectedBlocks() {
+    }
+
+    /**
+     * 7.5 下界岩采集：临时备份并设置 mineScanDroppedItems，关闭模块时恢复。
+     * 自动挖矿的旧实现是不备份、不恢复；本模块独立，避免污染其他模块。
+     */
+    default void restoreMineScanDroppedItems() {
+    }
 }

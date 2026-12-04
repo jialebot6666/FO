@@ -17,10 +17,12 @@ import meteordevelopment.meteorclient.utils.player.SlotUtils;
 import meteordevelopment.meteorclient.utils.render.MeteorToast;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.component.type.ItemEnchantmentsComponent;
+import net.minecraft.component.DataComponentTypes;
 import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.registry.Registries;
 import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.screen.slot.SlotActionType;
 
@@ -113,6 +115,9 @@ public class AutoTrash extends Module {
     /** V4.30: 联动来源标记——仅当由"FO 自动挖矿"联动开启时，才在挖矿停止时联动关闭 */
     private boolean linkedByMining = false;
 
+    /** 7.5: 联动来源标记——仅当由"FO 下界岩采集"联动开启时，才在停止时联动关闭 */
+    private boolean linkedByNetherrack = false;
+
     public AutoTrash() {
         super(AddonTemplate.CATEGORY, "FO 自动扔垃圾", "自动扔垃圾：黑/白名单模式自动丢弃指定物品。");
     }
@@ -174,7 +179,7 @@ public class AutoTrash extends Module {
 
     /** V4.22: 挖沙联动回滚——仅当是挖沙联动开启的才关闭（用户手动开的不动） */
     public void disableForMineSandLink() {
-        if (linkedByMineSand && isActive()) toggle();
+        if (linkedByMineSand && isActive() && !linkedByMining && !linkedByNetherrack) toggle();
         linkedByMineSand = false;
     }
 
@@ -210,8 +215,49 @@ public class AutoTrash extends Module {
 
     /** V4.30: 挖矿联动回滚——仅当是挖矿联动开启的才关闭（用户手动开的不动） */
     public void disableForMineLink() {
-        if (linkedByMining && isActive()) toggle();
+        if (linkedByMining && isActive() && !linkedByNetherrack && !linkedByMineSand) toggle();
         linkedByMining = false;
+    }
+
+    /**
+     * 7.5: 供 FO 下界岩采集联动调用。强制白名单，并确保下界岩、时运镐/所有镐、
+     * 镐盒/所有潜影盒、食物、图腾、石英都在保留列表；石英块刻意不保留（合块后主动丢）。
+     */
+    public void enableForNetherrackLink() {
+        mode.set(TrashLogic.Mode.WHITELIST);
+        java.util.List<Item> list = new java.util.ArrayList<>(items.get());
+        for (Item keep : List.of(Items.NETHERRACK, Items.QUARTZ, Items.TOTEM_OF_UNDYING, Items.ENDER_CHEST)) {
+            if (!list.contains(keep)) list.add(keep);
+        }
+        for (Item item : Registries.ITEM) {
+            if (AutoMining.isPickaxe(item) && !list.contains(item)) {
+                list.add(item);
+            }
+            if (AutoMining.isShulkerBoxItem(item) && !list.contains(item)) {
+                list.add(item);
+            }
+            if (item.getComponents().contains(DataComponentTypes.FOOD) && !list.contains(item)) {
+                list.add(item);
+            }
+        }
+        items.set(list);
+        linkedByNetherrack = true;
+        if (!isActive()) toggle();
+
+        try {
+            MeteorToast toast = new MeteorToast.Builder("已联动开启 FO 自动扔垃圾（下界岩采集）")
+                .icon(Items.SHULKER_BOX)
+                .text("白名单模式，已保留下界岩/镐/潜影盒/食物/图腾/石英（" + list.size() + " 项）")
+                .build();
+            mc.getToastManager().add(toast);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** 7.5: 下界岩采集联动回滚——仅当是此联动开启的才关闭（用户手动开的不动） */
+    public void disableForNetherrackLink() {
+        if (linkedByNetherrack && isActive() && !linkedByMining && !linkedByMineSand) toggle();
+        linkedByNetherrack = false;
     }
 
     /** V4.30: 供 AutoMining 合成界面丢垃圾调用——判定该物品是否属于"应丢弃的垃圾"（按当前名单模式） */

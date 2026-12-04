@@ -353,6 +353,11 @@ public class BaritonePathManager implements IPathManager {
         try {
             Class<?> api = Class.forName("baritone.api.BaritoneAPI");
             Object settings = api.getMethod("getSettings").invoke(null);
+            Object settingObj = getSettingObject(settings, "mineScanDroppedItems");
+            if (settingObj != null && mineScanDroppedBackup == null) {
+                java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+                mineScanDroppedBackup = (Boolean) vf.get(settingObj);
+            }
             setSettingValue(settings, "mineScanDroppedItems", enabled);
         } catch (Exception e) {
             e.printStackTrace();
@@ -397,5 +402,72 @@ public class BaritonePathManager implements IPathManager {
             avoidanceBackup.add(new Object[]{settingObj, fieldName, vf.get(settingObj)});
         } catch (Exception ignored) {
         }
+    }
+
+    // ---- 7.5 下界岩采集：禁止搭桥 / 禁挖名单 / 掉落物扫描备份 ----
+
+    private Boolean allowPlaceBackup;
+    private Object protectedBlocksSetting;
+    private Object protectedBlocksBackup;
+    private Boolean mineScanDroppedBackup;
+
+    @Override
+    public void setAllowPlace(boolean allow) {
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+            Object settingObj = getSettingObject(settings, "allowPlace");
+            if (settingObj == null) return;
+            java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+            if (!allow) {
+                if (allowPlaceBackup == null) allowPlaceBackup = (Boolean) vf.get(settingObj);
+                vf.set(settingObj, Boolean.FALSE);
+            } else if (allowPlaceBackup != null) {
+                vf.set(settingObj, allowPlaceBackup);
+                allowPlaceBackup = null;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void setProtectedBlocks(java.util.List<Block> blocks) {
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+            Object settingObj = getSettingObject(settings, "blocksToDisallowBreaking");
+            if (settingObj == null) return;
+            java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+            if (protectedBlocksBackup == null) {
+                protectedBlocksSetting = settingObj;
+                protectedBlocksBackup = vf.get(settingObj);
+            }
+            vf.set(settingObj, new java.util.ArrayList<>(blocks));
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void restoreProtectedBlocks() {
+        if (protectedBlocksSetting == null || protectedBlocksBackup == null) return;
+        try {
+            java.lang.reflect.Field vf = protectedBlocksSetting.getClass().getField("value");
+            vf.set(protectedBlocksSetting, protectedBlocksBackup);
+        } catch (Exception ignored) {
+        }
+        protectedBlocksSetting = null;
+        protectedBlocksBackup = null;
+    }
+
+    @Override
+    public void restoreMineScanDroppedItems() {
+        if (mineScanDroppedBackup == null) return;
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+            setSettingValue(settings, "mineScanDroppedItems", mineScanDroppedBackup);
+        } catch (Exception ignored) {
+        }
+        mineScanDroppedBackup = null;
     }
 }
