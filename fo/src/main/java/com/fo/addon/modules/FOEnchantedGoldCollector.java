@@ -2,12 +2,16 @@ package com.fo.addon.modules;
 
 import com.fo.addon.AddonTemplate;
 import com.fo.addon.ancient.core.AncientChestStore;
+import com.fo.addon.ancient.core.ChestTimeBudgetLogic;
 import com.fo.addon.ancient.core.EnchantedGoldCityLogic;
 import com.fo.addon.ancient.core.EnchantedGoldStore;
 import com.fo.addon.ancient.core.FatFilterLogic;
 import com.fo.addon.ancient.core.FireworkPolicyLogic;
 import com.fo.addon.ancient.core.FlightHysteresisLogic;
 import com.fo.addon.ancient.core.LandingPitchLogic;
+import com.fo.addon.ancient.core.LandingAttemptLogic;
+import com.fo.addon.ancient.core.LandingSpotLogic;
+import com.fo.addon.ancient.core.LootBackpackPolicy;
 import com.fo.addon.ancient.core.PackGateLogic;
 import com.fo.addon.ancient.core.TakeoffClearanceLogic;
 import com.fo.addon.ancient.core.FatChestLogic;
@@ -178,6 +182,7 @@ public class FOEnchantedGoldCollector extends Module {
 
     private final Setting<Integer> stageTimeoutSetting;
     private final Setting<Boolean> returnWhenFullSetting;
+    private final Setting<Integer> chestTimeoutSetting;
 
     private final FOAncientCitySearch searchModule;
     private EnchantedGoldStore store = new EnchantedGoldStore();
@@ -224,6 +229,15 @@ public class FOEnchantedGoldCollector extends Module {
     private float smoothedPitch;
     private int fireworkCooldown;
     private int landingFailures;
+    /** 单箱作业计时：从盘旋开始算，换目标清零。 */
+    private int chestTicks;
+    /** 开箱满包：先升井存一次盒，再飞回来取剩下的。 */
+    private boolean needPackAfterAscent;
+    /** 本次停靠强制装盒（满包兜底，不足 64 也装）。 */
+    private boolean forcePackOnce;
+    /** 补给落点候选表与游标。 */
+    private List<BlockPos> landingCandidates = new ArrayList<>();
+    private int landingCandidateIndex;
     private double flightTargetX;
     private double flightTargetZ;
     private double landingTargetY;
@@ -600,8 +614,16 @@ public class FOEnchantedGoldCollector extends Module {
 
         returnWhenFullSetting = sgSafety.add(new BoolSetting.Builder()
             .name("背包满自动返航")
-            .description("背包没有空位时先回地表存盒，再继续")
+            .description("背包没有空位时先升井存盒再回来取；关掉则原地暂停")
             .defaultValue(true)
+            .build());
+
+        chestTimeoutSetting = sgSafety.add(new IntSetting.Builder()
+            .name("单箱最长作业")
+            .description("同一箱从盘旋到升井超过多少分钟就拉黑换下一个（0 关闭）")
+            .defaultValue(8)
+            .min(0).max(30)
+            .sliderMin(0).sliderMax(20)
             .build());
 
         searchModule = Modules.get().get(FOAncientCitySearch.class);
@@ -756,7 +778,22 @@ public class FOEnchantedGoldCollector extends Module {
             || state == State.HOVER || state == State.DROP) {
             legTicks++;
         }
+        // 单箱作业计时：从盘旋开始，覆盖降落、挖井、开箱、升井；换目标在 beginTakeoff 清零
+        if (state == State.HOVER || state == State.DROP || state == State.DIG
+            || state == State.LOOT || state == State.ASCEND) {
+            chestTicks++;
+        }
         if (stateTicks % 5 == 0) updateStatusWidgets();
+        if (currentChest != null
+            && ChestTimeBudgetLogic.expired(chestTicks, chestTimeoutSetting.get())) {
+            chestTicks = 0;
+            if (state == State.DIG || state == State.LOOT || state == State.ASCEND) {
+                abortShaft("单箱作业超时", false, EnchantedGoldStore.REASON_TIMEOUT);
+            } else {
+                blacklistCurrentChest(EnchantedGoldStore.REASON_TIMEOUT);
+            }
+            return;
+        }
         // 只给可以「原地等」的状态做超时；飞行/作业段各有自己的失败出口
         if (stageTimeoutSetting.get() > 0
             && stateTicks > stageTimeoutSetting.get() * 20
@@ -1015,6 +1052,9 @@ public class FOEnchantedGoldCollector extends Module {
         legTicks = 0;
         hoverTicks = 0;
         dropTicks = 0;
+        chestTicks = 0;
+        needPackAfterAscent = false;
+        forcePackOnce = false;
         smoothedPitch = mc.player.getPitch();
         state = State.TAKEOFF;
         stateTicks = 0;
@@ -1139,6 +1179,7 @@ public class FOEnchantedGoldCollector extends Module {
             state = State.HOVER;
             stateTicks = 0;
             hoverTicks = 0;
+            chestTicks = 0;
             statusText = "目标上空盘旋";
         }
     }
@@ -1209,7 +1250,15 @@ public class FOEnchantedGoldCollector extends Module {
         if (mc.player.isOnGround()) {
             releaseForward();
             PathManagers.get().stop();
-            if (off <= 0.8) {
+            landingFailures = LandingAttemptLogic.onTouchdown(landingFailures, off);
+            if (LandingAttemptLogic.shouldBlacklist(landingFailures)) {
+                warning("连续 " + landingFailures + " 次落点偏出 "
+                    + LandingAttemptLogic.TOLERANCE + " 格，拉黑当前箱。");
+                blacklistCurrentChest(EnchantedGoldStore.REASON_UNREACHABLE);
+                return;
+            }
+            if (off <= LandingAttemptLogic.TOLERANCE) {
+                landingFailures = 0;
                 startDig(surf);
                 return;
             }
@@ -1348,15 +1397,54 @@ public class FOEnchantedGoldCollector extends Module {
         return true;
     }
 
-    /** 烟花不够了：改降到离本次下降井 8 格外的平地补给。 */
+    /** 烟花不够/满包要存盒：按「落点重选次数」挑离本次下降井 8 格外的平地。 */
     private void enterLowFuelLanding() {
-        BlockPos safe = findStationSpot(shaftColumn);
-        if (safe == null) safe = findSafeLandingSpot();
-        supplySpot = safe;
+        landingCandidates = findLandingCandidates(shaftColumn, landingRetriesSetting.get());
+        landingCandidateIndex = 0;
+        supplySpot = landingCandidates.isEmpty() ? null : landingCandidates.get(0);
+        if (supplySpot == null) supplySpot = findSafeLandingSpot();
         landingRecover = false;
         state = State.SUPPLY_LANDING;
         stateTicks = 0;
-        statusText = "烟花不足，落地补给";
+        statusText = "落地补给";
+    }
+
+    /**
+     * 按「落点重选次数」挑补给候选：离井 ≥8 格、半径 8~64、地表实心、脚头两格空气、不碰液体。
+     * 先近后远，最多取 {@code max} 个；区块没加载的列直接跳过。
+     */
+    private List<BlockPos> findLandingCandidates(BlockPos shaft, int max) {
+        BlockPos center = mc.player.getBlockPos();
+        BlockPos ref = shaft == null ? center : shaft;
+        int limit = Math.max(1, max);
+        List<BlockPos> spots = new ArrayList<>();
+        for (int r = 8; r <= 64 && spots.size() < 64; r += 2) {
+            for (int dx = -r; dx <= r; dx += 2) {
+                for (int dz = -r; dz <= r; dz += 2) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
+                    int x = center.getX() + dx;
+                    int z = center.getZ() + dz;
+                    if (!isChunkLoaded(x, z)) continue;
+                    int y = surfaceY(x, z);
+                    if (y <= mc.world.getBottomY() + 2) continue;
+                    BlockPos feet = new BlockPos(x, y + 1, z);
+                    double ddx = x + 0.5 - (ref.getX() + 0.5);
+                    double ddz = z + 0.5 - (ref.getZ() + 0.5);
+                    LandingSpotLogic.Verdict verdict = LandingSpotLogic.check(
+                        true,
+                        mc.world.getBlockState(feet.down()).isSolidBlock(mc.world, feet.down()),
+                        mc.world.getBlockState(feet).isAir(),
+                        mc.world.getBlockState(feet.up()).isAir(),
+                        isFluid(feet) || isFluid(feet.down()),
+                        ddx * ddx + ddz * ddz);
+                    if (verdict != LandingSpotLogic.Verdict.OK) continue;
+                    spots.add(feet);
+                }
+            }
+        }
+        spots.sort(Comparator.comparingDouble(p ->
+            mc.player.squaredDistanceTo(p.getX() + 0.5, p.getY(), p.getZ() + 0.5)));
+        return spots.size() <= limit ? spots : new ArrayList<>(spots.subList(0, limit));
     }
 
     /** 扫一列：从井口地表到箱子层，返回最严重的阻断类型。 */
@@ -1562,11 +1650,25 @@ public class FOEnchantedGoldCollector extends Module {
                 lootCooldown--;
                 return;
             }
-            if (lootOneApple(sh, rows)) {
+            LootBackpackPolicy.Outcome outcome = lootOneApple(sh, rows);
+            if (outcome == LootBackpackPolicy.Outcome.TAKEN) {
                 lootCooldown = 2;
                 return;
             }
             if (state == State.PAUSE) return;
+            if (outcome == LootBackpackPolicy.Outcome.NO_SPACE) {
+                if (!LootBackpackPolicy.shouldAscendAndPack(returnWhenFullSetting.get())) {
+                    pause("背包已满，自动返航已关闭");
+                    return;
+                }
+                // 不标已开、不计开箱数：存完盒要飞回来把剩下的取完
+                needPackAfterAscent = true;
+                commitLootProgress();
+                mc.player.closeHandledScreen();
+                info("背包满了，先升井存一次盒，回来再取剩下的。");
+                afterLoot();
+                return;
+            }
             int gained = countApples() - lootApplesBefore;
             lootApplesBefore = -1;
             mc.player.closeHandledScreen();
@@ -1596,20 +1698,18 @@ public class FOEnchantedGoldCollector extends Module {
         }
     }
 
-    /** 从容器里取一组附魔金；返回 true 表示这一 tick 做了动作，还要继续。 */
-    private boolean lootOneApple(ScreenHandler sh, int rows) {
+    /** 从容器里取一组附魔金；返回这一 tick 的结果。 */
+    private LootBackpackPolicy.Outcome lootOneApple(ScreenHandler sh, int rows) {
         int last = rows * 9;
         for (int i = 0; i < last; i++) {
             ItemStack stack = sh.getSlot(i).getStack();
             if (stack.isEmpty() || stack.getItem() != Items.ENCHANTED_GOLDEN_APPLE) continue;
-            if (isInventoryFull()) {
-                pause("背包已满，无法继续取附魔金");
-                return false;
-            }
+            LootBackpackPolicy.Outcome outcome = LootBackpackPolicy.decide(true, !isInventoryFull());
+            if (outcome == LootBackpackPolicy.Outcome.NO_SPACE) return outcome;
             mc.interactionManager.clickSlot(sh.syncId, i, 0, SlotActionType.QUICK_MOVE, mc.player);
-            return true;
+            return outcome;
         }
-        return false;
+        return LootBackpackPolicy.Outcome.EMPTY;
     }
 
     private void afterLoot() {
@@ -1718,6 +1818,12 @@ public class FOEnchantedGoldCollector extends Module {
             pause("竖井/通道遇到流体，已安全升井；按设置未拉黑，任务暂停");
             return;
         }
+        if (needPackAfterAscent) {
+            needPackAfterAscent = false;
+            forcePackOnce = true;
+            enterLowFuelLanding();
+            return;
+        }
         if (resupplyNeed().shouldLand()) {
             enterLowFuelLanding();
             return;
@@ -1753,8 +1859,8 @@ public class FOEnchantedGoldCollector extends Module {
                 return;
             }
             ResupplyGateLogic.Need need = resupplyNeed();
-            if (need.needsStorage()) {
-                stationNeedPack = need.pack();
+            if (need.needsStorage() || forcePackOnce) {
+                stationNeedPack = need.pack() || forcePackOnce;
                 stationNeedSupply = need.supply();
                 startStation();
                 return;
@@ -1775,6 +1881,14 @@ public class FOEnchantedGoldCollector extends Module {
             return;
         }
         if (mc.player.isTouchingWater()) {
+            // 还在空中就换下一个候选落点；已经掉水里了就走岸上，不硬起飞
+            if (!mc.player.isOnGround() && landingCandidateIndex + 1 < landingCandidates.size()) {
+                landingCandidateIndex++;
+                supplySpot = landingCandidates.get(landingCandidateIndex);
+                stateTicks = 0;
+                statusText = "换补给落点";
+                return;
+            }
             if (stateTicks % 40 == 1) {
                 BlockPos safe = findSafeLandingSpot();
                 if (safe != null) {
@@ -1845,6 +1959,7 @@ public class FOEnchantedGoldCollector extends Module {
         stationBoxPos = null;
         stationBoxSlot = -1;
         stationFromEc = storageModeSetting.get() == StorageMode.ENDER_CHEST;
+        forcePackOnce = false;
         state = State.STORAGE;
         stateTicks = 0;
         statusText = "地表停靠";
@@ -2990,6 +3105,11 @@ public class FOEnchantedGoldCollector extends Module {
         warning("中止竖井：" + reason);
         releaseForward();
         PathManagers.get().stop();
+        // 开箱时中止：先关界面，否则升井会卡在箱子上
+        if (mc.player != null
+            && mc.player.currentScreenHandler != mc.player.playerScreenHandler) {
+            mc.player.closeHandledScreen();
+        }
         boolean blacklist = blacklistReason != null;
         if (fluid && !blacklistOnFluidSetting.get()) {
             // 用户关掉了「遇流体拉黑」：升井后暂停，不再自动重试同一箱
@@ -3073,33 +3193,6 @@ public class FOEnchantedGoldCollector extends Module {
     }
 
     /** 落点在水里时，就近找一块干燥、两格空气、脚下实心的地面。 */
-    /** 离本次下降井 8 格开外的平地，用来停靠放箱子。 */
-    private BlockPos findStationSpot(BlockPos shaft) {
-        BlockPos center = mc.player.getBlockPos();
-        BlockPos ref = shaft == null ? center : shaft;
-        for (int r = 8; r <= 16; r++) {
-            for (int dx = -r; dx <= r; dx++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
-                    int x = center.getX() + dx;
-                    int z = center.getZ() + dz;
-                    if (!isChunkLoaded(x, z)) continue;
-                    double ddx = x + 0.5 - (ref.getX() + 0.5);
-                    double ddz = z + 0.5 - (ref.getZ() + 0.5);
-                    if (ddx * ddx + ddz * ddz < 64.0) continue;
-                    int y = surfaceY(x, z);
-                    BlockPos feet = new BlockPos(x, y + 1, z);
-                    if (!mc.world.getBlockState(feet).isAir()) continue;
-                    if (!mc.world.getBlockState(feet.up()).isAir()) continue;
-                    if (!mc.world.getBlockState(feet.down()).isSolidBlock(mc.world, feet.down())) continue;
-                    if (isFluid(feet) || isFluid(feet.down())) continue;
-                    return feet;
-                }
-            }
-        }
-        return null;
-    }
-
     private BlockPos findSafeLandingSpot() {
         BlockPos center = mc.player.getBlockPos();
         List<BlockPos> spots = new ArrayList<>();
