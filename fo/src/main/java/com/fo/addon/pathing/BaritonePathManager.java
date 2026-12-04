@@ -370,6 +370,7 @@ public class BaritonePathManager implements IPathManager {
         try {
             Class<?> api = Class.forName("baritone.api.BaritoneAPI");
             Object settings = api.getMethod("getSettings").invoke(null);
+            backupSettingIfAbsent(settings, "assumeExternalAutoTool");
             setSettingValue(settings, "assumeExternalAutoTool", enabled);
         } catch (Exception e) {
             e.printStackTrace();

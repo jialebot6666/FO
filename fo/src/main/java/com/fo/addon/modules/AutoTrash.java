@@ -224,9 +224,15 @@ public class AutoTrash extends Module {
      * 镐盒/所有潜影盒、食物、图腾、石英都在保留列表；石英块刻意不保留（合块后主动丢）。
      */
     public void enableForNetherrackLink() {
+        if (isActive()) {
+            // 用户或其它模块已经开着 AutoTrash：保持原设置，不抢配置，也不在停止时关掉它。
+            linkedByNetherrack = false;
+            return;
+        }
         mode.set(TrashLogic.Mode.WHITELIST);
         java.util.List<Item> list = new java.util.ArrayList<>(items.get());
-        for (Item keep : List.of(Items.NETHERRACK, Items.QUARTZ, Items.TOTEM_OF_UNDYING, Items.ENDER_CHEST)) {
+        for (Item keep : List.of(Items.NETHERRACK, Items.QUARTZ, Items.TOTEM_OF_UNDYING, Items.ENDER_CHEST,
+            Items.POTION, Items.SPLASH_POTION, Items.LINGERING_POTION)) {
             if (!list.contains(keep)) list.add(keep);
         }
         for (Item item : Registries.ITEM) {

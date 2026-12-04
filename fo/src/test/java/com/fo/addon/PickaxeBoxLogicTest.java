@@ -93,4 +93,17 @@ class PickaxeBoxLogicTest {
             new PickCandidate(0, 1000, 0)
         )));
     }
+
+    @Test
+    void 满盒轮换时选剩余耐久最低的待修镐() {
+        int slot = PickaxeBoxLogic.selectRepairSlot(List.of(
+            new PickCandidate(0, 1000, 0),    // 已修满，跳过
+            new PickCandidate(3, 2500, 2450),
+            new PickCandidate(7, 1000, 970)
+        ));
+        assertEquals(7, slot);
+        assertEquals(-1, PickaxeBoxLogic.selectRepairSlot(List.of(
+            new PickCandidate(0, 1000, 0)
+        )));
+    }
 }

@@ -70,6 +70,21 @@ public final class PickaxeBoxLogic {
         return true;
     }
 
+    /** 盒内选一把待修时运镐：优先剩余耐久最低；已满耐久的跳过。 */
+    public static int selectRepairSlot(List<PickCandidate> picks) {
+        if (picks == null || picks.isEmpty()) return -1;
+        int best = -1;
+        int lowestRemaining = Integer.MAX_VALUE;
+        for (PickCandidate p : picks) {
+            if (p == null || p.damage() <= 0) continue;
+            if (p.remainingDurability() < lowestRemaining) {
+                lowestRemaining = p.remainingDurability();
+                best = p.boxSlot();
+            }
+        }
+        return best;
+    }
+
     /** 盒内是否还有未修满的时运镐 */
     public static boolean hasDamagedPick(List<PickCandidate> picks) {
         if (picks == null) return false;

@@ -206,11 +206,10 @@ public class FONetherrackCollector extends Module {
 
     private int repairHotbar = -1;
     private int repairOriginBoxSlot = -1;
-    private int repairStartTick;
     private int repairMineRestartTick;
     private int repairLastDamage;
     private int repairLastProgressTick;
-    private boolean quartzPresenceChecked;
+    private boolean repairFullBox;
 
     private int clearIndex;
     private final List<BlockPos> clearBlocks = new ArrayList<>();
@@ -243,8 +242,9 @@ public class FONetherrackCollector extends Module {
             toggle();
             return;
         }
-        if (findSlot(Items.ENDER_CHEST) == -1) {
-            error("背包缺少末影箱，已停止");
+        if (autoStore.get() && findStorageBoxSlot(Items.NETHERRACK) == -1
+            && findSlot(Items.ENDER_CHEST) == -1) {
+            error("自动存盒已开启，但背包没有可用空盒或末影箱，已停止");
             toggle();
             return;
         }
@@ -265,8 +265,9 @@ public class FONetherrackCollector extends Module {
         resetRunState();
         pointOrigin = mc.player.getBlockPos();
         if (!NetherrackTargetLogic.isYInRange(pointOrigin.getY())) {
-            error("当前 Y=" + pointOrigin.getY() + " 不在 40~100，请先回到作业范围");
-            toggle();
+            info("当前 Y=" + pointOrigin.getY() + " 不在 40~100，先回到作业范围");
+            pointOrigin = null;
+            state = State.RETURN_TO_RANGE;
             return;
         }
         pointOffsets = NetherrackPointLogic.spiral(64, NUKER_RANGE * 2);
@@ -283,13 +284,10 @@ public class FONetherrackCollector extends Module {
         PathManagers.get().stop();
         PathManagers.get().restoreProtectedBlocks();
         PathManagers.get().setAllowPlace(true);
-        PathManagers.get().restoreMineScanDroppedItems();
         PathManagers.get().resetMiningAvoidance();
 
-        if (autoTrash.get()) {
-            AutoTrash trash = Modules.get().get(AutoTrash.class);
-            if (trash != null) trash.disableForNetherrackLink();
-        }
+        AutoTrash trash = Modules.get().get(AutoTrash.class);
+        if (trash != null) trash.disableForNetherrackLink();
         if (placedPos != null) {
             info("已停止，现场有放置的潜影盒，请手动回收");
         }
@@ -340,11 +338,10 @@ public class FONetherrackCollector extends Module {
         pickOldRemaining = 0;
         repairHotbar = -1;
         repairOriginBoxSlot = -1;
-        repairStartTick = 0;
         repairMineRestartTick = 0;
         repairLastDamage = 0;
         repairLastProgressTick = 0;
-        quartzPresenceChecked = false;
+        repairFullBox = false;
         clearIndex = 0;
         clearBlocks.clear();
         cleanupTicks = 0;
@@ -459,7 +456,18 @@ public class FONetherrackCollector extends Module {
             state = State.FIND_POINT;
             return;
         }
+        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
+            state = State.RETURN_TO_RANGE;
+            return;
+        }
         if (mc.currentScreen != null) return;
+        if (!ensureFortuneInHand()) {
+            fail("背包没有可用的时运镐，已停止");
+            return;
+        }
+        if (checkLowPickaxe()) {
+            return;
+        }
         if (clearBlocks.isEmpty()) {
             for (int dx = -1; dx <= 1; dx++) {
                 for (int dz = -1; dz <= 1; dz++) {
@@ -499,10 +507,18 @@ public class FONetherrackCollector extends Module {
             state = State.PATH_TO_POINT;
             return;
         }
+        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
+            state = State.RETURN_TO_RANGE;
+            return;
+        }
 
+        if (!ensureFortuneInHand()) {
+            fail("背包没有可用的时运镐，已停止");
+            return;
+        }
         craftQuartzBlock();
 
-        if (tickCount % 20 == 0 && checkLowPickaxe()) {
+        if (checkLowPickaxe()) {
             return;
         }
 
@@ -547,8 +563,16 @@ public class FONetherrackCollector extends Module {
             state = State.FIND_POINT;
             return;
         }
+        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
+            state = State.RETURN_TO_RANGE;
+            return;
+        }
         if (mc.currentScreen != null) return;
-        if (tickCount % 20 == 0 && checkLowPickaxe()) {
+        if (!ensureFortuneInHand()) {
+            fail("背包没有可用的时运镐，已停止");
+            return;
+        }
+        if (checkLowPickaxe()) {
             return;
         }
         craftQuartzBlock();
@@ -588,8 +612,16 @@ public class FONetherrackCollector extends Module {
             state = State.MINING_POINT;
             return;
         }
+        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
+            state = State.RETURN_TO_RANGE;
+            return;
+        }
         if (mc.currentScreen != null) return;
-        if (tickCount % 20 == 0 && checkLowPickaxe()) {
+        if (!ensureFortuneInHand()) {
+            fail("背包没有可用的时运镐，已停止");
+            return;
+        }
+        if (checkLowPickaxe()) {
             return;
         }
         craftQuartzBlock();
@@ -920,6 +952,10 @@ public class FONetherrackCollector extends Module {
             fail("背包没有末影箱，已停止");
             return;
         }
+        if (findSilkTouchPickaxeSlot() == -1) {
+            fail("背包缺少精准采集镐，无法回收末影箱");
+            return;
+        }
         BlockPos target = findPlacePosition(safeSpot);
         if (target == null) {
             if (!retryPlaceMove()) return;
@@ -1101,6 +1137,20 @@ public class FONetherrackCollector extends Module {
 
     // ================= 镐盒 =================
 
+    private boolean ensureFortuneInHand() {
+        int selected = mc.player.getInventory().getSelectedSlot();
+        if (isFortunePickaxe(mc.player.getInventory().getStack(selected))) return true;
+        int slot = findFortunePickaxeSlot();
+        if (slot == -1) return false;
+        if (slot <= 8) {
+            selectHotbar(slot);
+        } else {
+            InvUtils.move().from(slot).toHotbar(selected);
+            selectHotbar(selected);
+        }
+        return isFortunePickaxe(mc.player.getInventory().getStack(selected));
+    }
+
     private boolean checkLowPickaxe() {
         int selected = mc.player.getInventory().getSelectedSlot();
         ItemStack held = mc.player.getInventory().getStack(selected);
@@ -1142,10 +1192,23 @@ public class FONetherrackCollector extends Module {
         }
         if (!ensureStandingAt(safeSpot)) return;
 
-        int freeHotbar = findEmptyHotbarExcept(pickSwapHotbar);
-        if (freeHotbar == -1) {
-            fail("快捷栏没有空位放镐盒，已停止");
-            return;
+        int freeHotbar;
+        if (pickSwapBoxSlot <= 8) {
+            // 镐盒本来就在快捷栏：直接选中它，不需要再找一个空位。
+            freeHotbar = pickSwapBoxSlot;
+        } else {
+            freeHotbar = findEmptyHotbarExcept(pickSwapHotbar);
+            if (freeHotbar == -1) {
+                // 快捷栏全满：把镐盒和手里低耐久镐交换，先把盒放下去。
+                // 低耐久镐会留在背包，后面 ensureFortuneInHand 会处理，不再直接停模块。
+                freeHotbar = pickSwapHotbar;
+                InvUtils.move().from(pickSwapBoxSlot).toHotbar(pickSwapHotbar);
+                if (!AutoMining.isShulkerBoxItem(mc.player.getInventory().getStack(pickSwapHotbar).getItem())) {
+                    fail("快捷栏没有空位放镐盒，已停止");
+                    return;
+                }
+                pickSwapBoxSlot = pickSwapHotbar;
+            }
         }
         pickPlaceHotbar = freeHotbar;
 
@@ -1186,14 +1249,26 @@ public class FONetherrackCollector extends Module {
         if (PickaxeBoxLogic.shouldRepair(picks)) {
             int empty = findEmptyShulkerSlot(h);
             if (empty == -1) {
-                fail("镐盒没有空位收低耐久镐，已停止");
+                // 镐盒满格时没有空槽可用：先和盒内一把低耐久镐 SWAP，
+                // 手里修复的这把以后直接和盒内下一把低耐久镐轮换，不再要求空槽。
+                int first = PickaxeBoxLogic.selectRepairSlot(picks);
+                if (first == -1) {
+                    fail("镐盒里没有可修复的时运镐，已停止");
+                    return;
+                }
+                mc.interactionManager.clickSlot(h.syncId, first, pickSwapHotbar, SlotActionType.SWAP, mc.player);
+                repairHotbar = pickSwapHotbar;
+                repairOriginBoxSlot = first;
+                repairFullBox = true;
+                        info("盒内时运镐都低于 4%，镐盒已满，开始轮换修复");
+                waitTicks(State.REPAIR_START, 4);
                 return;
             }
             mc.interactionManager.clickSlot(h.syncId, empty, pickSwapHotbar, SlotActionType.SWAP, mc.player);
             repairHotbar = pickSwapHotbar;
             repairOriginBoxSlot = -1;
-            quartzPresenceChecked = false;
-            info("盒内时运镐都低于 4%，先收手持镐再逐把修复");
+            repairFullBox = false;
+                info("盒内时运镐都低于 4%，先收手持镐再逐把修复");
             waitTicks(State.REPAIR_NEXT, 4);
             return;
         }
@@ -1246,15 +1321,7 @@ public class FONetherrackCollector extends Module {
             return;
         }
         PathManagers.get().setMiningYRange(QUARTZ_MIN_Y, QUARTZ_MAX_Y);
-        if (!quartzPresenceChecked) {
-            quartzPresenceChecked = true;
-            if (!hasQuartzNearby(32)) {
-                fail("附近 32 格没有石英，无法修镐，已停止");
-                return;
-            }
-        }
         PathManagers.get().mine(Blocks.NETHER_QUARTZ_ORE);
-        repairStartTick = tickCount;
         repairMineRestartTick = tickCount;
         repairLastDamage = held.getDamage();
         repairLastProgressTick = tickCount;
@@ -1278,12 +1345,8 @@ public class FONetherrackCollector extends Module {
         if (held.getDamage() < repairLastDamage) {
             repairLastDamage = held.getDamage();
             repairLastProgressTick = tickCount;
-        } else if (tickCount - repairLastProgressTick > 600) {
-            fail("挖石英 600 tick 耐久不变，可能没有石英，已停止");
-            return;
-        }
-        if (tickCount - repairStartTick > 1200) {
-            fail("单把时运镐 60 秒未修满，已停止（未丢镐）");
+        } else if (tickCount - repairLastProgressTick > 2400) {
+            fail("挖石英 2 分钟耐久不变，可能没有石英，已停止");
             return;
         }
         if (mc.player.getInventory().getSelectedSlot() != repairHotbar) {
@@ -1324,8 +1387,28 @@ public class FONetherrackCollector extends Module {
             mc.player.closeHandledScreen();
             minePos = placedPos;
             placedPos = null;
+            repairFullBox = false;
             info("最后一把时运镐已修满，留在手中收盒");
             state = State.REPAIR_MINE_BOX;
+            return;
+        }
+
+        if (repairFullBox) {
+            // 满盒轮换：手里是刚修好的镐，直接和盒内下一把低耐久镐 SWAP，
+            // 修好的进盒、低耐久的到手里继续修，全程不需要空槽。
+            int nextSlot = PickaxeBoxLogic.selectRepairSlot(picks);
+            if (nextSlot == -1) {
+                mc.player.closeHandledScreen();
+                minePos = placedPos;
+                placedPos = null;
+                repairFullBox = false;
+                info("盒内时运镐全部修满，收盒");
+                state = State.REPAIR_MINE_BOX;
+                return;
+            }
+            mc.interactionManager.clickSlot(h.syncId, nextSlot, repairHotbar, SlotActionType.SWAP, mc.player);
+            repairOriginBoxSlot = nextSlot;
+            waitTicks(State.REPAIR_START, 4);
             return;
         }
 
@@ -1368,7 +1451,7 @@ public class FONetherrackCollector extends Module {
             return;
         }
 
-        int boxSlot = selectRepairSlot(picks);
+        int boxSlot = PickaxeBoxLogic.selectRepairSlot(picks);
         if (boxSlot == -1) {
             fail("修复时找不到待修时运镐，已停止");
             return;
@@ -1401,32 +1484,6 @@ public class FONetherrackCollector extends Module {
         }
     }
 
-    private boolean hasQuartzNearby(int radius) {
-        BlockPos center = mc.player.getBlockPos();
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dy = -radius; dy <= radius; dy++) {
-                for (int dz = -radius; dz <= radius; dz++) {
-                    if (mc.world.getBlockState(center.add(dx, dy, dz)).getBlock() == Blocks.NETHER_QUARTZ_ORE) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
-    }
-
-    private int selectRepairSlot(List<PickCandidate> picks) {        int best = -1;
-        int lowestRemaining = Integer.MAX_VALUE;
-        for (PickCandidate p : picks) {
-            if (p.damage() <= 0) continue;
-            if (p.remainingDurability() < lowestRemaining) {
-                lowestRemaining = p.remainingDurability();
-                best = p.boxSlot();
-            }
-        }
-        return best;
-    }
-
     private List<PickCandidate> readPicksFromScreen(ShulkerBoxScreenHandler h) {
         List<PickCandidate> picks = new ArrayList<>();
         for (int i = 0; i < 27; i++) {
@@ -1449,9 +1506,12 @@ public class FONetherrackCollector extends Module {
         if (NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY()) && mc.player.isOnGround()) {
             PathManagers.get().stop();
             PathManagers.get().setMiningYRange(NetherrackTargetLogic.MIN_Y, NetherrackTargetLogic.MAX_Y);
+            if (pointOrigin == null || !NetherrackTargetLogic.isYInRange(pointOrigin.getY())) {
+                pointOrigin = mc.player.getBlockPos();
+            }
             standingTarget = null;
             info("已回到 Y40~100，恢复 Nuker 采集");
-            state = State.PATH_TO_POINT;
+            state = State.FIND_POINT;
             return;
         }
         if (standingTarget != null) {
@@ -1473,9 +1533,9 @@ public class FONetherrackCollector extends Module {
                 return;
             }
         }
-        BlockPos target = findSafePointInYRange();
+        BlockPos target = findStandablePosInYRange();
         if (target == null) {
-            fail("修完后找不到 Y40~100 的安全点，已停止");
+            fail("修完后找不到通往 Y40~100 的落脚点，已停止");
             return;
         }
         standingTarget = target;
@@ -1483,7 +1543,7 @@ public class FONetherrackCollector extends Module {
         PathManagers.get().moveTo(target, false);
     }
 
-    private BlockPos findSafePointInYRange() {
+    private BlockPos findStandablePosInYRange() {
         BlockPos origin = mc.player.getBlockPos();
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
@@ -1491,10 +1551,10 @@ public class FONetherrackCollector extends Module {
             for (int dx = -r; dx <= r; dx++) {
                 for (int dz = -r; dz <= r; dz++) {
                     if (r > 0 && Math.abs(dx) != r && Math.abs(dz) != r) continue;
-                    for (int dy = -16; dy <= 16; dy++) {
+                    for (int dy = -64; dy <= 64; dy++) {
                         BlockPos p = origin.add(dx, dy, dz);
                         if (!NetherrackTargetLogic.isYInRange(p.getY())) continue;
-                        if (!isPointValid(p)) continue;
+                        if (!isStandable(p)) continue;
                         double dist = origin.getSquaredDistance(p);
                         if (dist < bestDist) {
                             bestDist = dist;
