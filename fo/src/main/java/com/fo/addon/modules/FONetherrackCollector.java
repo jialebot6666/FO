@@ -62,7 +62,7 @@ import java.util.function.Predicate;
  *
  * <p>以自动挖矿残骸模式状态机为骨架：固定点 3×3 地板 + 3×3×2 站立空间，
  * 清完一点存盒再换下一点；Nuker 只挖下界岩 Y 40~100，关闭后由 Baritone 寻路逐块挖。
- * 镐子模式分普通/多镐：普通单镐不自动换修，多镐扫描镐盒、低于 4% 一次 SWAP 换新镐；
+ * 镐子模式分普通/多镐：普通单镐不换盒、低耐久自动挖石英修这一把；多镐扫描镐盒、低于 4% 一次 SWAP 换新镐；
  * 盒内每把都低于 4% 才逐把挖石英修到满耐久。不改 AutoMining 钻石模式。
  */
 public class FONetherrackCollector extends Module {
@@ -83,7 +83,7 @@ public class FONetherrackCollector extends Module {
 
     private final Setting<Mode> pickaxeMode = sgGeneral.add(new EnumSetting.Builder<Mode>()
         .name("镐子模式")
-        .description("普通模式：单镐采集，不自动换镐/修镐；多镐模式：扫描镐盒自动换镐、修镐")
+        .description("普通模式：单镐，低耐久自动挖石英修镐；多镐模式：扫描镐盒自动换镐、修镐")
         .defaultValue(Mode.MULTI)
         .build());
 
@@ -210,6 +210,7 @@ public class FONetherrackCollector extends Module {
 
     private int repairHotbar = -1;
     private int repairOriginBoxSlot = -1;
+    private boolean normalRepair;
     private int repairMineRestartTick;
     private int repairLastDamage;
     private int repairLastProgressTick;
@@ -236,19 +237,16 @@ public class FONetherrackCollector extends Module {
             toggle();
             return;
         }
-        if (findSilkTouchPickaxeSlot() == -1) {
-            error("背包缺少精准采集镐，无法开启下界岩采集");
-            toggle();
-            return;
-        }
         boolean hasLoosePick = findFortunePickaxeSlot() != -1;
-        if (!hasLoosePick && findPickaxeBoxSlot() == -1) {
-            error("背包缺少时运镐，已停止");
-            toggle();
-            return;
-        }
-        if (PickaxeModeLogic.requiresPickaxeBox(pickaxeMode.get()) && findPickaxeBoxSlot() == -1) {
-            error("多镐模式缺少装时运镐的镐盒，已停止");
+        boolean hasPickBox = findPickaxeBoxSlot() != -1;
+        if (PickaxeModeLogic.requiresPickaxeBox(pickaxeMode.get())) {
+            if (!hasPickBox) {
+                error("多镐模式缺少装时运镐的镐盒，已停止");
+                toggle();
+                return;
+            }
+        } else if (!hasLoosePick) {
+            error("普通模式缺少时运镐，已停止");
             toggle();
             return;
         }
@@ -353,6 +351,7 @@ public class FONetherrackCollector extends Module {
         pickOldRemaining = 0;
         repairHotbar = -1;
         repairOriginBoxSlot = -1;
+        normalRepair = false;
         repairMineRestartTick = 0;
         repairLastDamage = 0;
         repairLastProgressTick = 0;
@@ -1194,13 +1193,24 @@ public class FONetherrackCollector extends Module {
         if (!isFortunePickaxe(held)) return false;
         boolean low = NetherrackTargetLogic.isLowDurability(held.getMaxDamage(), held.getDamage());
         if (!low) return false;
-        if (PickaxeModeLogic.shouldStopForLowDurability(pickaxeMode.get(), true)) {
-            error("普通模式：时运镐剩余耐久低于 4%，已停止（不自动换镐）");
-            toggle();
+        if (pickaxeMode.get() == Mode.NORMAL) {
+            startNormalRepair(selected);
             return true;
         }
         startPickSwap(selected, held);
         return true;
+    }
+
+    /** 普通模式：单镐原地挖石英修满，不碰镐盒。 */
+    private void startNormalRepair(int hotbarSlot) {
+        normalRepair = true;
+        repairHotbar = hotbarSlot;
+        repairOriginBoxSlot = -1;
+        PathManagers.get().stop();
+        nukerTarget = null;
+        baritoneTarget = null;
+        info("普通模式：时运镐剩余耐久低于 4%，开始自动修镐");
+        state = State.REPAIR_START;
     }
 
     private void startPickSwap(int hotbarSlot, ItemStack held) {
@@ -1387,8 +1397,13 @@ public class FONetherrackCollector extends Module {
         }
         if (NetherrackTargetLogic.isFullyRepaired(held.getDamage())) {
             PathManagers.get().stop();
-            info("一把时运镐已修满，放回镐盒");
-            state = State.REPAIR_RETURN;
+            if (normalRepair) {
+                info("普通模式：时运镐已修满，恢复采集");
+                state = State.REPAIR_FINISH;
+            } else {
+                info("一把时运镐已修满，放回镐盒");
+                state = State.REPAIR_RETURN;
+            }
             return;
         }
         if (held.getDamage() < repairLastDamage) {
@@ -1523,6 +1538,7 @@ public class FONetherrackCollector extends Module {
     }
 
     private void repairFinish() {
+        normalRepair = false;
         if (NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
             PathManagers.get().setMiningYRange(NetherrackTargetLogic.MIN_Y, NetherrackTargetLogic.MAX_Y);
             info("修复完成，恢复下界岩采集");

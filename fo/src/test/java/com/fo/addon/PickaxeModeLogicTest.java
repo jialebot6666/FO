@@ -17,18 +17,6 @@ class PickaxeModeLogicTest {
     }
 
     @Test
-    void normalModeStopsOnLowDurability() {
-        assertTrue(PickaxeModeLogic.shouldStopForLowDurability(Mode.NORMAL, true));
-        assertFalse(PickaxeModeLogic.shouldStopForLowDurability(Mode.NORMAL, false));
-    }
-
-    @Test
-    void multiModeNeverStopsForLowDurability() {
-        assertFalse(PickaxeModeLogic.shouldStopForLowDurability(Mode.MULTI, true));
-        assertFalse(PickaxeModeLogic.shouldStopForLowDurability(Mode.MULTI, false));
-    }
-
-    @Test
     void modeLabelsAreChinese() {
         assertEquals("普通模式", Mode.NORMAL.toString());
         assertEquals("多镐模式", Mode.MULTI.toString());
