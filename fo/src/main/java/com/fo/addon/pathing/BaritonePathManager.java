@@ -471,4 +471,79 @@ public class BaritonePathManager implements IPathManager {
         }
         mineScanDroppedBackup = null;
     }
+
+    // ---- 普通模式液体避让：strictLiquidCheck + blocksToAvoid + avoidance ----
+
+    private Object strictLiquidCheckSetting;
+    private Object strictLiquidCheckBackup;
+    private Object blocksToAvoidSetting;
+    private Object blocksToAvoidBackup;
+    private Object avoidanceSetting;
+    private Object avoidanceBackupValue;
+
+    @Override
+    public void setLavaAvoidance(boolean enabled) {
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+
+            Object strict = getSettingObject(settings, "strictLiquidCheck");
+            Object avoid = getSettingObject(settings, "blocksToAvoid");
+            Object avoidance = getSettingObject(settings, "avoidance");
+
+            if (enabled) {
+                // 三个设置各自独立处理：任何一个字段名变动，其余仍然生效
+                if (strict != null) {
+                    java.lang.reflect.Field vf = strict.getClass().getField("value");
+                    if (strictLiquidCheckBackup == null) {
+                        strictLiquidCheckSetting = strict;
+                        strictLiquidCheckBackup = vf.get(strict);
+                    }
+                    vf.set(strict, Boolean.TRUE);
+                }
+                if (avoid != null) {
+                    java.lang.reflect.Field vf = avoid.getClass().getField("value");
+                    if (blocksToAvoidBackup == null) {
+                        blocksToAvoidSetting = avoid;
+                        blocksToAvoidBackup = vf.get(avoid);
+                    }
+                    Object current = vf.get(avoid);
+                    java.util.List<Object> next = new java.util.ArrayList<>();
+                    if (current instanceof java.util.List<?> list) next.addAll(list);
+                    if (next.stream().noneMatch(b -> b == net.minecraft.block.Blocks.LAVA)) {
+                        next.add(net.minecraft.block.Blocks.LAVA);
+                    }
+                    vf.set(avoid, next);
+                }
+                if (avoidance != null) {
+                    java.lang.reflect.Field vf = avoidance.getClass().getField("value");
+                    if (avoidanceBackupValue == null) {
+                        avoidanceSetting = avoidance;
+                        avoidanceBackupValue = vf.get(avoidance);
+                    }
+                    vf.set(avoidance, Boolean.TRUE);
+                }
+            } else {
+                if (strictLiquidCheckSetting != null && strictLiquidCheckBackup != null) {
+                    java.lang.reflect.Field vf = strictLiquidCheckSetting.getClass().getField("value");
+                    vf.set(strictLiquidCheckSetting, strictLiquidCheckBackup);
+                }
+                if (blocksToAvoidSetting != null && blocksToAvoidBackup != null) {
+                    java.lang.reflect.Field vf = blocksToAvoidSetting.getClass().getField("value");
+                    vf.set(blocksToAvoidSetting, blocksToAvoidBackup);
+                }
+                if (avoidanceSetting != null && avoidanceBackupValue != null) {
+                    java.lang.reflect.Field vf = avoidanceSetting.getClass().getField("value");
+                    vf.set(avoidanceSetting, avoidanceBackupValue);
+                }
+                strictLiquidCheckSetting = null;
+                strictLiquidCheckBackup = null;
+                blocksToAvoidSetting = null;
+                blocksToAvoidBackup = null;
+                avoidanceSetting = null;
+                avoidanceBackupValue = null;
+            }
+        } catch (Exception ignored) {
+        }
+    }
 }

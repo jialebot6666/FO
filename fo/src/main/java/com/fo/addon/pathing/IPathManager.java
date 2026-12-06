@@ -115,4 +115,12 @@ public interface IPathManager {
      */
     default void restoreMineScanDroppedItems() {
     }
+
+    /**
+     * 7.5 下界岩采集：普通模式写入 Baritone 的液体避让三件套：
+     * strictLiquidCheck=true、blocksToAvoid 追加岩浆、avoidance=true。
+     * 传 false 时恢复原值。默认空实现。
+     */
+    default void setLavaAvoidance(boolean enabled) {
+    }
 }

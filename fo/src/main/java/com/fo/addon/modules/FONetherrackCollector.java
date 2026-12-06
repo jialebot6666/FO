@@ -2,18 +2,17 @@ package com.fo.addon.modules;
 
 import com.fo.addon.AddonTemplate;
 import com.fo.addon.pathing.PathManagers;
+import com.fo.addon.utils.FacingLogic;
 import com.fo.addon.utils.InteractionUtils;
-import com.fo.addon.utils.NetherrackPointLogic;
-import com.fo.addon.utils.NetherrackStoreLogic;
+import com.fo.addon.utils.MiningStats;
 import com.fo.addon.utils.NetherrackTargetLogic;
+import com.fo.addon.utils.NukerMoveLogic;
 import com.fo.addon.utils.NukerSphericalLogic;
-import com.fo.addon.utils.PickaxeBoxLogic;
-import com.fo.addon.utils.PickaxeBoxLogic.BoxCandidate;
-import com.fo.addon.utils.PickaxeBoxLogic.PickCandidate;
-import com.fo.addon.utils.PickaxeModeLogic;
-import com.fo.addon.utils.PickaxeModeLogic.Mode;
+import com.fo.addon.utils.PickupTimeoutLogic;
 import meteordevelopment.meteorclient.events.entity.player.BlockBreakingCooldownEvent;
+import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.systems.modules.player.AutoTool;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
@@ -21,748 +20,780 @@ import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
-import meteordevelopment.meteorclient.systems.modules.player.AutoTool;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
 import meteordevelopment.orbit.EventPriority;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
+import net.minecraft.block.EnderChestBlock;
+import net.minecraft.block.FluidBlock;
+import net.minecraft.block.FlowerBlock;
+import net.minecraft.block.ShortPlantBlock;
 import net.minecraft.block.ShulkerBoxBlock;
-import net.minecraft.client.gui.screen.ingame.GenericContainerScreen;
+import net.minecraft.block.TallPlantBlock;
+import net.minecraft.client.gui.screen.ingame.CraftingScreen;
 import net.minecraft.client.gui.screen.ingame.ShulkerBoxScreen;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.ContainerComponent;
 import net.minecraft.enchantment.EnchantmentHelper;
 import net.minecraft.enchantment.Enchantments;
-import net.minecraft.entity.attribute.EntityAttributes;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
+import net.minecraft.recipe.RecipeDisplayEntry;
+import net.minecraft.registry.RegistryKey;
+import net.minecraft.registry.RegistryKeys;
+import net.minecraft.screen.CraftingScreenHandler;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.PlayerScreenHandler;
 import net.minecraft.screen.ShulkerBoxScreenHandler;
 import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.text.Text;
 import net.minecraft.util.Hand;
-import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.Heightmap;
 import net.minecraft.world.World;
+import net.minecraft.world.biome.Biome;
 
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.function.Predicate;
 
 /**
- * FO 下界岩采集（7.5）。
+ * FO 下界岩采集（7.5p7）。
  *
- * <p>以自动挖矿残骸模式状态机为骨架：固定点 3×3 地板 + 3×3×2 站立空间，
- * 清完一点存盒再换下一点；Nuker 只挖下界岩 Y 40~100，关闭后由 Baritone 寻路逐块挖。
- * 镐子模式分普通/多镐：普通单镐不换盒、低耐久自动挖石英修这一把；多镐扫描镐盒、低于 4% 一次 SWAP 换新镐；
- * 盒内每把都低于 4% 才逐把挖石英修到满耐久。不改 AutoMining 钻石模式。
+ * <p>一个模块、一个“核爆挖掘”开关：
+ * 开 = 照 AutoMineSand 的 nukerTick 球范围核爆，目标换成下界岩；
+ * 关 = 照 AutoMining 残骸模式的状态机，只把目标换成下界岩，Baritone 直接 mine。
+ * 两个模式共用单镐自动修镐、满包找安全位置存盒、自动扔垃圾、统计。
+ * 不搞固定点、不扫镐盒、不做多镐 SWAP、不改 AutoMining 钻石模式。
  */
 public class FONetherrackCollector extends Module {
-
+    /** 核爆水平半径、纵向上下限（照 AutoMineSand 默认 4 / -6~+6） */
     private static final int NUKER_RANGE = 4;
-    private static final int NUKER_MAX_INSTA = 30;
-    private static final int QUARTZ_MIN_Y = 10;
-    private static final int QUARTZ_MAX_Y = 117;
+    private static final int NUKER_MIN_DY = -6;
+    private static final int NUKER_MAX_DY = 6;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
-    private final SettingGroup sgStore = settings.createGroup("存盒");
+    private final SettingGroup sgStats = settings.createGroup("统计");
+
+    /** 状态机（照 AutoMining 残骸模式，去掉钻石/深暗专用状态） */
+    public enum MiningState {
+        IDLE,                    // 空闲（短暂等待后回到挖掘）
+        MINING,                  // 挖掘目标矿石
+        REPAIRING_PICKAXE,       // 挖石英修复镐子
+        INVENTORY_FULL,          // 背包满，寻找安全放置位置
+        FINDING_SAFE_SPOT,       // 重新寻找安全位置
+        PATHING_TO_SAFE_SPOT,    // 寻路前往安全位置
+        CLEARING_AREA,           // 挖掘 3x3x3 空间
+        PLACING_SHULKER,         // 放置潜影盒
+        STORING_ITEMS,           // 往潜影盒存储目标物品
+        STORING_IN_ENDER_CHEST,  // 末影箱界面：存满盒 / 取空盒
+        MINING_SHULKER,          // 挖掉已装满的潜影盒
+        MINING_ENDER_CHEST,      // 挖掉末影箱
+        PLACING_ENDER_CHEST,     // 放置末影箱
+        PICKING_UP_ITEM,         // 拾取掉落物（潜影盒/末影箱）
+        WAITING,                 // 等待 N tick 后回上一状态
+        PLACE_ROTATE_WAIT,       // 放置旋转等待（简化：直接放置）
+        PLACE_SNAPBACK_WAIT,     // 放置回弹等待（简化：直接恢复）
+        OPEN_ROTATE_WAIT,        // 打开容器旋转等待（简化：直接交互）
+        OPEN_SNAPBACK_WAIT       // 打开回弹等待（简化：直接恢复）
+    }
+
+    /** 拾取目标类型 */
+    public enum PickupTarget {
+        SHULKER_BOX,
+        ENDER_CHEST
+    }
+
+    /** 统计面板位置 */
+    public enum StatsHudPosition {
+        TOP_LEFT("左上"),
+        TOP_RIGHT("右上"),
+        BOTTOM_LEFT("左下"),
+        BOTTOM_RIGHT("右下");
+
+        private final String label;
+
+        StatsHudPosition(String label) {
+            this.label = label;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
 
     private final Setting<Boolean> nuker = sgGeneral.add(new BoolSetting.Builder()
-        .name("核爆挖掘（Nuker）")
-        .description("开启：固定点极速挖下界岩；关闭：Baritone 寻路逐块挖。两种方式 Y 都限 40~100")
+        .name("核爆挖掘")
+        .description("开启：球范围核爆挖下界岩；关闭：Baritone 逐块挖。两个模式共用修镐和存盒。")
         .defaultValue(true)
-        .build());
-
-    private final Setting<Mode> pickaxeMode = sgGeneral.add(new EnumSetting.Builder<Mode>()
-        .name("镐子模式")
-        .description("普通模式：单镐，低耐久自动挖石英修镐；多镐模式：扫描镐盒自动换镐、修镐")
-        .defaultValue(Mode.MULTI)
+        .onChanged(v -> onNukerModeChanged(v))
         .build());
 
     private final Setting<Boolean> autoTrash = sgGeneral.add(new BoolSetting.Builder()
         .name("自动扔垃圾")
-        .description("联动 FO 自动扔垃圾白名单，保留下界岩、时运镐、镐盒、潜影盒、食物、图腾、石英")
+        .description("联动开启自动扔垃圾（白名单模式，保留石英、下界岩、镐、潜影盒、末影箱、食物、图腾）。")
+        .defaultValue(true)
+        .build());
+
+    private final Setting<Boolean> autoKillAura = sgGeneral.add(new BoolSetting.Builder()
+        .name("联动杀戮光环")
+        .description("开启模块时同步开启 FO 杀戮光环，关闭时同步关闭（成对联动）")
         .defaultValue(true)
         .build());
 
     private final Setting<Boolean> debugOutput = sgGeneral.add(new BoolSetting.Builder()
         .name("调试输出")
-        .description("在聊天栏输出状态切换与目标信息")
+        .description("在聊天栏输出详细状态信息.")
         .defaultValue(false)
         .build());
 
-    private final Setting<Boolean> autoStore = sgStore.add(new BoolSetting.Builder()
-        .name("自动存盒")
-        .description("背包空槽不足或清完一个点时，放下界岩到潜影盒")
+    private final Setting<Boolean> avoidMobs = sgGeneral.add(new BoolSetting.Builder()
+        .name("怪物避让")
+        .description("设置 Baritone 怪物避让（探测半径/系数/刷怪笼避让）.")
         .defaultValue(true)
         .build());
 
-    private final Setting<Integer> storeEmptySlots = sgStore.add(new IntSetting.Builder()
-        .name("存盒空槽阈值")
-        .description("主背包空格少于等于该值时提前存盒，不等到满")
-        .defaultValue(6)
-        .min(0)
-        .max(9)
-        .sliderMin(0)
-        .sliderMax(9)
+    private final Setting<Boolean> avoidBlocks = sgGeneral.add(new BoolSetting.Builder()
+        .name("方块避让")
+        .description("设置 Baritone 方块避让，防止挖到刷怪笼等危险方块.")
+        .defaultValue(true)
         .build());
 
-    private enum State {
-        IDLE,
-        FIND_POINT,
-        PATH_TO_POINT,
-        CLEAR_POINT,
-        MINING_POINT,
-        NUKER,
-        BARITONE_MINE,
-        COLLECT_DROPS,
-        STORE_PLACE_BOX,
-        STORE_OPEN_BOX,
-        STORE_MINE_BOX,
-        STORE_PLACE_ENDER,
-        STORE_ENDER,
-        STORE_MINE_ENDER,
-        STORE_PICKUP,
-        PICK_PLACE_BOX,
-        PICK_OPEN_BOX,
-        PICK_CLOSE_BOX,
-        PICK_MINE_BOX,
-        PICK_PICKUP,
-        REPAIR_START,
-        REPAIR_MINING,
-        REPAIR_RETURN,
-        REPAIR_NEXT,
-        REPAIR_MINE_BOX,
-        REPAIR_FINISH_PICKUP,
-        REPAIR_FINISH,
-        RETURN_TO_RANGE,
-        CLEANUP_STOP,
-        WAITING
-    }
+    private final Setting<Integer> pickaxeThreshold = sgGeneral.add(new IntSetting.Builder()
+        .name("镐子耐久阈值")
+        .description("时运镐剩余耐久低于该值时自动挖石英修复；两个模式都生效.")
+        .defaultValue(200)
+        .min(50)
+        .sliderMin(50)
+        .sliderMax(500)
+        .build());
 
-    private enum PickupKind {
-        STORE_BOX,
-        ENDER_CHEST,
-        PICK_BOX,
-        PICK_BOX_REPAIR,
-        CLEANUP
-    }
+    private final Setting<Boolean> placeRotate = sgGeneral.add(new BoolSetting.Builder()
+        .name("放置旋转")
+        .description("放置/打开容器前旋转视角对准目标，避免服务器视线回溯拒绝交互.")
+        .defaultValue(true)
+        .build());
 
-    private State state = State.IDLE;
-    private State previousState = State.IDLE;
-    private int stateWaitTicks;
-    private int tickCount;
+    // ===== 统计 =====
+    private final Setting<Boolean> miningStats = sgStats.add(new BoolSetting.Builder()
+        .name("挖矿统计")
+        .description("统计本局挖到的下界岩、存盒次数与效率，关闭模块时聊天汇报.")
+        .defaultValue(true)
+        .build());
 
-    private BlockPos pointOrigin;
-    private BlockPos pointCenter;
-    private List<NetherrackPointLogic.Offset> pointOffsets = List.of();
-    private int pointIndex;
-    private int pointPathFails;
-    private int pointNoTargetTicks;
-    private int pointBatchMisses;
-    private int collectTicks;
-    private boolean collectAdvancePoint;
+    private final Setting<Boolean> statsHud = sgStats.add(new BoolSetting.Builder()
+        .name("统计面板")
+        .description("在游戏画面角落显示本局统计.")
+        .defaultValue(true)
+        .build());
 
-    private BlockPos nukerTarget;
-    private BlockPos baritoneTarget;
-    private BlockPos baritoneStand;
-    private final Set<BlockPos> baritoneBlacklist = new HashSet<>();
-    private int pathTimeoutTicks;
-    private int baritoneIdleTicks;
-    private int baritoneRestartTick;
-    private boolean bootstrapPick;
+    private final Setting<StatsHudPosition> statsHudPosition = sgStats.add(new EnumSetting.Builder<StatsHudPosition>()
+        .name("面板位置")
+        .description("统计面板显示在哪个角落.")
+        .defaultValue(StatsHudPosition.TOP_RIGHT)
+        .build());
 
-    private BlockPos safeSpot;
-    private BlockPos placedPos;
-    private BlockPos minePos;
-    private int mineRestoreHotbar = -1;
-    private BlockPos placeTarget;
-    private Predicate<BlockState> placeExpected;
-    private State placeNextState;
-    private int placeVerifyTicks;
-    private int placeFailCount;
-    private int placeRetryTicks;
-    private BlockPos lastPlaceFailPos;
-    private BlockPos standingTarget;
-    private int standWaitTicks;
-    private int openContainerTicks;
-    private int lastOpenTick = -100;
+    private final Setting<Integer> statsReportMinutes = sgStats.add(new IntSetting.Builder()
+        .name("汇报间隔")
+        .description("每隔多少分钟在聊天栏汇报一次本局统计，0 为关闭定时汇报.")
+        .defaultValue(10)
+        .min(0)
+        .sliderMin(0)
+        .sliderMax(60)
+        .build());
 
-    private boolean storingToEnder;
-    private boolean storeAdvancePoint;
-    private PickupKind pickupKind;
-    private int pickupBaseCount;
-    private int pickupTimeoutTicks;
+    // ===== 状态机 =====
+    private MiningState state = MiningState.IDLE;
+    private MiningState previousState = MiningState.IDLE;
+    private int stateWaitTicks = 0;
+    private int tickCount = 0;
+    private int lastPickaxeCheck = 0;
+    private int miningStartedTick = 0;
+    private int pathTimeoutTicks = 0;
+    private int pickupTimeoutTicks = 0;
+    private int placeActionTicks = 0;
+    private int lastTrashTick = -100;
+    private int placeRetryTicks = 0;             // V4.56：放置格被占用时"挪开一格重试"窗口
+    private BlockPos standingTarget = null;      // V4.57：放置前强制回洞里的目标站立格
 
-    private int pickSwapHotbar = -1;
-    private int pickSwapBoxSlot = -1;
-    private int pickPlaceHotbar = -1;
-    private int pickOldDamage;
-    private int pickOldRemaining;
+    // ===== 放置校验（7.4p1：发包后必须确认方块真的放下） =====
+    private int placeVerifyTicks = 0;
+    private int placeFailCount = 0;
+    private Predicate<BlockState> placeExpected = null;
+    private MiningState placeNextState = null;
+    private BlockPos lastPlaceFailPos = null;
+    private int lastOpenTick = -100;              // 打开容器节流：两次右键至少隔 4 tick
 
-    private int repairHotbar = -1;
-    private int repairOriginBoxSlot = -1;
-    private boolean normalRepair;
-    private int repairMineRestartTick;
-    private int repairLastDamage;
-    private int repairLastProgressTick;
-    private boolean repairFullBox;
+    // ===== 修复超时 =====
+    private int repairStartTick = 0;
 
-    private int clearIndex;
+    // ===== 统计 =====
+    private final MiningStats miningStatsData = new MiningStats();
+    private int lastStatsSampleTick = 0;
+    private int lastStatsReportTick = 0;
+
+    // ===== 目标位置 =====
+    private BlockPos safeSpot = null;          // 安全放置位置（3x3x3 清理中心）
+    private BlockPos placeTarget = null;       // 待放置方块位置
+    private BlockPos placedPos = null;         // 已放置方块（潜影盒/末影箱）
+    private BlockPos minePos = null;           // 正在手动挖掘的方块
+    private BlockPos openTarget = null;        // 待打开的容器
+
+    // ===== 核爆 =====
+    private BlockPos nukerTarget = null;
+    private List<int[]> nukerOffsets = List.of();
+    private int nukerOffsetRange = -1;
+    private BlockPos nearestNetherrack = null;
+    private int nearestScanTick = -100;
+    private int nukerNoTargetTicks = 0;
+
+    private int repairPickaxeSlot = -1;        // 需要修复的镐子背包槽
+    private PickupTarget pickupTargetType = null;
+    private int pickupBaseCount = 0;           // 进入拾取时背包中目标物品数量（计数+1即拾取完成，对齐 misaka）
+    private int pickupPathTicks = 0;           // 当前拾取寻路持续 tick（保留字段，V4.47 起不再用于门控）
+    private boolean storingToEnder = false;    // 正在走末影箱取盒流程
+    private boolean storedInCurrentBox = false; // 当前潜影盒是否真的存入过目标物品（统计存盒次数用）
+    private int openContainerTicks = 0;          // V4.58：打开容器等待 tick（20 秒超时报错断开，防界面残留卡死）
+    private String appliedYRange = null;          // V4.61：当前已应用的 Baritone Y 范围（"min~max"），变化才弹通知
+    private boolean disconnectFlag = false;
+    private String disconnectMsg = null;
+
+    // ===== 3x3x3 清理 =====
     private final List<BlockPos> clearBlocks = new ArrayList<>();
-
-    private int cleanupTicks;
-    private boolean cleanupPickupStarted;
+    private int clearIndex = 0;
 
     public FONetherrackCollector() {
-        super(AddonTemplate.CATEGORY, "FO 下界岩采集",
-            "固定点扫荡下界岩：Nuker/Baritone 双模式，只挖 Y40~100 下界岩，自动存盒、换镐、修镐。");
+        super(AddonTemplate.CATEGORY, "FO 下界岩采集", "自动采集下界岩：核爆范围挖或逐块挖，自动修镐、满包找安全位置存盒。");
     }
 
     // ================= 生命周期 =================
 
     @Override
     public void onActivate() {
-        if (mc.player == null || mc.world == null) return;
-        if (mc.world.getRegistryKey() != World.NETHER) {
-            error("FO 下界岩采集仅限下界使用");
-            toggle();
-            return;
-        }
-        boolean hasLoosePick = findFortunePickaxeSlot() != -1;
-        boolean hasPickBox = findPickaxeBoxSlot() != -1;
-        if (PickaxeModeLogic.requiresPickaxeBox(pickaxeMode.get())) {
-            if (!hasPickBox) {
-                error("多镐模式缺少装时运镐的镐盒，已停止");
-                toggle();
-                return;
-            }
-        } else if (!hasLoosePick) {
-            error("普通模式缺少时运镐，已停止");
-            toggle();
-            return;
-        }
-        if (autoStore.get() && findStorageBoxSlot(Items.NETHERRACK) == -1
-            && findSlot(Items.ENDER_CHEST) == -1) {
-            error("自动存盒已开启，但背包没有可用空盒或末影箱，已停止");
+        if (mc.player == null || mc.world == null) {
             toggle();
             return;
         }
 
-        PathManagers.get().applyMiningAvoidance(true, true);
-        PathManagers.get().setAutoTool(false);
+        if (mc.world.getRegistryKey() != World.NETHER) {
+            error("仅限下界使用！");
+            toggle();
+            return;
+        }
+
+        if (!(PathManagers.get() instanceof com.fo.addon.pathing.BaritonePathManager)) {
+            error("未检测到 Baritone，无法寻路/挖掘！");
+            toggle();
+            return;
+        }
+
+        if (findFortunePickaxeSlot() == -1) {
+            error("背包缺少时运镐！需要至少一把带时运附魔的镐。");
+            toggle();
+            return;
+        }
+
+        if (findStorageBoxSlot(Items.NETHERRACK) == -1 && findSlot(Items.ENDER_CHEST) == -1) {
+            error("背包缺少存盒物品！需要可用的潜影盒或末影箱。");
+            toggle();
+            return;
+        }
+
+        AutoLog logPlus = Modules.get().get(AutoLog.class);
+        if (logPlus != null && !logPlus.isActive()) {
+            info("建议打开 FO Log增强版 模块（血量/图腾过低自动下线保护）");
+        }
+
+        PathManagers.get().applyMiningAvoidance(avoidMobs.get(), avoidBlocks.get());
         PathManagers.get().setAssumeExternalAutoTool(true);
-        PathManagers.get().setAllowPlace(false);
-        PathManagers.get().setProtectedBlocks(protectedBlocks());
         PathManagers.get().setMineScanDroppedItems(true);
-        PathManagers.get().setMiningYRange(NetherrackTargetLogic.MIN_Y, NetherrackTargetLogic.MAX_Y);
+        PathManagers.get().stop();
+        // 只有普通模式需要 Baritone 液体避让；核爆模式自己过滤，切回普通时 startMining 会再写入
+        if (!nuker.get()) PathManagers.get().setLavaAvoidance(true);
+
+        AutoTool autoTool = Modules.get().get(AutoTool.class);
+        if (autoTool != null && !autoTool.isActive()) autoTool.toggle();
 
         if (autoTrash.get()) {
             AutoTrash trash = Modules.get().get(AutoTrash.class);
             if (trash != null) trash.enableForNetherrackLink();
         }
 
-        resetRunState();
-        bootstrapPick = !hasLoosePick;
-        pointOrigin = mc.player.getBlockPos();
-        if (!NetherrackTargetLogic.isYInRange(pointOrigin.getY())) {
-            info("当前 Y=" + pointOrigin.getY() + " 不在 40~100，先回到作业范围");
-            pointOrigin = null;
-            state = State.RETURN_TO_RANGE;
-            return;
+        if (autoKillAura.get()) {
+            FOKillAura ka = Modules.get().get(FOKillAura.class);
+            if (ka != null && !ka.isActive()) ka.toggle();
         }
-        pointOffsets = NetherrackPointLogic.spiral(64, NUKER_RANGE * 2);
-        pointIndex = 0;
-        state = State.FIND_POINT;
-        info("已启动：镐子模式=" + pickaxeMode.get() + "，Nuker=" + (nuker.get() ? "开" : "关"));
+
+        state = MiningState.MINING;
+        tickCount = 0;
+        miningStartedTick = 0;
+        lastPickaxeCheck = 0;
+        repairStartTick = 0;
+        pathTimeoutTicks = 0;
+        pickupTimeoutTicks = 0;
+        placeRetryTicks = 0;
+        stateWaitTicks = 0;
+        openContainerTicks = 0;
+        placeVerifyTicks = 0;
+        clearBlocks.clear();
+        clearIndex = 0;
+        placeFailCount = 0;
+        placeExpected = null;
+        lastPlaceFailPos = null;
+        lastOpenTick = -100;
+        safeSpot = null;
+        placeTarget = null;
+        placedPos = null;
+        standingTarget = null;
+        openTarget = null;
+        repairPickaxeSlot = -1;
+        pickupTargetType = null;
+        pickupBaseCount = 0;
+        storingToEnder = false;
+        storedInCurrentBox = false;
+        disconnectFlag = false;
+        disconnectMsg = null;
+        nukerTarget = null;
+        nukerOffsets = List.of();
+        nukerOffsetRange = -1;
+        nearestNetherrack = null;
+        nearestScanTick = -100;
+        nukerNoTargetTicks = 0;
+        miningStatsData.reset(true, 0, currentMiningValue());
+        lastStatsSampleTick = 0;
+        lastStatsReportTick = 0;
+        if (!nuker.get()) startMining();
+        info("已启动（" + (nuker.get() ? "核爆模式" : "普通模式") + "）");
     }
 
     @Override
     public void onDeactivate() {
-        if (mc.player != null && mc.currentScreen != null) {
-            mc.player.closeHandledScreen();
+        // 关闭前最后汇报一次本局统计
+        reportStats();
+        miningStatsData.stop();
+        // 恢复 Baritone 设置 + 关闭联动 + 停止寻路/挖掘
+        // 先恢复本模块的岩浆避让，再恢复 AutoMining 的通用避让，避免覆盖顺序反了
+        PathManagers.get().setLavaAvoidance(false);
+        PathManagers.get().resetMiningAvoidance();
+        PathManagers.get().restoreMineScanDroppedItems();
+        if (autoTrash.get()) {
+            AutoTrash trash = Modules.get().get(AutoTrash.class);
+            if (trash != null) trash.disableForNetherrackLink();
+        }
+        // FO 杀戮光环联动（成对：关→关）
+        if (autoKillAura.get()) {
+            FOKillAura ka = Modules.get().get(FOKillAura.class);
+            if (ka != null && ka.isActive()) ka.toggle();
         }
         PathManagers.get().stop();
-        PathManagers.get().restoreProtectedBlocks();
-        PathManagers.get().setAllowPlace(true);
-        PathManagers.get().resetMiningAvoidance();
-
-        AutoTrash trash = Modules.get().get(AutoTrash.class);
-        if (trash != null) trash.disableForNetherrackLink();
-        if (placedPos != null) {
-            info("已停止，现场有放置的潜影盒，请手动回收");
-        }
-        resetRunState();
-        state = State.IDLE;
-    }
-
-    private void resetRunState() {
-        tickCount = 0;
-        stateWaitTicks = 0;
-        pointOrigin = null;
-        pointCenter = null;
-        pointOffsets = List.of();
-        pointIndex = 0;
-        pointPathFails = 0;
-        pointNoTargetTicks = 0;
-        pointBatchMisses = 0;
-        collectTicks = 0;
-        collectAdvancePoint = false;
-        nukerTarget = null;
-        baritoneTarget = null;
-        baritoneStand = null;
-        baritoneBlacklist.clear();
-        pathTimeoutTicks = 0;
-        baritoneIdleTicks = 0;
-        baritoneRestartTick = 0;
-        bootstrapPick = false;
+        state = MiningState.IDLE;
+        previousState = MiningState.IDLE;
         safeSpot = null;
-        placedPos = null;
-        minePos = null;
-        mineRestoreHotbar = -1;
         placeTarget = null;
-        placeExpected = null;
-        placeNextState = null;
+        placedPos = null;
+        standingTarget = null;
+        openContainerTicks = 0;
+        openTarget = null;
+        lastOpenTick = -100;
         placeVerifyTicks = 0;
         placeFailCount = 0;
-        placeRetryTicks = 0;
+        placeExpected = null;
         lastPlaceFailPos = null;
-        standingTarget = null;
-        standWaitTicks = 0;
-        openContainerTicks = 0;
-        lastOpenTick = -100;
-        storingToEnder = false;
-        storeAdvancePoint = false;
-        pickupKind = null;
-        pickupBaseCount = 0;
+        repairStartTick = 0;
+        appliedYRange = null;
+        pathTimeoutTicks = 0;
         pickupTimeoutTicks = 0;
-        pickSwapHotbar = -1;
-        pickSwapBoxSlot = -1;
-        pickPlaceHotbar = -1;
-        pickOldDamage = 0;
-        pickOldRemaining = 0;
-        repairHotbar = -1;
-        repairOriginBoxSlot = -1;
-        normalRepair = false;
-        repairMineRestartTick = 0;
-        repairLastDamage = 0;
-        repairLastProgressTick = 0;
-        repairFullBox = false;
-        clearIndex = 0;
+        placeRetryTicks = 0;
+        stateWaitTicks = 0;
         clearBlocks.clear();
-        cleanupTicks = 0;
-        cleanupPickupStarted = false;
+        clearIndex = 0;
+        repairPickaxeSlot = -1;
+        pickupTargetType = null;
+        storingToEnder = false;
+        storedInCurrentBox = false;
+        pickupPathTicks = 0;
+        pickupBaseCount = 0;
+        nukerTarget = null;
+        nukerOffsets = List.of();
+        nukerOffsetRange = -1;
+        nearestNetherrack = null;
+        nearestScanTick = -100;
+        nukerNoTargetTicks = 0;
     }
-
-    // ================= 主循环 =================
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
         if (mc.player == null || mc.world == null) return;
         tickCount++;
 
+        // 统计采样（每 20 tick 一次）+ 定时聊天汇报
+        if (miningStats.get() && miningStatsData.isRunning()) {
+            if (tickCount - lastStatsSampleTick >= 20) {
+                miningStatsData.sample(currentMiningValue());
+                lastStatsSampleTick = tickCount;
+            }
+            int reportTicks = statsReportMinutes.get() * 1200;
+            if (reportTicks > 0 && tickCount - lastStatsReportTick >= reportTicks) {
+                reportStats();
+                lastStatsReportTick = tickCount;
+            }
+        }
+
+        // 断开连接兜底
+        if (disconnectFlag) {
+            disconnect(disconnectMsg != null ? disconnectMsg : "下界岩采集异常，自动断开连接");
+            disconnectFlag = false;
+        }
+
+        // 状态机分发
         switch (state) {
-            case IDLE -> {
-            }
-            case FIND_POINT -> findingPoint();
-            case PATH_TO_POINT -> pathingToPoint();
-            case CLEAR_POINT -> clearingPoint();
-            case MINING_POINT -> miningPoint();
-            case NUKER -> nukerTick();
-            case BARITONE_MINE -> baritoneMineTick();
-            case COLLECT_DROPS -> collectingDrops();
-            case STORE_PLACE_BOX -> placingStoreBox();
-            case STORE_OPEN_BOX -> storingItems();
-            case STORE_MINE_BOX -> miningStoreBox();
-            case STORE_PLACE_ENDER -> placingEnderChest();
-            case STORE_ENDER -> storingInEnderChest();
-            case STORE_MINE_ENDER -> miningEnderChest();
-            case STORE_PICKUP -> pickingUpItem();
-            case PICK_PLACE_BOX -> placingPickBox();
-            case PICK_OPEN_BOX -> openingPickBox();
-            case PICK_CLOSE_BOX -> closingPickBox();
-            case PICK_MINE_BOX -> miningPickBox();
-            case PICK_PICKUP -> pickingUpItem();
-            case REPAIR_START -> repairStart();
-            case REPAIR_MINING -> repairMining();
-            case REPAIR_RETURN -> repairReturn();
-            case REPAIR_NEXT -> repairNext();
-            case REPAIR_MINE_BOX -> miningRepairBox();
-            case REPAIR_FINISH_PICKUP -> pickingUpItem();
-            case REPAIR_FINISH -> repairFinish();
-            case RETURN_TO_RANGE -> returnToRange();
-            case CLEANUP_STOP -> cleanupStop();
+            case IDLE -> idle();
+            case MINING -> mining();
+            case REPAIRING_PICKAXE -> repairingPickaxe();
+            case INVENTORY_FULL -> inventoryFull();
+            case FINDING_SAFE_SPOT -> findingSafeSpot();
+            case PATHING_TO_SAFE_SPOT -> pathingToSafeSpot();
+            case CLEARING_AREA -> clearingArea();
+            case PLACING_SHULKER -> placingShulker();
+            case STORING_ITEMS -> storingItems();
+            case STORING_IN_ENDER_CHEST -> storingInEnderChest();
+            case MINING_SHULKER -> miningShulker();
+            case MINING_ENDER_CHEST -> miningEnderChest();
+            case PLACING_ENDER_CHEST -> placingEnderChest();
+            case PICKING_UP_ITEM -> pickingUpItem();
             case WAITING -> waiting();
+            case PLACE_ROTATE_WAIT, PLACE_SNAPBACK_WAIT, OPEN_ROTATE_WAIT, OPEN_SNAPBACK_WAIT -> rotateWaitFallthrough();
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    private void onBlockBreakingCooldown(BlockBreakingCooldownEvent event) {
-        if (nuker.get() && state == State.NUKER && mc.currentScreen == null) {
-            event.cooldown = 0;
+    // ================= 统计 / HUD =================
+
+    /** 当前背包的下界岩数量 */
+    private int currentMiningValue() {
+        int value = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = mc.player.getInventory().getStack(i);
+            if (!s.isEmpty() && s.getItem() == Items.NETHERRACK) value += s.getCount();
+        }
+        return value;
+    }
+
+    /** 时运镐耐久文字；没有时运镐时显示 -- */
+    private String currentPickaxeText() {
+        if (mc.player == null) return "时运镐 --";
+        int slot = findFortunePickaxeSlot();
+        if (slot == -1) return "时运镐 --";
+        ItemStack s = mc.player.getInventory().getStack(slot);
+        int remain = Math.max(0, s.getMaxDamage() - s.getDamage());
+        return "时运镐 " + remain + "/" + s.getMaxDamage();
+    }
+
+    /** 聊天汇报本局统计 */
+    private void reportStats() {
+        if (!miningStats.get() || !miningStatsData.isRunning() || mc.player == null) return;
+        info("本局 " + MiningStats.formatDuration(tickCount)
+            + "｜下界岩 " + miningStatsData.mined() + " 个"
+            + String.format(java.util.Locale.ROOT, "｜效率 %.1f 个/小时", miningStatsData.efficiency(tickCount))
+            + "｜存盒 " + miningStatsData.boxes() + " 次"
+            + "｜" + currentPickaxeText());
+    }
+
+    @EventHandler
+    private void onRender2D(Render2DEvent event) {
+        if (!statsHud.get() || !miningStatsData.isRunning()) return;
+        List<String> lines = List.of(
+            "FO 下界岩采集",
+            "下界岩 " + miningStatsData.mined() + " 个",
+            String.format(java.util.Locale.ROOT, "%.1f 个/小时 · %s",
+                miningStatsData.efficiency(tickCount), MiningStats.formatDuration(tickCount)),
+            currentPickaxeText() + " · 存盒 " + miningStatsData.boxes() + " 次"
+        );
+        int lineHeight = mc.textRenderer.fontHeight + 2;
+        int width = 0;
+        for (String line : lines) width = Math.max(width, mc.textRenderer.getWidth(line));
+        int height = lines.size() * lineHeight;
+
+        int x;
+        int y;
+        switch (statsHudPosition.get()) {
+            case TOP_LEFT -> { x = 6; y = 6; }
+            case TOP_RIGHT -> { x = event.screenWidth - width - 6; y = 6; }
+            case BOTTOM_LEFT -> { x = 6; y = event.screenHeight - height - 6; }
+            default -> { x = event.screenWidth - width - 6; y = event.screenHeight - height - 6; }
+        }
+
+        event.drawContext.fill(x - 3, y - 3, x + width + 3, y + height + 3, 0x80000000);
+        for (int i = 0; i < lines.size(); i++) {
+            event.drawContext.drawText(mc.textRenderer, lines.get(i), x, y + i * lineHeight, 0xFFFFFFFF, true);
         }
     }
 
-    // ================= 固定点 =================
+    // ================= 状态处理 =================
 
-    private void findingPoint() {
-        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
-            state = State.RETURN_TO_RANGE;
-            return;
+    /** IDLE：短暂等待后回到挖掘 */
+    private void idle() {
+        if (tickCount % 2 == 0) {
+            state = MiningState.MINING;
+            if (!nuker.get()) startMining();
         }
-        if (pointOrigin == null) {
-            pointOrigin = mc.player.getBlockPos();
-        }
-        if (pointOffsets.isEmpty()) {
-            pointOffsets = NetherrackPointLogic.spiral(64, NUKER_RANGE * 2);
-        }
-        if (pointIndex >= pointOffsets.size()) {
-            if (++pointBatchMisses >= 3) {
-                fail("连续 3 批固定点都找不到可用位置，已停止");
-                return;
-            }
-            pointOrigin = mc.player.getBlockPos();
-            pointOffsets = NetherrackPointLogic.spiral(64, NUKER_RANGE * 2);
-            pointIndex = 0;
-            info("64 个固定点已扫完，围绕当前位置展开下一批");
-        }
-        while (pointIndex < pointOffsets.size()) {
-            NetherrackPointLogic.Offset o = pointOffsets.get(pointIndex++);
-            for (int yOffset : new int[]{0, 1, -1, 2, -2, 3, -3, 4, -4}) {
-                BlockPos center = pointOrigin.add(o.dx(), yOffset, o.dz());
-                if (isPointValid(center)) {
-                    pointCenter = center;
-                    pointPathFails = 0;
-                    pointNoTargetTicks = 0;
-                    pointBatchMisses = 0;
-                    baritoneBlacklist.clear();
-                    debug("固定点 " + pointCenter.toShortString());
-                    state = State.PATH_TO_POINT;
-                    return;
-                }
-            }
-        }
-        if (++pointBatchMisses >= 3) {
-            fail("连续 3 批固定点都找不到可用位置，已停止");
-            return;
-        }
-        pointOrigin = mc.player.getBlockPos();
-        pointOffsets = NetherrackPointLogic.spiral(64, NUKER_RANGE * 2);
-        pointIndex = 0;
-        info("本批固定点没有可用位置，围绕当前位置换一批");
     }
 
-    private void pathingToPoint() {
-        if (pointCenter == null) {
-            state = State.FIND_POINT;
-            return;
-        }
-        if (mc.player.getBlockPos().getSquaredDistance(pointCenter) < 9.0) {
+    /** MINING：核爆走 nukerTick；普通模式走 Baritone mine(NETHERRACK) */
+    private void mining() {
+        if (isInventoryFull()) {
             PathManagers.get().stop();
-            state = State.CLEAR_POINT;
+            info("背包已满，寻找安全位置存储");
+            state = MiningState.INVENTORY_FULL;
             return;
         }
-        pathTimeoutTicks++;
-        if (!PathManagers.get().isPathing() && pathTimeoutTicks % 40 == 1) {
-            PathManagers.get().moveTo(pointCenter, false);
-        }
-        if (pathTimeoutTicks > 800) {
-            PathManagers.get().stop();
-            pointPathFails++;
-            pointCenter = null;
-            if (pointPathFails >= 5) {
-                fail("连续 5 个固定点寻路超时，已停止");
-            } else {
-                info("固定点寻路超时，换下一个点");
-                state = State.FIND_POINT;
-            }
-        }
-    }
 
-    private void clearingPoint() {
-        if (pointCenter == null) {
-            state = State.FIND_POINT;
-            return;
-        }
-        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
-            state = State.RETURN_TO_RANGE;
-            return;
-        }
-        if (mc.currentScreen != null) return;
-        if (bootstrapPick) {
-            // 没有散装时运镐时先用空手/现有工具清点，清完再放镐盒取镐。
-            if (ensureFortuneInHand()) bootstrapPick = false;
-        } else {
-            if (!ensureFortuneInHand()) {
-                fail("背包没有可用的时运镐，已停止");
+        if (mc.currentScreen == null) craftQuartzBlock();
+
+        if (tickCount - lastPickaxeCheck >= 20) {
+            lastPickaxeCheck = tickCount;
+            int slot = findLowDurabilityPickaxe();
+            if (slot != -1) {
+                repairPickaxeSlot = slot;
+                PathManagers.get().stop();
+                nukerTarget = null;
+                miningStartedTick = tickCount;
+                info("镐子耐久不足，开始挖掘石英修复");
+                state = MiningState.REPAIRING_PICKAXE;
                 return;
             }
-            if (checkLowPickaxe()) {
-                return;
-            }
-        }
-        if (clearBlocks.isEmpty()) {
-            for (int dx = -1; dx <= 1; dx++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    for (int dy = 0; dy <= 1; dy++) {
-                        BlockPos p = pointCenter.add(dx, dy, dz);
-                        if (p.equals(mc.player.getBlockPos()) || p.equals(mc.player.getBlockPos().up())
-                            || p.equals(pointCenter.down())) {
-                            continue;
-                        }
-                        if (!mc.world.getBlockState(p).isAir()
-                            && mc.world.getBlockState(p).getBlock() != Blocks.ANCIENT_DEBRIS) {
-                            clearBlocks.add(p);
-                        }
-                    }
-                }
-            }
-            clearIndex = 0;
-        }
-        if (clearIndex < clearBlocks.size()) {
-            BlockPos p = clearBlocks.get(clearIndex);
-            if (mineBlockKeepingHand(p)) {
-                clearIndex++;
-                minePos = null;
-            }
-            return;
-        }
-        clearBlocks.clear();
-        clearIndex = 0;
-        state = State.MINING_POINT;
-    }
-
-    private void miningPoint() {
-        if (pointCenter == null) {
-            state = State.FIND_POINT;
-            return;
-        }
-        if (mc.player.getBlockPos().getSquaredDistance(pointCenter) > 16.0) {
-            state = State.PATH_TO_POINT;
-            return;
-        }
-        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
-            state = State.RETURN_TO_RANGE;
-            return;
-        }
-
-        if (tryBootstrapPick()) return;
-        if (!ensureFortuneInHand()) {
-            fail("背包没有可用的时运镐，已停止");
-            return;
-        }
-        craftQuartzBlock();
-
-        if (checkLowPickaxe()) {
-            return;
-        }
-
-        int netherrack = countItem(Items.NETHERRACK);
-        if (autoStore.get() && NetherrackStoreLogic.shouldStore(emptySlots(), storeEmptySlots.get(), false, netherrack)) {
-            startStore(false);
-            return;
         }
 
         if (nuker.get()) {
-            PathManagers.get().setAllowPlace(false);
-            state = State.NUKER;
-        } else {
-            PathManagers.get().setAllowPlace(true);
-            PathManagers.get().mine(Blocks.NETHERRACK);
-            baritoneIdleTicks = 0;
-            baritoneRestartTick = tickCount;
-            state = State.BARITONE_MINE;
+            if (canNuker()) nukerTick();
+            return;
+        }
+
+        if (shouldRestartMining(PathManagers.get().isMining(), tickCount - miningStartedTick)) {
+            miningStartedTick = tickCount;
+            startMining();
         }
     }
 
-    private void pointComplete() {
+    /** V4.62 对齐 misaka：mine 进程不激活（idle）且距上次重启 ≥100 tick 才重启挖掘（纯逻辑可测） */
+    public static boolean shouldRestartMining(boolean miningActive, int elapsedTicks) {
+        return !miningActive && elapsedTicks >= 100;
+    }
+
+    private void onNukerModeChanged(boolean enabled) {
+        if (!isActive()) return;
         nukerTarget = null;
-        baritoneTarget = null;
-        collectAdvancePoint = true;
-        collectTicks = 0;
-        PathManagers.get().stop();
-        state = State.COLLECT_DROPS;
-    }
-
-    private void collectingDrops() {
-        PathManagers.get().pickupItems(stack -> stack.getItem() == Items.NETHERRACK);
-        if (++collectTicks <= 100) return;
-        PathManagers.get().stop();
-        if (autoStore.get() && countItem(Items.NETHERRACK) > 0) {
-            startStore(collectAdvancePoint);
+        nearestNetherrack = null;
+        nearestScanTick = -100;
+        nukerNoTargetTicks = 0;
+        // 修镐走 Baritone 挖石英，仍按普通模式保留液体避让；其它状态按当前模式切换
+        if (state == MiningState.REPAIRING_PICKAXE) {
+            PathManagers.get().setLavaAvoidance(true);
         } else {
-            pointCenter = null;
-            state = State.FIND_POINT;
+            PathManagers.get().setLavaAvoidance(!enabled);
+        }
+        if (state != MiningState.MINING) return;
+        if (enabled) {
+            PathManagers.get().stop();
+            info("已切换到核爆模式");
+        } else {
+            PathManagers.get().stop();
+            miningStartedTick = tickCount;
+            startMining();
+            info("已切换到普通模式");
         }
     }
 
-    // ================= Nuker / Baritone 单目标 =================
+    /** 核爆门控：只在正常挖掘状态、未开界面时发包 */
+    private boolean canNuker() {
+        return nuker.get()
+            && state == MiningState.MINING
+            && mc.player != null
+            && mc.world != null
+            && mc.currentScreen == null;
+    }
 
+    // ================= 核爆模式 =================
+
+    /** 照 AutoMineSand.nukerTick：球范围找最近下界岩，边走边核爆，没目标就捡掉落物/走最近目标 */
     private void nukerTick() {
-        if (!nuker.get()) {
-            state = State.MINING_POINT;
-            return;
-        }
-        if (pointCenter == null) {
-            state = State.FIND_POINT;
-            return;
-        }
-        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
-            state = State.RETURN_TO_RANGE;
-            return;
-        }
-        if (mc.currentScreen != null) return;
-        if (tryBootstrapPick()) return;
-        if (!ensureFortuneInHand()) {
-            fail("背包没有可用的时运镐，已停止");
-            return;
-        }
-        if (checkLowPickaxe()) {
-            return;
-        }
-        craftQuartzBlock();
-        if (mc.player.getBlockPos().getSquaredDistance(pointCenter) > 25.0) {
-            state = State.PATH_TO_POINT;
-            return;
-        }
-
         int tryMine = 0;
         do {
-            if (nukerTarget == null || !isLegalTarget(nukerTarget, true)) {
-                nukerTarget = findNextTarget(pointCenter, NUKER_RANGE, true);
+            if (nukerTarget == null || !isLegalNukerTarget(nukerTarget)) {
+                nukerTarget = findNextMinePosSpherical();
             }
             if (nukerTarget == null) {
-                if (++pointNoTargetTicks >= 40) {
-                    pointComplete();
+                BlockPos nearest = findNearestNetherrackCached();
+                switch (NukerMoveLogic.decide(hasNetherrackDropsInRadius(), nearest != null, PathManagers.get().isPathing())) {
+                    case PICKUP -> PathManagers.get().pickupItems(FONetherrackCollector::isNetherrackItem);
+                    case MOVE_TO_SAND -> PathManagers.get().moveTo(nearest, false);
+                    case WAIT -> {
+                        // 正在寻路或确实没目标，等
+                    }
+                }
+                nukerNoTargetTicks++;
+                if (nukerNoTargetTicks > 100 && nukerNoTargetTicks % 20 == 0
+                    && !PathManagers.get().isPathing()
+                    && hasLavaWithin(mc.player.getBlockPos(), 8)) {
+                    BlockPos escape = findLavaEscapeSpot();
+                    if (escape != null) {
+                        info("核爆附近没有可挖目标，先离开岩浆湖");
+                        PathManagers.get().moveTo(escape, false);
+                    }
+                    nukerNoTargetTicks = 0;
                 }
                 return;
             }
-            pointNoTargetTicks = 0;
+            nukerNoTargetTicks = 0;
 
-            Vec3d targetCenter = Vec3d.ofCenter(nukerTarget);
-            Direction dir = Direction.getFacing(targetCenter.subtract(mc.player.getEyePos())).getOpposite();
+            Vec3d shouldFacing = nukerTarget.toCenterPos().subtract(mc.player.getEyePos());
+            Direction dir = Direction.getFacing(shouldFacing).getOpposite();
             mc.interactionManager.updateBlockBreakingProgress(nukerTarget, dir);
 
             if (!isInstantBreak(nukerTarget)) break;
             tryMine++;
-        } while (!mc.interactionManager.isBreakingBlock() && tryMine < NUKER_MAX_INSTA);
+        } while (!mc.interactionManager.isBreakingBlock() && tryMine < 30);
     }
 
-    private void baritoneMineTick() {
-        if (pointCenter == null) {
-            state = State.FIND_POINT;
-            return;
-        }
-        if (nuker.get()) {
-            state = State.MINING_POINT;
-            return;
-        }
-        if (!NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
-            state = State.RETURN_TO_RANGE;
-            return;
-        }
-        if (mc.currentScreen != null) return;
-        if (tryBootstrapPick()) return;
-        if (!ensureFortuneInHand()) {
-            fail("背包没有可用的时运镐，已停止");
-            return;
-        }
-        if (checkLowPickaxe()) {
-            return;
-        }
-        craftQuartzBlock();
-        int netherrack = countItem(Items.NETHERRACK);
-        if (autoStore.get() && NetherrackStoreLogic.shouldStore(emptySlots(), storeEmptySlots.get(), false, netherrack)) {
-            PathManagers.get().stop();
-            startStore(false);
-            return;
-        }
-
-        // 关闭 Nuker 后交给 Baritone 的 MineProcess：自己寻路、搭桥、挖下界岩。
-        // FO 不再自己找站位/手动发包。
-        PathManagers.get().setAllowPlace(true);
-        PathManagers.get().setMiningYRange(NetherrackTargetLogic.MIN_Y, NetherrackTargetLogic.MAX_Y);
-        if (!PathManagers.get().isMining()) {
-            if (++baritoneIdleTicks >= 100) {
-                pointComplete();
-                return;
-            }
-            if (tickCount - baritoneRestartTick >= 40) {
-                PathManagers.get().mine(Blocks.NETHERRACK);
-                baritoneRestartTick = tickCount;
-            }
-            return;
-        }
-        baritoneIdleTicks = 0;
+    @EventHandler(priority = EventPriority.HIGHEST)
+    private void onBlockBreakingCooldown(BlockBreakingCooldownEvent event) {
+        if (canNuker()) event.cooldown = 0;
     }
 
-    private BlockPos findNextTarget(BlockPos center, int range, boolean requireReach) {
-        for (int[] v : NukerSphericalLogic.offsets(range)) {
+    /** 球范围找最近合法下界岩 */
+    private BlockPos findNextMinePosSpherical() {
+        ensureNukerOffsets(NUKER_RANGE);
+        BlockPos center = mc.player.getSteppingPos().add(0, 1, 0);
+        for (int[] v : nukerOffsets) {
             BlockPos p = center.add(v[0], v[1], v[2]);
-            if (!isLegalTarget(p, requireReach)) continue;
-            if (baritoneBlacklist.contains(p)) continue;
-            return p;
+            if (isLegalNukerTarget(p)) return p;
         }
         return null;
     }
 
-    private boolean isLegalTarget(BlockPos pos, boolean requireReach) {
+    private void ensureNukerOffsets(int range) {
+        if (nukerOffsetRange == range && !nukerOffsets.isEmpty()) return;
+        // 水平半径 4、纵向 -6~+6：先按 6 生成球壳再裁掉水平超界，保证上下 6 层也能挖
+        java.util.List<int[]> list = new java.util.ArrayList<>();
+        for (int[] v : NukerSphericalLogic.offsets(NUKER_MAX_DY)) {
+            if (Math.abs(v[0]) > range || Math.abs(v[2]) > range) continue;
+            if (v[1] < NUKER_MIN_DY || v[1] > NUKER_MAX_DY) continue;
+            list.add(v);
+        }
+        nukerOffsets = list;
+        nukerOffsetRange = range;
+    }
+
+    /** 合法目标：下界岩、Y>=6、不在玩家身体、六面不贴岩浆、周围 1 格无岩浆 */
+    private boolean isLegalNukerBlock(BlockPos pos) {
+        if (mc.world == null || pos == null) return false;
         BlockState state = mc.world.getBlockState(pos);
-        if (state.isAir() || state.getBlock() != Blocks.NETHERRACK) return false;
-        if (!NetherrackTargetLogic.isYInRange(pos.getY())) return false;
-        if (isProtected(pos)) return false;
-        if (touchesLava(pos)) return false;
-        if (hasAncientDebrisNearby(pos)) return false;
-        if (requireReach && !isWithinReach(pos)) return false;
-        return true;
+        boolean netherrack = state.getBlock() == Blocks.NETHERRACK;
+        BlockPos playerPos = mc.player.getBlockPos();
+        boolean protectedBlock = pos.equals(playerPos) || pos.equals(playerPos.up());
+        return NetherrackTargetLogic.isLegalTarget(
+            netherrack, pos.getY(), protectedBlock, touchesLava(pos), hasLavaWithin(pos, 1)
+        );
     }
 
-    private boolean isProtected(BlockPos pos) {
-        BlockPos feet = mc.player.getBlockPos();
-        if (pos.equals(feet) || pos.equals(feet.up()) || pos.equals(feet.down())) return true;
-        if (pointCenter == null) return false;
-        int dx = Math.abs(pos.getX() - pointCenter.getX());
-        int dz = Math.abs(pos.getZ() - pointCenter.getZ());
-        if (dx > 1 || dz > 1) return false;
-        int dy = pos.getY() - pointCenter.getY();
-        // 3×3 地板（支撑）与 3×3×2 站立空间都不许 Nuker 动
-        return dy == -1 || dy == 0 || dy == 1;
+    /** 球范围发包目标：合法方块 + 在交互距离内 */
+    private boolean isLegalNukerTarget(BlockPos pos) {
+        return isLegalNukerBlock(pos) && isWithinReach(pos);
     }
 
+    /** 六个面任意一面是岩浆 */
     private boolean touchesLava(BlockPos pos) {
         for (Direction d : Direction.values()) {
-            BlockState s = mc.world.getBlockState(pos.offset(d));
-            if (s.getBlock() == Blocks.LAVA || !s.getFluidState().isEmpty()) return true;
+            if (mc.world.getBlockState(pos.offset(d)).getBlock() == Blocks.LAVA) return true;
         }
         return false;
     }
 
-    private boolean hasAncientDebrisNearby(BlockPos pos) {
-        // 只跳过残骸本身，周围下界岩照常挖，不再留 3×3×3 的壳。
-        return mc.world.getBlockState(pos).getBlock() == Blocks.ANCIENT_DEBRIS;
+    /** 以 pos 为中心，半径 r 内是否有岩浆 */
+    private boolean hasLavaWithin(BlockPos pos, int r) {
+        for (int dx = -r; dx <= r; dx++) {
+            for (int dy = -r; dy <= r; dy++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    if (mc.world.getBlockState(pos.add(dx, dy, dz)).getBlock() == Blocks.LAVA) return true;
+                }
+            }
+        }
+        return false;
     }
 
-    private BlockPos findStandPosFor(BlockPos target) {
+    /** 核爆长时间没目标时，朝远离最近岩浆的方向找一块 1 格缓冲外的落脚点 */
+    private BlockPos findLavaEscapeSpot() {
+        BlockPos p = mc.player.getBlockPos();
+        BlockPos nearestLava = null;
+        double best = Double.MAX_VALUE;
+        for (int dx = -8; dx <= 8; dx++) {
+            for (int dy = -4; dy <= 4; dy++) {
+                for (int dz = -8; dz <= 8; dz++) {
+                    BlockPos q = p.add(dx, dy, dz);
+                    if (mc.world.getBlockState(q).getBlock() != Blocks.LAVA) continue;
+                    double d = p.getSquaredDistance(q);
+                    if (d < best) {
+                        best = d;
+                        nearestLava = q;
+                    }
+                }
+            }
+        }
+        if (nearestLava == null) return null;
+        int sx = Integer.signum(p.getX() - nearestLava.getX());
+        int sz = Integer.signum(p.getZ() - nearestLava.getZ());
+        if (sx == 0 && sz == 0) sx = 1; // 岩浆就在脚下/头顶时，默认往 +X 逃
+        for (int dist = 4; dist <= 12; dist += 2) {
+            BlockPos q = p.add(sx * dist, 0, sz * dist);
+            if (hasLavaWithin(q, 3)) continue;
+            if (mc.world.getBlockState(q.down()).isAir()) continue;
+            if (!mc.world.getBlockState(q).isAir() || !mc.world.getBlockState(q.up()).isAir()) continue;
+            return q;
+        }
+        return null;
+    }
+
+    private boolean hasNetherrackDropsInRadius() {
+        Box box = mc.player.getBoundingBox().expand(32);
+        return !mc.world.getEntitiesByClass(ItemEntity.class, box, e -> isNetherrackItem(e.getStack())).isEmpty();
+    }
+
+    private BlockPos findNearestNetherrackCached() {
+        if (nearestNetherrack != null && !isLegalNukerBlock(nearestNetherrack)) {
+            nearestNetherrack = null;
+        }
+        if (nearestNetherrack != null && tickCount - nearestScanTick < 10) {
+            return nearestNetherrack;
+        }
+        if (tickCount - nearestScanTick < 10) return nearestNetherrack;
+        nearestScanTick = tickCount;
+        nearestNetherrack = findNearestNetherrack(32);
+        return nearestNetherrack;
+    }
+
+    private BlockPos findNearestNetherrack(int radius) {
+        BlockPos center = mc.player.getBlockPos();
         BlockPos best = null;
         double bestDist = Double.MAX_VALUE;
-        for (int dx = -2; dx <= 2; dx++) {
-            for (int dz = -2; dz <= 2; dz++) {
-                for (int dy = -1; dy <= 1; dy++) {
-                    BlockPos p = target.add(dx, dy, dz);
-                    if (p.equals(target)) continue;
-                    if (!isStandable(p)) continue;
-                    if (!isWithinReachFrom(p.getX() + 0.5, p.getY() + 1.62, p.getZ() + 0.5, target)) continue;
-                    double dist = mc.player.getBlockPos().getSquaredDistance(p);
-                    if (dist < bestDist) {
-                        bestDist = dist;
+        for (int x = -radius; x <= radius; x++) {
+            for (int y = -radius; y <= radius; y++) {
+                for (int z = -radius; z <= radius; z++) {
+                    BlockPos p = center.add(x, y, z);
+                    if (mc.world.getBlockState(p).getBlock() != Blocks.NETHERRACK) continue;
+                    if (!isLegalNukerBlock(p)) continue;
+                    double d = center.getSquaredDistance(p);
+                    if (d < bestDist) {
+                        bestDist = d;
                         best = p;
                     }
                 }
@@ -771,921 +802,656 @@ public class FONetherrackCollector extends Module {
         return best;
     }
 
-    private boolean isStandable(BlockPos p) {
-        if (!NetherrackTargetLogic.isYInRange(p.getY())) return false;
-        BlockState floor = mc.world.getBlockState(p.down());
-        if (floor.isAir() || !floor.getFluidState().isEmpty()) return false;
-        if (floor.getBlock() == Blocks.LAVA || floor.getBlock() == Blocks.MAGMA_BLOCK) return false;
-        if (!mc.world.getBlockState(p).isAir() || !mc.world.getBlockState(p.up()).isAir()) return false;
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    BlockState s = mc.world.getBlockState(p.add(dx, dy, dz));
-                    if (s.getBlock() == Blocks.LAVA || !s.getFluidState().isEmpty()) return false;
-                }
-            }
-        }
-        return true;
-    }
-
+    /** 是否一 tick 能挖完 */
     private boolean isInstantBreak(BlockPos pos) {
         return mc.world.getBlockState(pos).calcBlockBreakingDelta(mc.player, mc.world, pos) >= 1.0F;
     }
 
+    /** 是否在原版交互距离内 */
     private boolean isWithinReach(BlockPos pos) {
-        return isWithinReachFrom(mc.player.getEyePos().x, mc.player.getEyePos().y, mc.player.getEyePos().z, pos);
+        Vec3d eye = mc.player.getEyePos();
+        double reach = mc.player.getAttributeValue(net.minecraft.entity.attribute.EntityAttributes.BLOCK_INTERACTION_RANGE);
+        return eye.squaredDistanceTo(Vec3d.ofCenter(pos)) <= reach * reach;
     }
 
-    private boolean isWithinReachFrom(double x, double y, double z, BlockPos pos) {
-        double reach = mc.player.getAttributeValue(EntityAttributes.BLOCK_INTERACTION_RANGE);
-        return new Vec3d(x, y, z).squaredDistanceTo(Vec3d.ofCenter(pos)) <= reach * reach;
+    private static boolean isNetherrackItem(ItemStack stack) {
+        return stack.getItem() == Items.NETHERRACK;
     }
 
-    private boolean isPointValid(BlockPos center) {
-        if (!NetherrackTargetLogic.isYInRange(center.getY())) return false;
-        BlockPos floor = center.down();
-        BlockState fs = mc.world.getBlockState(floor);
-        if (fs.isAir() || !fs.getFluidState().isEmpty()) return false;
-        if (fs.getBlock() == Blocks.LAVA || fs.getBlock() == Blocks.MAGMA_BLOCK) return false;
-        if (!fs.isSolidBlock(mc.world, floor)) return false;
-        if (fs.getBlock() == Blocks.ANCIENT_DEBRIS) return false;
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dz = -1; dz <= 1; dz++) {
-                for (int dy = 0; dy <= 1; dy++) {
-                    BlockPos p = center.add(dx, dy, dz);
-                    BlockState s = mc.world.getBlockState(p);
-                    if (s.getBlock() == Blocks.ANCIENT_DEBRIS) return false;
-                    if (dx == 0 && dz == 0 && !s.isAir()) return false;
-                    if (!s.isAir() && s.getBlock() != Blocks.NETHERRACK) return false;
-                }
-            }
-        }
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    BlockState s = mc.world.getBlockState(center.add(dx, dy, dz));
-                    if (s.getBlock() == Blocks.LAVA || !s.getFluidState().isEmpty()) return false;
-                }
-            }
-        }
-        return true;
-    }
-
-    // ================= 存盒 =================
-
-    private void startStore(boolean advancePoint) {
-        if (!autoStore.get()) {
-            if (advancePoint) {
-                pointCenter = null;
-                state = State.FIND_POINT;
-            }
+    /** REPAIRING_PICKAXE：挖石英 + 随身 2x2 合成石英块丢弃 + 修复判定 */
+    private void repairingPickaxe() {
+        if (repairPickaxeSlot == -1 || mc.player.getInventory().getStack(repairPickaxeSlot).isEmpty()) {
+            repairPickaxeSlot = -1;
+            repairStartTick = 0;
+            state = MiningState.MINING;
             return;
         }
-        if (countItem(Items.NETHERRACK) <= 0) {
-            if (advancePoint) {
-                pointCenter = null;
-                state = State.FIND_POINT;
-            }
+
+        // 7.4p1：修镐只修时运镐；进状态时把它切到手上，保证经验修补落在它身上
+        if (repairStartTick == 0) {
+            repairStartTick = tickCount;
+            ensureFortuneInHand();
+        }
+        // 60 秒还修不好就停，不拿低耐久镐继续
+        if (tickCount - repairStartTick > 1200) {
+            error("时运镐60秒未修复，停止模块，请手动处理");
+            toggle();
             return;
         }
-        storeAdvancePoint = advancePoint;
-        safeSpot = pointCenter;
-        storingToEnder = false;
+
+        // 没在挖石英 → 启动挖掘（石英生成区间 10~117）；idle 100 tick 后再重启，避免聊天刷屏
+        if (!PathManagers.get().isMining() && tickCount - miningStartedTick >= 100) {
+            miningStartedTick = tickCount;
+            info("开始挖掘石英矿修复镐子");
+            PathManagers.get().setLavaAvoidance(true);
+            applyYRange(10, 117, "修镐石英");
+            PathManagers.get().mine(Blocks.NETHER_QUARTZ_ORE);
+        }
+
+        // 石英合成（静默 2x2，不需要打开界面）
+        if (mc.currentScreen == null) craftQuartzBlock();
+
+        // 镐子已修复 → 停挖、恢复挖掘
+        if (isPickaxeRepaired()) {
+            info("镐子已完全修复，继续挖掘");
+            finishRepair();
+        }
+    }
+
+    /** 结束修镐：停挖掘、清状态、恢复挖掘 */
+    private void finishRepair() {
         PathManagers.get().stop();
-        state = State.STORE_PLACE_BOX;
+        repairPickaxeSlot = -1;
+        repairStartTick = 0;
+        miningStartedTick = tickCount;
+        if (!nuker.get()) {
+            startMining();
+        } else {
+            // 修镐期间临时保留的液体避让，修好回核爆时恢复
+            PathManagers.get().setLavaAvoidance(false);
+        }
+        state = MiningState.MINING;
     }
 
-    private void placingStoreBox() {
-        if (handlePlacement()) return;
-        if (safeSpot == null) {
-            fail("存盒缺少安全点，已停止");
+    /** 修镐前把时运镐切到当前热键槽（在背包里就挪到手上） */
+    private void ensureFortuneInHand() {
+        int fortune = findFortunePickaxeSlot();
+        if (fortune == -1) return;
+        int selected = mc.player.getInventory().getSelectedSlot();
+        if (fortune == selected) return;
+        if (fortune > 8) {
+            InvUtils.move().from(fortune).toHotbar(selected);
+            repairPickaxeSlot = selected;
+        } else {
+            InvUtils.swap(fortune, false);
+            mc.player.networkHandler.sendPacket(new net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket(fortune));
+            repairPickaxeSlot = fortune;
+        }
+    }
+
+    /** INVENTORY_FULL：找安全放置位置（玩家周围 5x5x5 全实体 → 就地 3x3x3；否则 32 格范围） */
+    private void inventoryFull() {
+        BlockPos playerPos = mc.player.getBlockPos();
+
+        // misaka x0027：背包满 → 找安全位置；找到后 2 格内就地清理 3x3x3，否则寻路过去
+        BlockPos spot = findSafeSpot();
+        if (spot == null) {
+            error("找不到安全的位置放置方块");
+            toggle();
             return;
         }
-        if (!ensureStandingAt(safeSpot)) return;
+        safeSpot = spot;
+        debug("找到安全位置: " + spot.toShortString());
+        double dist = playerPos.getSquaredDistance(spot);
+        state = dist < 4 ? MiningState.CLEARING_AREA : MiningState.PATHING_TO_SAFE_SPOT;
+    }
 
-        int slot = findStorageBoxSlot(Items.NETHERRACK);
-        if (slot == -1) {
-            if (!storingToEnder) {
-                storingToEnder = true;
-                info("背包没有可用空盒，去末影箱取盒");
-                state = State.STORE_PLACE_ENDER;
+    /** FINDING_SAFE_SPOT：重新找安全位置（misaka x0027 同款：找到后按距离分流） */
+    private void findingSafeSpot() {
+        if (safeSpot == null) {
+            BlockPos spot = findSafeSpot();
+            if (spot != null) {
+                safeSpot = spot;
+                info("找到安全位置: " + spot.toShortString());
+            } else {
+                info("找不到安全的位置放置方块，等待后重试");
+                waitTicks(MiningState.FINDING_SAFE_SPOT, 40);
                 return;
             }
-            fail("没有可用的空潜影盒，已停止");
+        }
+        double dist = mc.player.getBlockPos().getSquaredDistance(safeSpot);
+        if (dist < 4) {
+            state = MiningState.CLEARING_AREA;
+        } else {
+            state = MiningState.PATHING_TO_SAFE_SPOT;
+        }
+    }
+
+    /** PATHING_TO_SAFE_SPOT：寻路前往安全位置（600 tick 超时重新找） */
+    private void pathingToSafeSpot() {
+        if (safeSpot == null) {
+            state = MiningState.FINDING_SAFE_SPOT;
+            return;
+        }
+
+        if (!PathManagers.get().isPathing()) {
+            PathManagers.get().moveTo(safeSpot, false);
+            debug("正在前往安全位置: " + safeSpot.toShortString());
+            pathTimeoutTicks = 0;
+        } else {
+            pathTimeoutTicks++;
+            if (pathTimeoutTicks > 600) {
+                PathManagers.get().stop();
+                info("寻路超时，重新寻找安全位置");
+                safeSpot = null;
+                state = MiningState.FINDING_SAFE_SPOT;
+                return;
+            }
+        }
+
+        if (mc.player.getBlockPos().getSquaredDistance(safeSpot) < 4) {
+            PathManagers.get().stop();
+            state = MiningState.CLEARING_AREA;
+        }
+    }
+
+    /** CLEARING_AREA：挖出 3x3x3 空间（safeSpot 为中心） */
+    private void clearingArea() {
+        if (safeSpot == null) {
+            state = MiningState.FINDING_SAFE_SPOT;
+            return;
+        }
+
+        // 扫描 3x3x3 非空气方块
+        if (clearBlocks.isEmpty()) {
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        BlockPos p = safeSpot.add(dx, dy, dz);
+                        if (!mc.world.getBlockState(p).isAir()) {
+                            clearBlocks.add(p);
+                        }
+                    }
+                }
+            }
+            clearIndex = 0;
+            debug("需要清理 " + clearBlocks.size() + " 个方块（3x3x3空间）");
+        }
+
+        if (clearIndex < clearBlocks.size()) {
+            BlockPos target = clearBlocks.get(clearIndex);
+            debug("正在挖掘: " + target.toShortString() + " (" + (clearIndex + 1) + "/" + clearBlocks.size() + ")");
+            if (mineBlock(target)) {
+                clearIndex++;
+                debug("挖掘完成，进度: " + clearIndex + "/" + clearBlocks.size());
+            }
+            return;
+        }
+
+        // 清理完成 → 直接放潜影盒
+        clearBlocks.clear();
+        clearIndex = 0;
+        info("3x3x3空间清理完成，准备放置潜影盒");
+        state = MiningState.PLACING_SHULKER;
+    }
+
+    /** PLACING_SHULKER：找存储目标盒放盒 → STORING_ITEMS；无盒 → 末影箱流程 */
+    private void placingShulker() {
+        // 7.4p1：先处理上一 tick 的放置校验
+        if (handlePlacement()) return;
+
+        if (safeSpot == null) {
+            state = MiningState.FINDING_SAFE_SPOT;
+            return;
+        }
+        // V4.57：放置前强制回洞里固定站位，到位才放（防洞沿/乱位放盒撞头）
+        if (!ensureStandingInHole()) return;
+        Item targetItem = Items.NETHERRACK;
+
+        // V4.53 对齐 misaka x0235：放盒前先查背包满盒 → 有满盒直接去末影箱换盒（不把满盒放地上再挖）
+        if (findFullTargetBoxSlot(targetItem) != -1) {
+            if (!storingToEnder) {
+                storingToEnder = true;
+                info("背包有已装满的潜影盒，先放入末影箱换空盒");
+                state = MiningState.PLACING_ENDER_CHEST;
+                return;
+            }
+        }
+
+        int slot = findStorageBoxSlot(targetItem);
+        if (slot == -1) {
+            // 背包无空潜影盒 → 末影箱取盒流程
+            if (!storingToEnder) {
+                storingToEnder = true;
+                info("背包没有空潜影盒，从末影箱获取");
+                state = MiningState.PLACING_ENDER_CHEST;
+                return;
+            }
+            // 末影箱流程已走完仍无盒 → 断开
+            disconnectFlag = true;
+            disconnectMsg = "§c没有可用的空潜影盒，自动断开连接";
+            toggle();
             return;
         }
         BlockPos target = findPlacePosition(safeSpot);
         if (target == null) {
+            // V4.56：放置格被占用 → 挪开一格重试；窗口耗尽才报错关闭
             if (!retryPlaceMove()) return;
-            fail("找不到合适的放盒位置，已停止");
+            error("找不到合适的放置位置！");
+            toggle();
             return;
         }
         placeRetryTicks = 0;
         placeTarget = target;
-        if (!placeBlockAtKeepingSelected(target, slot)) return;
+        placeBlockAt(target, slot);
+        storedInCurrentBox = false;
+        beginPlacement(target, st -> st.getBlock() instanceof ShulkerBoxBlock, MiningState.STORING_ITEMS);
+        debug("已到位，放置潜影盒到: " + target.toShortString());
         storingToEnder = false;
-        beginPlacement(target, st -> st.getBlock() instanceof ShulkerBoxBlock, State.STORE_OPEN_BOX);
     }
 
+    /** STORING_ITEMS：打开潜影盒，把背包目标物品 QUICK_MOVE 进盒；盒满 → 挖盒 */
     private void storingItems() {
         if (placedPos == null) {
-            state = State.STORE_PLACE_BOX;
+            state = MiningState.MINING;
             return;
         }
+
+        // 打开潜影盒（V4.58：先关残留界面 + 20 秒超时报错断开）
         if (!(mc.currentScreen instanceof ShulkerBoxScreen)) {
             closeScreenIfOpen(ShulkerBoxScreen.class);
             openContainer(placedPos);
-            if (++openContainerTicks >= AutoMining.OPEN_CONTAINER_TIMEOUT_TICKS) {
-                fail("打开存盒超时，已停止");
+            if (++openContainerTicks >= OPEN_CONTAINER_TIMEOUT_TICKS) {
+                info("打开潜影盒超时，自动断开连接");
+                disconnect("§c打开潜影盒超时，自动断开连接");
+                toggle();
+                return;
             }
             return;
         }
         openContainerTicks = 0;
 
         ShulkerBoxScreenHandler h = (ShulkerBoxScreenHandler) mc.player.currentScreenHandler;
-        int invSlot = findInvSlot(Items.NETHERRACK);
-        if (isShulkerFull(h) || invSlot == -1) {
+        Item target = Items.NETHERRACK;
+
+        // 盒已满 → 关界面 → 挖盒
+        if (isShulkerFull(h)) {
             mc.player.closeHandledScreen();
+            info("潜影盒已满，挖掉潜影盒");
+            if (storedInCurrentBox) {
+                miningStatsData.addBox();
+                miningStatsData.noteStorage(currentMiningValue());
+            }
+            storedInCurrentBox = false;
             minePos = placedPos;
             placedPos = null;
-            mineRestoreHotbar = mc.player.getInventory().getSelectedSlot();
-            state = State.STORE_MINE_BOX;
+            state = MiningState.MINING_SHULKER;
             return;
         }
 
+        // 找背包目标物品并移入盒内（一次一组）
+        int invSlot = findInvSlot(target);
+        if (invSlot == -1) {
+            // 背包没有可存储的目标物品 → 存完，挖盒
+            mc.player.closeHandledScreen();
+            info("背包中没有可存储的" + target.getName().getString() + "，挖掉潜影盒");
+            if (storedInCurrentBox) {
+                miningStatsData.addBox();
+                miningStatsData.noteStorage(currentMiningValue());
+            }
+            storedInCurrentBox = false;
+            minePos = placedPos;
+            placedPos = null;
+            state = MiningState.MINING_SHULKER;
+            return;
+        }
+
+        // 背包槽 → 潜影盒界面屏幕槽（ShulkerBox: 主背包 27-53，热键 54-62）
         int screenSlot = invSlot < 9 ? invSlot + 54 : invSlot + 18;
         mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
-        waitTicks(State.STORE_OPEN_BOX, 5);
+        storedInCurrentBox = true;
+        waitTicks(MiningState.STORING_ITEMS, 5);
     }
 
-    private void miningStoreBox() {
-        if (minePos == null) {
-            state = State.STORE_PLACE_BOX;
-            return;
-        }
-        if (mineBlock(minePos)) {
-            if (mineRestoreHotbar >= 0) {
-                selectHotbar(mineRestoreHotbar);
-                mineRestoreHotbar = -1;
-            }
-            minePos = null;
-            startPickup(PickupKind.STORE_BOX, Items.SHULKER_BOX);
-            state = State.STORE_PICKUP;
-        }
-    }
-
-    private void placingEnderChest() {
-        if (handlePlacement()) return;
-        if (safeSpot == null) {
-            fail("末影箱缺少安全点，已停止");
-            return;
-        }
-        if (!ensureStandingAt(safeSpot)) return;
-
-        int slot = findSlot(Items.ENDER_CHEST);
-        if (slot == -1) {
-            fail("背包没有末影箱，已停止");
-            return;
-        }
-        if (findSilkTouchPickaxeSlot() == -1) {
-            fail("背包缺少精准采集镐，无法回收末影箱");
-            return;
-        }
-        BlockPos target = findPlacePosition(safeSpot);
-        if (target == null) {
-            if (!retryPlaceMove()) return;
-            fail("找不到合适的末影箱位置，已停止");
-            return;
-        }
-        placeTarget = target;
-        if (!placeBlockAtKeepingSelected(target, slot)) return;
-        beginPlacement(target, st -> st.isOf(Blocks.ENDER_CHEST), State.STORE_ENDER);
-    }
-
+    /** STORING_IN_ENDER_CHEST：末影箱界面——存满盒入箱 / 取空盒 / 无可换则断开 */
     private void storingInEnderChest() {
         if (placedPos == null) {
-            state = State.STORE_PLACE_BOX;
+            storingToEnder = false;
+            state = MiningState.MINING;
             return;
         }
-        if (!(mc.currentScreen instanceof GenericContainerScreen)) {
-            closeScreenIfOpen(GenericContainerScreen.class);
+
+        // 打开末影箱（V4.58：先关残留界面 + 20 秒超时报错断开）
+        if (!(mc.currentScreen instanceof net.minecraft.client.gui.screen.ingame.GenericContainerScreen)) {
+            closeScreenIfOpen(net.minecraft.client.gui.screen.ingame.GenericContainerScreen.class);
             openContainer(placedPos);
-            if (++openContainerTicks >= AutoMining.OPEN_CONTAINER_TIMEOUT_TICKS) {
-                fail("打开末影箱超时，已停止");
+            if (++openContainerTicks >= OPEN_CONTAINER_TIMEOUT_TICKS) {
+                info("打开末影箱超时，自动断开连接");
+                disconnect("§c打开末影箱超时，自动断开连接");
+                toggle();
+                return;
             }
             return;
         }
         openContainerTicks = 0;
 
         GenericContainerScreenHandler h = (GenericContainerScreenHandler) mc.player.currentScreenHandler;
+        Item target = Items.NETHERRACK;
 
-        int fullBox = findFullTargetBoxSlot(Items.NETHERRACK);
-        if (fullBox != -1) {
-            int emptyEc = findEmptyContainerSlot(h, 0, 26);
-            if (emptyEc != -1) {
-                int screenSlot = invSlotToContainerScreen(fullBox);
+        // A. 背包有"装满目标物品的潜影盒" → 放入末影箱空槽
+        int fullBoxSlot = findFullTargetBoxSlot(target);
+        if (fullBoxSlot != -1) {
+            int emptyEcSlot = findEmptyContainerSlot(h, 0, 26);
+            if (emptyEcSlot != -1) {
+                // 背包槽 → 末影箱界面屏幕槽（主背包 27-53，热键 54-62）
+                int screenSlot = fullBoxSlot < 9 ? fullBoxSlot + 54 : fullBoxSlot + 18;
                 mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.PICKUP, mc.player);
-                mc.interactionManager.clickSlot(h.syncId, emptyEc, 0, SlotActionType.PICKUP, mc.player);
-                waitTicks(State.STORE_ENDER, 4);
+                mc.interactionManager.clickSlot(h.syncId, emptyEcSlot, 0, SlotActionType.PICKUP, mc.player);
+                debug("已将装满" + target.getName().getString() + "的潜影盒放入末影箱槽位 " + emptyEcSlot);
+                waitTicks(MiningState.STORING_IN_ENDER_CHEST, 4);
                 return;
             }
-            int emptyBoxEc = findEmptyShulkerInContainer(h);
-            if (emptyBoxEc != -1) {
-                int screenSlot = invSlotToContainerScreen(fullBox);
+            // 末影箱满：找末影箱中的空潜影盒交换
+            int emptyBoxInEc = findEmptyShulkerInContainer(h);
+            if (emptyBoxInEc != -1) {
+                int screenSlot = fullBoxSlot < 9 ? fullBoxSlot + 54 : fullBoxSlot + 18;
                 mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.PICKUP, mc.player);
-                mc.interactionManager.clickSlot(h.syncId, emptyBoxEc, 0, SlotActionType.PICKUP, mc.player);
-                int invEmpty = findEmptyInvSlot();
-                if (invEmpty == -1) {
-                    fail("末影箱已满、背包也没有空位放取出的空盒，已停止");
-                    return;
-                }
-                mc.interactionManager.clickSlot(h.syncId, invSlotToContainerScreen(invEmpty), 0,
-                    SlotActionType.PICKUP, mc.player);
-                waitTicks(State.STORE_ENDER, 4);
+                mc.interactionManager.clickSlot(h.syncId, emptyBoxInEc, 0, SlotActionType.PICKUP, mc.player);
+                // 光标现在拿着空盒，放回刚腾出的背包槽，避免关界面丢光标
+                mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.PICKUP, mc.player);
+                debug("末影箱已满，与槽位 " + emptyBoxInEc + " 的空潜影盒交换");
+                mc.player.closeHandledScreen();
+                storingToEnder = false;
+                state = MiningState.MINING_ENDER_CHEST;
                 return;
             }
-            fail("末影箱已满且没有可交换的空盒，已停止");
+            // 末影箱满且无可交换 → 断开
+            disconnectFlag = true;
+            disconnectMsg = "§c末影箱已满且没有可交换的潜影盒，自动断开连接";
+            toggle();
             return;
         }
 
-        int boxSlot = findTakableShulkerInContainer(h, Items.NETHERRACK);
-        if (boxSlot == -1) {
-            fail("末影箱里没有可用的潜影盒，已停止");
+        // B. 取出末影箱中"可继续使用"的潜影盒（空盒 / 含目标物的未满盒）
+        //    V4.53 对齐 misaka x0230：背包有空槽 → QUICK_MOVE；背包满 → 用背包目标物交换（x0005 语义）
+        int boxSlot = findTakableShulkerInContainer(h, target);
+        if (boxSlot != -1) {
+            if (hasEmptyInventorySlot()) {
+                mc.interactionManager.clickSlot(h.syncId, boxSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
+                debug("已从末影箱取出潜影盒，继续放置");
+            } else if (!takeShulkerWithTrade(h, boxSlot, target)) {
+                disconnectFlag = true;
+                disconnectMsg = "§c背包已满且没有可交换的" + target.getName().getString() + "，自动断开连接";
+                toggle();
+                return;
+            }
+            // V4.40：取盒完成 → 关界面 → 挖掉末影箱回收（对齐 misaka 顺序：取盒后接 MINING_ENDER_CHEST）。
+            // 下一轮 PLACING_SHULKER 放盒时用刚取到的盒（中间隔了挖/拾取末影箱，服务端回包已同步）。
+            mc.player.closeHandledScreen();
+            storingToEnder = false;
+            state = MiningState.MINING_ENDER_CHEST;
             return;
         }
-        if (hasEmptyInventorySlot()) {
-            mc.interactionManager.clickSlot(h.syncId, boxSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
-        } else if (!takeShulkerWithTrade(h, boxSlot, Items.NETHERRACK)) {
-            fail("背包已满且没有下界岩可交换潜影盒，已停止");
-            return;
-        }
-        mc.player.closeHandledScreen();
-        minePos = placedPos;
-        placedPos = null;
-        mineRestoreHotbar = mc.player.getInventory().getSelectedSlot();
-        state = State.STORE_MINE_ENDER;
+
+        // C. 末影箱里也没有可用的潜影盒 → 断开
+        disconnectFlag = true;
+        disconnectMsg = "§c末影箱中没有可用的潜影盒，自动断开连接";
+        toggle();
     }
 
-    private void miningEnderChest() {
+    /** MINING_SHULKER：挖掉放置的潜影盒 → 拾取 */
+    private void miningShulker() {
         if (minePos == null) {
-            state = State.STORE_PLACE_BOX;
+            state = MiningState.MINING;
             return;
         }
         if (mineBlockWithSilkTouch(minePos)) {
-            if (mineRestoreHotbar >= 0) {
-                selectHotbar(mineRestoreHotbar);
-                mineRestoreHotbar = -1;
-            }
+            info("潜影盒已挖掉，准备拾取");
             minePos = null;
-            startPickup(PickupKind.ENDER_CHEST, Items.ENDER_CHEST);
-            state = State.STORE_PICKUP;
+            startPickup(PickupTarget.SHULKER_BOX);
+            state = MiningState.PICKING_UP_ITEM;
         }
     }
 
-    private void startPickup(PickupKind kind, Item item) {
-        pickupKind = kind;
-        pickupBaseCount = countItem(item);
-        pickupTimeoutTicks = 200;
-        PathManagers.get().stop();
-    }
-
-    private void pickingUpItem() {
-        if (pickupKind == null) {
-            state = State.MINING_POINT;
+    /** MINING_ENDER_CHEST：挖掉末影箱 → 拾取 */
+    private void miningEnderChest() {
+        if (placedPos == null) {
+            storingToEnder = false;
+            state = MiningState.MINING;
             return;
         }
-        Item item = switch (pickupKind) {
-            case STORE_BOX, PICK_BOX, PICK_BOX_REPAIR, CLEANUP -> Items.SHULKER_BOX;
-            case ENDER_CHEST -> Items.ENDER_CHEST;
-        };
-        if (countPickupItem(item) > pickupBaseCount) {
-            completePickup();
-            return;
-        }
-
-        PathManagers.get().pickupItems(stack -> isPickupItem(stack.getItem(), pickupKind));
-        if (--pickupTimeoutTicks <= 0) {
-            PathManagers.get().stop();
-            fail("拾取超时，请手动捡起现场方块，模块已停止");
+        if (mineBlockWithSilkTouch(placedPos)) {
+            info("末影箱已挖掉，准备拾取");
+            placedPos = null;
+            startPickup(PickupTarget.ENDER_CHEST);
+            state = MiningState.PICKING_UP_ITEM;
         }
     }
 
-    private int countPickupItem(Item item) {
-        if (item == Items.SHULKER_BOX) {
-            int count = 0;
-            for (int i = 0; i < 36; i++) {
-                ItemStack s = mc.player.getInventory().getStack(i);
-                if (AutoMining.isShulkerBoxItem(s.getItem())) count += s.getCount();
-            }
-            return count;
-        }
-        return countItem(item);
-    }
-
-    private boolean isPickupItem(Item item, PickupKind kind) {
-        return switch (kind) {
-            case ENDER_CHEST -> item == Items.ENDER_CHEST;
-            default -> AutoMining.isShulkerBoxItem(item);
-        };
-    }
-
-    private void completePickup() {
-        PathManagers.get().stop();
-        PickupKind done = pickupKind;
-        pickupKind = null;
-        switch (done) {
-            case STORE_BOX -> {
-                if (countItem(Items.NETHERRACK) > 0) {
-                    state = State.STORE_PLACE_BOX;
-                } else {
-                    finishStore();
-                }
-            }
-            case ENDER_CHEST -> state = State.STORE_PLACE_BOX;
-            case PICK_BOX -> {
-                ItemStack held = mc.player.getInventory().getStack(pickSwapHotbar);
-                if (bootstrapPick) {
-                    if (!isFortunePickaxe(held)) {
-                        fail("从镐盒取镐失败，已停止");
-                        return;
-                    }
-                    bootstrapPick = false;
-                    info("已从镐盒取出时运镐，继续采集");
-                    state = State.PATH_TO_POINT;
-                    return;
-                }
-                int newRemaining = held.isEmpty() ? 0
-                    : NetherrackTargetLogic.remainingDurability(held.getMaxDamage(), held.getDamage());
-                if (!isFortunePickaxe(held) || newRemaining <= pickOldRemaining) {
-                    fail("换镐后手持镐异常，已停止");
-                } else {
-                    info("换镐完成，继续采集");
-                    state = State.PATH_TO_POINT;
-                }
-            }
-            case PICK_BOX_REPAIR -> state = State.REPAIR_FINISH;
-            case CLEANUP -> {
-                info("现场镐盒已拾取");
-                toggle();
-            }
-        }
-    }
-
-    private void finishStore() {
-        if (storeAdvancePoint) {
-            pointCenter = null;
-            state = State.FIND_POINT;
-        } else {
-            state = State.PATH_TO_POINT;
-        }
-    }
-
-    // ================= 镐盒 =================
-
-    /**
-     * 启动时所有时运镐都在镐盒里：先按正常换镐流程放下镐盒，取一把再继续。
-     * 只负责进入 PICK_PLACE_BOX；真正取镐在 openingPickBox 的 bootstrap 分支。
-     */
-    private boolean tryBootstrapPick() {
-        if (!bootstrapPick) return false;
-        if (ensureFortuneInHand()) {
-            bootstrapPick = false;
-            return false;
-        }
-        if (pointCenter == null) return false;
-        int boxSlot = findPickaxeBoxSlot();
-        if (boxSlot == -1) {
-            fail("背包找不到装时运镐的镐盒，已停止");
-            return true;
-        }
-        int hotbarSlot = mc.player.getInventory().getSelectedSlot();
-        ItemStack held = mc.player.getInventory().getStack(hotbarSlot);
-        pickSwapHotbar = hotbarSlot;
-        pickSwapBoxSlot = boxSlot;
-        pickOldDamage = held.getDamage();
-        pickOldRemaining = 0;
-        safeSpot = pointCenter;
-        PathManagers.get().stop();
-        nukerTarget = null;
-        baritoneTarget = null;
-        info("背包没有散装时运镐，先从镐盒取一把");
-        state = State.PICK_PLACE_BOX;
-        return true;
-    }
-
-    private boolean ensureFortuneInHand() {
-        int selected = mc.player.getInventory().getSelectedSlot();
-        if (isFortunePickaxe(mc.player.getInventory().getStack(selected))) return true;
-        int slot = findFortunePickaxeSlot();
-        if (slot == -1) return false;
-        if (slot <= 8) {
-            selectHotbar(slot);
-        } else {
-            InvUtils.move().from(slot).toHotbar(selected);
-            selectHotbar(selected);
-        }
-        return isFortunePickaxe(mc.player.getInventory().getStack(selected));
-    }
-
-    private boolean checkLowPickaxe() {
-        int selected = mc.player.getInventory().getSelectedSlot();
-        ItemStack held = mc.player.getInventory().getStack(selected);
-        if (!isFortunePickaxe(held)) return false;
-        boolean low = NetherrackTargetLogic.isLowDurability(held.getMaxDamage(), held.getDamage());
-        if (!low) return false;
-        if (pickaxeMode.get() == Mode.NORMAL) {
-            startNormalRepair(selected);
-            return true;
-        }
-        startPickSwap(selected, held);
-        return true;
-    }
-
-    /** 普通模式：单镐原地挖石英修满，不碰镐盒。 */
-    private void startNormalRepair(int hotbarSlot) {
-        normalRepair = true;
-        repairHotbar = hotbarSlot;
-        repairOriginBoxSlot = -1;
-        PathManagers.get().stop();
-        nukerTarget = null;
-        baritoneTarget = null;
-        info("普通模式：时运镐剩余耐久低于 4%，开始自动修镐");
-        state = State.REPAIR_START;
-    }
-
-    private void startPickSwap(int hotbarSlot, ItemStack held) {
-        int boxSlot = findPickaxeBoxSlot();
-        if (boxSlot == -1) {
-            fail("找不到装时运镐的镐盒，已停止");
-            return;
-        }
-        pickSwapHotbar = hotbarSlot;
-        pickSwapBoxSlot = boxSlot;
-        pickOldDamage = held.getDamage();
-        pickOldRemaining = NetherrackTargetLogic.remainingDurability(held.getMaxDamage(), held.getDamage());
-        PathManagers.get().stop();
-        nukerTarget = null;
-        baritoneTarget = null;
-        safeSpot = pointCenter;
-        info("时运镐剩余耐久低于 4%，开始换镐");
-        state = State.PICK_PLACE_BOX;
-    }
-
-    private void placingPickBox() {
+    /** PLACING_ENDER_CHEST：找位置放末影箱 → STORING_IN_ENDER_CHEST */
+    private void placingEnderChest() {
+        // 7.4p1：先处理上一 tick 的放置校验
         if (handlePlacement()) return;
+
         if (safeSpot == null) {
-            fail("换镐缺少安全点，已停止");
+            storingToEnder = false;
+            state = MiningState.FINDING_SAFE_SPOT;
             return;
         }
-        if (!ensureStandingAt(safeSpot)) return;
-
-        int freeHotbar;
-        if (pickSwapBoxSlot <= 8) {
-            // 镐盒本来就在快捷栏：直接选中它，不需要再找一个空位。
-            freeHotbar = pickSwapBoxSlot;
-        } else {
-            freeHotbar = findEmptyHotbarExcept(pickSwapHotbar);
-            if (freeHotbar == -1) {
-                // 快捷栏全满：把镐盒和手里低耐久镐交换，先把盒放下去。
-                // 低耐久镐会留在背包，后面 ensureFortuneInHand 会处理，不再直接停模块。
-                freeHotbar = pickSwapHotbar;
-                InvUtils.move().from(pickSwapBoxSlot).toHotbar(pickSwapHotbar);
-                if (!AutoMining.isShulkerBoxItem(mc.player.getInventory().getStack(pickSwapHotbar).getItem())) {
-                    fail("快捷栏没有空位放镐盒，已停止");
-                    return;
-                }
-                pickSwapBoxSlot = pickSwapHotbar;
-            }
+        // V4.57：放置前强制回洞里固定站位，到位才放（防"拾取后原地放末影箱撞头回弹"）
+        if (!ensureStandingInHole()) return;
+        int slot = findSlot(Items.ENDER_CHEST);
+        if (slot == -1) {
+            error("背包中没有末影箱！");
+            toggle();
+            return;
         }
-        pickPlaceHotbar = freeHotbar;
-
         BlockPos target = findPlacePosition(safeSpot);
         if (target == null) {
+            // V4.56：放置格被占用 → 挪开一格重试；窗口耗尽才报错关闭
             if (!retryPlaceMove()) return;
-            fail("找不到合适的镐盒位置，已停止");
+            error("找不到合适的放置位置！");
+            toggle();
             return;
         }
+        placeRetryTicks = 0;
         placeTarget = target;
-        placeBlockAt(target, pickSwapBoxSlot, pickPlaceHotbar);
-        selectHotbar(pickSwapHotbar);
-        beginPlacement(target, st -> st.getBlock() instanceof ShulkerBoxBlock, State.PICK_OPEN_BOX);
+        placeBlockAt(target, slot);
+        beginPlacement(target, st -> st.isOf(Blocks.ENDER_CHEST), MiningState.STORING_IN_ENDER_CHEST);
+        debug("已到位，放置末影箱到: " + target.toShortString());
     }
 
-    private void openingPickBox() {
-        if (placedPos == null) {
-            fail("镐盒没有放好，已停止");
-            return;
-        }
-        if (!(mc.currentScreen instanceof ShulkerBoxScreen)) {
-            closeScreenIfOpen(ShulkerBoxScreen.class);
-            openContainer(placedPos);
-            if (++openContainerTicks >= AutoMining.OPEN_CONTAINER_TIMEOUT_TICKS) {
-                fail("打开镐盒超时，已停止");
-            }
-            return;
-        }
-        openContainerTicks = 0;
+    /** 进入拾取：记录目标类型、设 200 tick 超时倒计时、记录背包目标物品基数（计数+1即拾取完成，对齐 misaka x0016） */
+    private void startPickup(PickupTarget target) {
+        pickupTargetType = target;
+        pickupTimeoutTicks = PickupTimeoutLogic.MAX_TIMEOUT_TICKS;
+        pickupPathTicks = 0;
+        pickupBaseCount = countTargetInInventory(target);
+    }
 
-        ShulkerBoxScreenHandler h = (ShulkerBoxScreenHandler) mc.player.currentScreenHandler;
-        List<PickCandidate> picks = readPicksFromScreen(h);
-        if (picks.isEmpty()) {
-            fail("镐盒里没有时运镐，已停止");
+    /** 背包中目标物品总数量（含堆栈合并后的数量） */
+    private int countTargetInInventory(PickupTarget target) {
+        int count = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = mc.player.getInventory().getStack(i);
+            if (pickupItemMatches(s.getItem(), target)) count += s.getCount();
+        }
+        return count;
+    }
+
+    /** 物品是否匹配拾取目标 */
+    private boolean pickupItemMatches(Item item, PickupTarget target) {
+        return switch (target) {
+            case SHULKER_BOX -> isShulkerBoxItem(item);
+            case ENDER_CHEST -> item == Items.ENDER_CHEST;
+        };
+    }
+
+    /** PICKING_UP_ITEM：寻路拾取目标掉落物（200 tick 固定倒计时超时，对齐 misaka x0016；潜影盒超时断开，其余回挖矿重试） */
+    private void pickingUpItem() {
+        if (pickupTargetType == null) {
+            state = MiningState.MINING;
             return;
         }
 
-        if (bootstrapPick) {
-            int boxSlot = PickaxeBoxLogic.selectBestPickSlot(picks);
-            if (boxSlot == -1) {
-                fail("镐盒里没有可用的时运镐，已停止");
+        // ① 完成判定：背包目标物品计数 > 进入拾取时基数（misaka 语义，不受掉落物实体干扰）
+        if (countTargetInInventory(pickupTargetType) > pickupBaseCount) {
+            PickupTarget done = pickupTargetType; // 记录刚拾取的类型（completePickup 内会清空）
+            completePickup(done);
+            return;
+        }
+
+        // ② V4.50 bug修复：改用 Baritone pickup 持续拾取（对齐挖沙 AutoMineSand 成功经验）。
+        //    原 moveTo(GoalGetToBlock) 只走到目标相邻格就停 → 玩家踩不到掉落物 → 拾取卡死"只发一次寻路"。
+        //    pickup 无距离限制（不受 findPickupDrop 10 格限制），捡完自动结束；重复调用 Baritone 内部复用不刷网络。
+        PathManagers.get().pickupItems(stack -> pickupItemMatches(stack.getItem(), pickupTargetType));
+
+        // ③ 进入拾取即 200 tick 固定倒计时，每 tick 递减
+        pickupTimeoutTicks--;
+        boolean wasShulker = pickupTargetType == PickupTarget.SHULKER_BOX;
+        switch (PickupTimeoutLogic.decide(wasShulker, pickupTimeoutTicks)) {
+            case WAIT -> {
                 return;
             }
-            mc.interactionManager.clickSlot(h.syncId, boxSlot, pickSwapHotbar, SlotActionType.SWAP, mc.player);
-            info("已从镐盒取出一把时运镐，等待同步");
-            waitTicks(State.PICK_CLOSE_BOX, 4);
-            return;
-        }
-
-        if (PickaxeBoxLogic.shouldRepair(picks)) {
-            int empty = findEmptyShulkerSlot(h);
-            if (empty == -1) {
-                // 镐盒满格时没有空槽可用：先和盒内一把低耐久镐 SWAP，
-                // 手里修复的这把以后直接和盒内下一把低耐久镐轮换，不再要求空槽。
-                int first = PickaxeBoxLogic.selectRepairSlot(picks);
-                if (first == -1) {
-                    fail("镐盒里没有可修复的时运镐，已停止");
-                    return;
-                }
-                mc.interactionManager.clickSlot(h.syncId, first, pickSwapHotbar, SlotActionType.SWAP, mc.player);
-                repairHotbar = pickSwapHotbar;
-                repairOriginBoxSlot = first;
-                repairFullBox = true;
-                info("盒内时运镐都低于 4%，镐盒已满，开始轮换修复");
-                waitTicks(State.REPAIR_START, 4);
-                return;
-            }
-            mc.interactionManager.clickSlot(h.syncId, empty, pickSwapHotbar, SlotActionType.SWAP, mc.player);
-            repairHotbar = pickSwapHotbar;
-            repairOriginBoxSlot = -1;
-            repairFullBox = false;
-                info("盒内时运镐都低于 4%，先收手持镐再逐把修复");
-            waitTicks(State.REPAIR_NEXT, 4);
-            return;
-        }
-
-        int boxSlot = PickaxeBoxLogic.selectBestPickSlot(picks);
-        if (boxSlot == -1) {
-            fail("镐盒里没有可用时运镐，已停止");
-            return;
-        }
-        mc.interactionManager.clickSlot(h.syncId, boxSlot, pickSwapHotbar, SlotActionType.SWAP, mc.player);
-        info("已用一次 SWAP 换镐，等待同步");
-        waitTicks(State.PICK_CLOSE_BOX, 4);
-    }
-
-    private void closingPickBox() {
-        if (mc.currentScreen != null) {
-            mc.player.closeHandledScreen();
-        }
-        minePos = placedPos;
-        placedPos = null;
-        state = State.PICK_MINE_BOX;
-    }
-
-    private void miningPickBox() {
-        if (minePos == null) {
-            state = State.PATH_TO_POINT;
-            return;
-        }
-        if (mineBlockKeepingHand(minePos)) {
-            minePos = null;
-            startPickup(PickupKind.PICK_BOX, Items.SHULKER_BOX);
-            state = State.PICK_PICKUP;
-        }
-    }
-
-    // ================= 修复 =================
-
-    private void repairStart() {
-        if (mc.currentScreen != null) {
-            mc.player.closeHandledScreen();
-        }
-        if (repairHotbar < 0) {
-            fail("修复缺少手持镐槽位，已停止");
-            return;
-        }
-        selectHotbar(repairHotbar);
-        ItemStack held = mc.player.getInventory().getStack(repairHotbar);
-        if (!isFortunePickaxe(held)) {
-            fail("修复时手持不是时运镐，已停止");
-            return;
-        }
-        PathManagers.get().setMiningYRange(QUARTZ_MIN_Y, QUARTZ_MAX_Y);
-        PathManagers.get().mine(Blocks.NETHER_QUARTZ_ORE);
-        repairMineRestartTick = tickCount;
-        repairLastDamage = held.getDamage();
-        repairLastProgressTick = tickCount;
-        info("开始挖石英修复时运镐（石英不受 Y40~100 限制）");
-        state = State.REPAIR_MINING;
-    }
-
-    private void repairMining() {
-        craftQuartzBlock();
-        ItemStack held = mc.player.getInventory().getStack(repairHotbar);
-        if (!isFortunePickaxe(held)) {
-            fail("修复过程中手持时运镐丢失，已停止");
-            return;
-        }
-        if (NetherrackTargetLogic.isFullyRepaired(held.getDamage())) {
-            PathManagers.get().stop();
-            if (normalRepair) {
-                info("普通模式：时运镐已修满，恢复采集");
-                state = State.REPAIR_FINISH;
-            } else {
-                info("一把时运镐已修满，放回镐盒");
-                state = State.REPAIR_RETURN;
-            }
-            return;
-        }
-        if (held.getDamage() < repairLastDamage) {
-            repairLastDamage = held.getDamage();
-            repairLastProgressTick = tickCount;
-        } else if (tickCount - repairLastProgressTick > 2400) {
-            fail("挖石英 2 分钟耐久不变，可能没有石英，已停止");
-            return;
-        }
-        if (mc.player.getInventory().getSelectedSlot() != repairHotbar) {
-            selectHotbar(repairHotbar);
-        }
-        if (!PathManagers.get().isMining() && tickCount - repairMineRestartTick >= 100) {
-            PathManagers.get().mine(Blocks.NETHER_QUARTZ_ORE);
-            repairMineRestartTick = tickCount;
-        }
-    }
-
-    private void repairReturn() {
-        if (placedPos == null) {
-            fail("修复回盒时镐盒不在了，已停止");
-            return;
-        }
-        if (!(mc.currentScreen instanceof ShulkerBoxScreen)) {
-            closeScreenIfOpen(ShulkerBoxScreen.class);
-            openContainer(placedPos);
-            if (++openContainerTicks >= AutoMining.OPEN_CONTAINER_TIMEOUT_TICKS) {
-                fail("修复回盒打开超时，已停止");
-            }
-            return;
-        }
-        openContainerTicks = 0;
-
-        ShulkerBoxScreenHandler h = (ShulkerBoxScreenHandler) mc.player.currentScreenHandler;
-        List<PickCandidate> picks = readPicksFromScreen(h);
-        boolean lastPick = true;
-        for (PickCandidate p : picks) {
-            if (p.damage() > 0) {
-                lastPick = false;
-                break;
-            }
-        }
-        if (lastPick) {
-            // 最后一把修满的镐留在手里，直接关盒挖盒；否则收盒后会空手恢复采集。
-            mc.player.closeHandledScreen();
-            minePos = placedPos;
-            placedPos = null;
-            repairFullBox = false;
-            info("最后一把时运镐已修满，留在手中收盒");
-            state = State.REPAIR_MINE_BOX;
-            return;
-        }
-
-        if (repairFullBox) {
-            // 满盒轮换：手里是刚修好的镐，直接和盒内下一把低耐久镐 SWAP，
-            // 修好的进盒、低耐久的到手里继续修，全程不需要空槽。
-            int nextSlot = PickaxeBoxLogic.selectRepairSlot(picks);
-            if (nextSlot == -1) {
-                mc.player.closeHandledScreen();
-                minePos = placedPos;
-                placedPos = null;
-                repairFullBox = false;
-                info("盒内时运镐全部修满，收盒");
-                state = State.REPAIR_MINE_BOX;
-                return;
-            }
-            mc.interactionManager.clickSlot(h.syncId, nextSlot, repairHotbar, SlotActionType.SWAP, mc.player);
-            repairOriginBoxSlot = nextSlot;
-            waitTicks(State.REPAIR_START, 4);
-            return;
-        }
-
-        int targetSlot = repairOriginBoxSlot;
-        if (targetSlot < 0) {
-            targetSlot = findEmptyShulkerSlot(h);
-            if (targetSlot == -1) {
-                fail("镐盒没有空位放回修好的镐，已停止");
-                return;
-            }
-        }
-        mc.interactionManager.clickSlot(h.syncId, targetSlot, repairHotbar, SlotActionType.SWAP, mc.player);
-        repairOriginBoxSlot = -1;
-        waitTicks(State.REPAIR_NEXT, 4);
-    }
-
-    private void repairNext() {
-        if (!(mc.currentScreen instanceof ShulkerBoxScreen)) {
-            fail("修复选下一把时镐盒界面丢失，已停止");
-            return;
-        }
-        ShulkerBoxScreenHandler h = (ShulkerBoxScreenHandler) mc.player.currentScreenHandler;
-        List<PickCandidate> picks = readPicksFromScreen(h);
-        if (picks.isEmpty()) {
-            fail("修复时镐盒里没有时运镐，已停止");
-            return;
-        }
-        if (!PickaxeBoxLogic.hasDamagedPick(picks)) {
-            mc.player.closeHandledScreen();
-            info("盒内时运镐全部修满，收盒");
-            minePos = placedPos;
-            placedPos = null;
-            state = State.REPAIR_MINE_BOX;
-            return;
-        }
-
-        ItemStack hand = mc.player.getInventory().getStack(repairHotbar);
-        if (!hand.isEmpty()) {
-            fail("修复周转槽不是空的，已停止（未丢镐）");
-            return;
-        }
-
-        int boxSlot = PickaxeBoxLogic.selectRepairSlot(picks);
-        if (boxSlot == -1) {
-            fail("修复时找不到待修时运镐，已停止");
-            return;
-        }
-        mc.interactionManager.clickSlot(h.syncId, boxSlot, repairHotbar, SlotActionType.SWAP, mc.player);
-        repairOriginBoxSlot = boxSlot;
-        waitTicks(State.REPAIR_START, 4);
-    }
-
-    private void miningRepairBox() {
-        if (minePos == null) {
-            state = State.REPAIR_FINISH;
-            return;
-        }
-        if (mineBlockKeepingHand(minePos)) {
-            minePos = null;
-            startPickup(PickupKind.PICK_BOX_REPAIR, Items.SHULKER_BOX);
-            state = State.REPAIR_FINISH_PICKUP;
-        }
-    }
-
-    private void repairFinish() {
-        normalRepair = false;
-        if (NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
-            PathManagers.get().setMiningYRange(NetherrackTargetLogic.MIN_Y, NetherrackTargetLogic.MAX_Y);
-            info("修复完成，恢复下界岩采集");
-            state = State.PATH_TO_POINT;
-        } else {
-            info("修复完成，但当前 Y=" + mc.player.getBlockPos().getY() + " 不在 40~100，Nuker 保持关闭");
-            state = State.RETURN_TO_RANGE;
-        }
-    }
-
-    private List<PickCandidate> readPicksFromScreen(ShulkerBoxScreenHandler h) {
-        List<PickCandidate> picks = new ArrayList<>();
-        for (int i = 0; i < 27; i++) {
-            ItemStack s = h.getSlot(i).getStack();
-            if (isFortunePickaxe(s)) {
-                picks.add(new PickCandidate(i, s.getMaxDamage(), s.getDamage()));
-            }
-        }
-        return picks;
-    }
-
-    private int findEmptyShulkerSlot(ShulkerBoxScreenHandler h) {
-        for (int i = 0; i < 27; i++) {
-            if (h.getSlot(i).getStack().isEmpty()) return i;
-        }
-        return -1;
-    }
-
-    private void returnToRange() {
-        // 回程允许 Baritone 搭桥/挖掘，修完镐不再被 24 格水平 / 64 格垂直的搜索框卡死。
-        PathManagers.get().setAllowPlace(true);
-        if (NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY()) && mc.player.isOnGround()) {
-            PathManagers.get().stop();
-            PathManagers.get().setMiningYRange(NetherrackTargetLogic.MIN_Y, NetherrackTargetLogic.MAX_Y);
-            PathManagers.get().setAllowPlace(!nuker.get());
-            if (pointOrigin == null || !NetherrackTargetLogic.isYInRange(pointOrigin.getY())) {
-                pointOrigin = mc.player.getBlockPos();
-            }
-            standingTarget = null;
-            info("已回到 Y40~100，恢复 Nuker 采集");
-            state = State.FIND_POINT;
-            return;
-        }
-        if (standingTarget != null) {
-            if (mc.player.getBlockPos().getSquaredDistance(standingTarget) < 4.0) {
+            case RETRY -> {
+                info("拾取超时，重新开始挖掘");
                 PathManagers.get().stop();
-                if (NetherrackTargetLogic.isYInRange(mc.player.getBlockPos().getY())) {
-                    standingTarget = null;
-                    return;
-                }
-                standingTarget = null;
-            } else {
-                if (++pathTimeoutTicks > 1600) {
-                    fail("修完后回到 Y40~100 超时，已停止");
-                    return;
-                }
-                if (!PathManagers.get().isPathing()) {
-                    PathManagers.get().moveTo(standingTarget, false);
-                }
+                pickupTargetType = null;
+                state = MiningState.MINING;
+                return;
+            }
+            case DISCONNECT -> {
+                info("拾取潜影盒超时，自动断开连接");
+                PathManagers.get().stop();
+                pickupTargetType = null;
+                disconnect("§c拾取潜影盒超时，自动断开连接");
                 return;
             }
         }
-        BlockPos target = findStandablePosInYRange();
-        if (target == null) {
-            fail("修完后找不到通往 Y40~100 的落脚点，已停止");
-            return;
-        }
-        standingTarget = target;
-        pathTimeoutTicks = 0;
-        PathManagers.get().moveTo(target, false);
     }
 
-    private BlockPos findStandablePosInYRange() {
-        BlockPos origin = mc.player.getBlockPos();
-        BlockPos best = null;
-        double bestDist = Double.MAX_VALUE;
-        int minDy = NetherrackTargetLogic.MIN_Y - origin.getY();
-        int maxDy = NetherrackTargetLogic.MAX_Y - origin.getY();
-        for (int r = 0; r <= 64; r++) {
-            for (int dx = -r; dx <= r; dx++) {
-                for (int dz = -r; dz <= r; dz++) {
-                    if (r > 0 && Math.abs(dx) != r && Math.abs(dz) != r) continue;
-                    for (int dy = minDy; dy <= maxDy; dy++) {
-                        BlockPos p = origin.add(dx, dy, dz);
-                        if (!isStandable(p)) continue;
-                        double dist = origin.getSquaredDistance(p);
-                        if (dist < bestDist) {
-                            bestDist = dist;
-                            best = p;
-                        }
-                    }
-                }
-            }
-            if (best != null) return best;
-        }
-        return null;
-    }
-
-    // ================= 异常清理 =================
-
-    private void fail(String message) {
-        error(message);
+    /** 拾取完成公共收尾：有满盒先去末影箱换盒，否则回挖掘 */
+    private void completePickup(PickupTarget done) {
         PathManagers.get().stop();
-        if (mc.player != null && mc.currentScreen != null) {
-            mc.player.closeHandledScreen();
-        }
-        if (placedPos != null) {
-            minePos = placedPos;
-            placedPos = null;
-            cleanupTicks = 0;
-            cleanupPickupStarted = false;
-            state = State.CLEANUP_STOP;
+        info("拾取完成");
+        pickupTargetType = null;
+        pickupPathTicks = 0;
+        pickupBaseCount = 0;
+
+        if (findFullTargetBoxSlot(Items.NETHERRACK) != -1) {
+            info("背包有满盒，先放置末影箱换空盒");
+            state = MiningState.PLACING_ENDER_CHEST;
         } else {
-            toggle();
+            state = MiningState.MINING;
         }
     }
 
-    private void cleanupStop() {
-        if (minePos != null) {
-            if (mineBlockWithSilkTouch(minePos)) {
-                minePos = null;
-                cleanupTicks = 0;
-                cleanupPickupStarted = true;
-            }
+    /** WAITING：倒计时后回上一状态 */
+    private void waiting() {
+        if (stateWaitTicks > 0) {
+            stateWaitTicks--;
             return;
         }
-        if (!cleanupPickupStarted) {
-            cleanupPickupStarted = true;
-            cleanupTicks = 0;
-        }
-        PathManagers.get().pickupItems(stack -> AutoMining.isShulkerBoxItem(stack.getItem())
-            || stack.getItem() == Items.ENDER_CHEST);
-        if (++cleanupTicks > 120) {
-            info("请手动拾取现场方块，模块已停止");
-            toggle();
+        state = previousState;
+    }
+
+    /** rotate 等待状态：FO 用 InteractionUtils 同步旋转+交互，直接转上一状态（保持枚举对齐 misaka） */
+    private void rotateWaitFallthrough() {
+        state = previousState != MiningState.IDLE ? previousState : MiningState.MINING;
+    }
+
+    // ================= 挖掘 / 放置 / 打开 =================
+
+    /** 启动 Baritone 挖掘：普通模式目标下界岩，最低 Y=6、无上限 */
+    private void startMining() {
+        // 每次普通模式启动/切回/修镐或存盒恢复前都重新写入，防 Baritone 设置被其它模块改掉
+        PathManagers.get().setLavaAvoidance(true);
+        applyYRange(6, 256, "下界岩挖掘");
+        PathManagers.get().mine(Blocks.NETHERRACK);
+    }
+
+    /** 应用 Baritone Y 范围，范围变化才弹中文通知（作业 6~256 / 修镐石英 10~117） */
+    private void applyYRange(int minY, int maxY, String label) {
+        PathManagers.get().setMiningYRange(minY, maxY);
+        if (isYRangeChanged(appliedYRange, minY, maxY)) {
+            appliedYRange = minY + "~" + maxY;
+            info("Y范围已切换：" + label + "（" + minY + "~" + maxY + "）");
         }
     }
 
-    // ================= 放置 / 打开 / 挖掘 =================
+    /** V4.61 范围变化判定（纯逻辑可测）：appliedKey 与目标范围不同 → 需要弹通知 */
+    public static boolean isYRangeChanged(String appliedKey, int minY, int maxY) {
+        return !(minY + "~" + maxY).equals(appliedKey);
+    }
 
-    private void beginPlacement(BlockPos target, Predicate<BlockState> expected, State nextState) {
+    /**
+     * 手动挖一个方块（移植 misaka x0044）：距离 > 5 格先寻路；
+     * 在范围内自动换最佳工具并发包挖掘，方块变空气即完成。
+     */
+    private boolean mineBlock(BlockPos pos) {
+        return mineBlockWithTool(pos, findBestToolSlot(pos));
+    }
+
+    /** 挖末影箱专用：优先精准采集镐（回收末影箱本体），没有则回退普通挖（消耗式） */
+    private boolean mineBlockWithSilkTouch(BlockPos pos) {
+        boolean hasSilk = findSilkTouchPickaxeSlot() != -1;
+        ToolStrategy s = pickaxeStrategy(false, true, hasSilk);
+        int toolSlot = (s == ToolStrategy.SILK_TOUCH) ? findSilkTouchPickaxeSlot() : findBestToolSlot(pos);
+        return mineBlockWithTool(pos, toolSlot);
+    }
+
+    /** 挖掘共用流程：工具切换（-1 表示保持当前槽）→ 朝向 → 发包挖掘 */
+    private boolean mineBlockWithTool(BlockPos pos, int toolSlot) {
+        if (mc.world.getBlockState(pos).isAir()) return true;
+        if (mc.world.getBlockState(pos).getHardness(mc.world, pos) < 0) {
+            debug("方块不可挖掘: " + pos.toShortString());
+            return true;
+        }
+
+        // 距离 > 5 格 → 寻路（每 tick 只发起一次）
+        if (mc.player.getBlockPos().getSquaredDistance(pos) > 25.0) {
+            if (minePos == null || !minePos.equals(pos)) {
+                minePos = pos;
+                PathManagers.get().moveTo(pos, false);
+                debug("距离方块太远，开始寻路: " + pos.toShortString());
+            }
+            return false;
+        }
+
+        // 切换工具
+        if (toolSlot != -1 && toolSlot != mc.player.getInventory().getSelectedSlot()) {
+            if (toolSlot > 8) {
+                InvUtils.move().from(toolSlot).toHotbar(mc.player.getInventory().getSelectedSlot());
+            } else {
+                InvUtils.swap(toolSlot, false);
+                mc.player.networkHandler.sendPacket(new net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket(toolSlot));
+            }
+        }
+
+        // 朝向 + 发包挖掘
+        int faceIdx = FacingLogic.bestFaceIndex(
+            mc.player.getEyePos().x, mc.player.getEyePos().y, mc.player.getEyePos().z,
+            pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+        Direction face = Direction.values()[faceIdx];
+        mc.player.swingHand(Hand.MAIN_HAND);
+        mc.interactionManager.updateBlockBreakingProgress(pos, face);
+
+        return mc.world.getBlockState(pos).isAir();
+    }
+
+    /** 开始一次放置校验：等 10 tick 后确认世界里的方块是不是预期方块 */
+    private void beginPlacement(BlockPos target, Predicate<BlockState> expected, MiningState nextState) {
         placedPos = target;
         placeExpected = expected;
         placeNextState = nextState;
         placeVerifyTicks = 10;
     }
 
+    /**
+     * 放置校验。
+     * @return true 表示本 tick 已处理（等待中或已成功/已关闭），调用方直接 return；
+     *         false 表示校验失败但还可以换位置重试，调用方继续往下找新位置。
+     */
     private boolean handlePlacement() {
         if (placeVerifyTicks <= 0) return false;
         if (--placeVerifyTicks > 0) return true;
@@ -1695,13 +1461,14 @@ public class FONetherrackCollector extends Module {
             placeVerifyTicks = 0;
             placeFailCount = 0;
             lastPlaceFailPos = null;
-            State next = placeNextState;
+            MiningState next = placeNextState;
             placeExpected = null;
             placeNextState = null;
             waitTicks(next, 10);
             return true;
         }
 
+        // 没放上：记下这个格，换位置重试；连续 3 次失败直接关模块
         BlockPos failed = placedPos;
         placeVerifyTicks = 0;
         placeExpected = null;
@@ -1710,58 +1477,50 @@ public class FONetherrackCollector extends Module {
         lastPlaceFailPos = failed;
         placeFailCount++;
         if (placeFailCount >= 3) {
-            fail("放置方块连续失败 3 次，已停止");
+            error("放置方块连续失败3次，关闭模块");
+            toggle();
             return true;
         }
         info("方块没有放下，换位置重试");
         return false;
     }
 
+    /** 放置方块到 target（地面放置：点下方方块 UP 面）；放置旋转开关控制是否转头 */
     private void placeBlockAt(BlockPos target, int invSlot) {
-        int selected = mc.player.getInventory().getSelectedSlot();
-        selectOrMoveToHotbar(invSlot, selected);
-        interactPlace(target);
-    }
-
-    /** 放存储盒/末影箱时保住手持时运镐：优先挪到空快捷栏，放完切回原槽。 */
-    private boolean placeBlockAtKeepingSelected(BlockPos target, int invSlot) {
-        int selected = mc.player.getInventory().getSelectedSlot();
-        int hotbar = selected;
-        if (invSlot > 8 && isFortunePickaxe(mc.player.getInventory().getStack(selected))) {
-            int free = findEmptyHotbarExcept(selected);
-            if (free == -1) {
-                fail("快捷栏没有空位放方块，已停止");
-                return false;
-            }
-            hotbar = free;
-        }
-        placeBlockAt(target, invSlot, hotbar);
-        if (mc.player.getInventory().getSelectedSlot() != selected) {
-            selectHotbar(selected);
-        }
-        return true;
-    }
-
-    private void placeBlockAt(BlockPos target, int invSlot, int hotbarSlot) {
-        selectOrMoveToHotbar(invSlot, hotbarSlot);
-        interactPlace(target);
-    }
-
-    private void selectOrMoveToHotbar(int invSlot, int hotbarSlot) {
+        // 交换到快捷栏
         if (invSlot > 8) {
-            InvUtils.move().from(invSlot).toHotbar(hotbarSlot);
-            selectHotbar(hotbarSlot);
-        } else if (invSlot != hotbarSlot) {
-            InvUtils.swap(invSlot, false);
-            mc.player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(invSlot));
+            InvUtils.move().from(invSlot).toHotbar(mc.player.getInventory().getSelectedSlot());
         } else {
-            selectHotbar(hotbarSlot);
+            InvUtils.swap(invSlot, false);
+            mc.player.networkHandler.sendPacket(new net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket(invSlot));
+        }
+
+        BlockPos below = target.down();
+        if (placeRotate.get()) {
+            InteractionUtils.interactBlockSafely(below, Direction.UP);
+        } else {
+            if (mc.player == null || mc.world == null) return;
+            net.minecraft.util.hit.BlockHitResult hit = new net.minecraft.util.hit.BlockHitResult(
+                new net.minecraft.util.math.Vec3d(below.getX() + 0.5, below.getY() + 1.0, below.getZ() + 0.5),
+                Direction.UP, below, false);
+            mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
         }
     }
 
-    private void interactPlace(BlockPos target) {
-        BlockPos below = target.down();
-        InteractionUtils.interactBlockSafely(below, Direction.UP);
+    /** 打开容器（潜影盒/工作台/末影箱）：六面检测选面，转头交互 */
+    /** V4.58：界面守卫——当前界面非目标容器且非空 → 强制关闭（客户端同步清 currentScreen），
+     *  防容器残留导致 openContainer 静默 return 卡死（如工作台界面没关干净就进存储链） */
+    private void closeScreenIfOpen(Class<?> target) {
+        if (mc.currentScreen != null && !target.isInstance(mc.currentScreen)) {
+            mc.player.closeHandledScreen();
+        }
+    }
+
+    /** V4.58：打开容器超时判定（20 秒 = 400 tick），超时报错断开连接，绝不无限卡 */
+    public static final int OPEN_CONTAINER_TIMEOUT_TICKS = 20 * 20;
+
+    public static boolean isOpenContainerTimeout(int waitedTicks) {
+        return waitedTicks >= OPEN_CONTAINER_TIMEOUT_TICKS;
     }
 
     private void openContainer(BlockPos pos) {
@@ -1770,175 +1529,26 @@ public class FONetherrackCollector extends Module {
             PathManagers.get().moveTo(pos, false);
             return;
         }
+        // 7.4p1：两次右键至少隔 4 tick，避免高延迟下每 tick 发包把界面开了又关
         if (tickCount - lastOpenTick < 4) return;
         lastOpenTick = tickCount;
-        int faceIdx = com.fo.addon.utils.FacingLogic.bestFaceIndex(
+        int faceIdx = FacingLogic.bestFaceIndex(
             mc.player.getEyePos().x, mc.player.getEyePos().y, mc.player.getEyePos().z,
             pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
         Direction face = Direction.values()[faceIdx];
         InteractionUtils.interactBlockSafely(pos, face);
     }
 
-    private void closeScreenIfOpen(Class<?> target) {
-        if (mc.currentScreen != null && !target.isInstance(mc.currentScreen)) {
-            mc.player.closeHandledScreen();
-        }
-    }
+    // ================= 石英合成（PlayerScreenHandler 静默 2x2） =================
 
-    private boolean ensureStandingAt(BlockPos stand) {
-        if (mc.player.getBlockPos().getSquaredDistance(stand) <= 2.25) {
-            standWaitTicks = 0;
-            return true;
-        }
-        if (!stand.equals(standingTarget)) {
-            standingTarget = stand;
-            standWaitTicks = 0;
-            PathManagers.get().moveTo(stand, false);
-            info("返回安全点: " + stand.toShortString());
-            return false;
-        }
-        if (++standWaitTicks > 400) {
-            fail("回到放置安全点超时，已停止");
-            return false;
-        }
-        if (!PathManagers.get().isPathing()) {
-            PathManagers.get().moveTo(stand, false);
-        }
-        return false;
-    }
-
-    private boolean retryPlaceMove() {
-        if (placeRetryTicks <= 0) {
-            placeRetryTicks = 40;
-            BlockPos p = mc.player.getBlockPos().add(1, 0, 0);
-            PathManagers.get().moveTo(p, false);
-            info("放置位置被占用，挪开一格后重试");
-            return false;
-        }
-        placeRetryTicks--;
-        return placeRetryTicks <= 0;
-    }
-
-    private BlockPos findPlacePosition(BlockPos center) {
-        BlockPos playerFeet = mc.player.getBlockPos();
-        BlockPos playerHead = playerFeet.up();
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    BlockPos p = center.add(dx, dy, dz);
-                    if (isPlaceableSlot(canPlaceAt(p),
-                        p.equals(playerFeet) || p.equals(playerHead) || p.equals(lastPlaceFailPos))) {
-                        return p;
-                    }
-                }
-            }
-        }
-        for (int dx = -1; dx <= 1; dx++) {
-            for (int dy = -1; dy <= 1; dy++) {
-                for (int dz = -1; dz <= 1; dz++) {
-                    BlockPos p = playerFeet.add(dx, dy, dz);
-                    if (isPlaceableSlot(canPlaceAt(p),
-                        p.equals(playerFeet) || p.equals(playerHead) || p.equals(lastPlaceFailPos))) {
-                        return p;
-                    }
-                }
-            }
-        }
-        return null;
-    }
-
-    private boolean isPlaceableSlot(boolean placeable, boolean blocked) {
-        return placeable && !blocked;
-    }
-
-    private boolean canPlaceAt(BlockPos p) {
-        BlockState target = mc.world.getBlockState(p);
-        BlockState below = mc.world.getBlockState(p.down());
-        return target.isAir() && !below.isAir() && below.getFluidState().isEmpty();
-    }
-
-    private boolean mineBlock(BlockPos pos) {
-        return mineBlockWithTool(pos, findBestToolSlot(pos));
-    }
-
-    private boolean mineBlockKeepingHand(BlockPos pos) {
-        return mineBlockWithTool(pos, -1);
-    }
-
-    private boolean mineBlockWithSilkTouch(BlockPos pos) {
-        int silk = findSilkTouchPickaxeSlot();
-        int tool = silk != -1 ? silk : findBestToolSlot(pos);
-        return mineBlockWithTool(pos, tool);
-    }
-
-    private boolean mineBlockWithTool(BlockPos pos, int toolSlot) {
-        if (mc.world.getBlockState(pos).isAir()) return true;
-        if (mc.world.getBlockState(pos).getHardness(mc.world, pos) < 0) return true;
-
-        if (mc.player.getBlockPos().getSquaredDistance(pos) > 25.0) {
-            if (minePos == null || !minePos.equals(pos)) {
-                minePos = pos;
-                PathManagers.get().moveTo(pos, false);
-            }
-            return false;
-        }
-
-        if (toolSlot != -1 && toolSlot != mc.player.getInventory().getSelectedSlot()) {
-            if (toolSlot > 8) {
-                int target = findEmptyHotbarExcept(mc.player.getInventory().getSelectedSlot());
-                if (target == -1) target = mc.player.getInventory().getSelectedSlot();
-                InvUtils.move().from(toolSlot).toHotbar(target);
-                selectHotbar(target);
-            } else {
-                selectHotbar(toolSlot);
-            }
-        }
-
-        int faceIdx = com.fo.addon.utils.FacingLogic.bestFaceIndex(
-            mc.player.getEyePos().x, mc.player.getEyePos().y, mc.player.getEyePos().z,
-            pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
-        Direction face = Direction.values()[faceIdx];
-        mc.player.swingHand(Hand.MAIN_HAND);
-        mc.interactionManager.updateBlockBreakingProgress(pos, face);
-        return mc.world.getBlockState(pos).isAir();
-    }
-
-    private int findBestToolSlot(BlockPos target) {
-        BlockState state = mc.world.getBlockState(target);
-        int bestSlot = -1;
-        double bestScore = -1;
-        for (int i = 0; i < 36; i++) {
-            ItemStack stack = mc.player.getInventory().getStack(i);
-            if (stack.isEmpty()) continue;
-            double score = AutoTool.getScore(stack, state, true, true, AutoTool.EnchantPreference.Fortune, s -> true);
-            if (score > bestScore) {
-                bestScore = score;
-                bestSlot = i;
-            }
-        }
-        return bestSlot;
-    }
-
-    private int findEmptyHotbarExcept(int except) {
-        for (int i = 0; i < 9; i++) {
-            if (i == except) continue;
-            if (mc.player.getInventory().getStack(i).isEmpty()) return i;
-        }
-        return -1;
-    }
-
-    private void selectHotbar(int slot) {
-        if (slot < 0 || slot > 8) return;
-        InvUtils.swap(slot, false);
-        mc.player.networkHandler.sendPacket(new UpdateSelectedSlotC2SPacket(slot));
-    }
-
-    // ================= 石英 =================
-
+    /**
+     * 石英合成（移植 misaka x0247）：随身 2x2 合成格 4 石英 → 1 石英块；
+     * 输出槽的石英块主动丢弃（白名单不含石英块，防占背包）。
+     */
     private void craftQuartzBlock() {
-        if (mc.currentScreen != null) return;
         PlayerScreenHandler h = mc.player.playerScreenHandler;
 
+        // 输出槽有石英块 → 丢弃
         ItemStack out = h.getSlot(0).getStack();
         if (!out.isEmpty() && out.getItem() == Items.QUARTZ_BLOCK) {
             mc.interactionManager.clickSlot(h.syncId, 0, 0, SlotActionType.PICKUP, mc.player);
@@ -1948,14 +1558,17 @@ public class FONetherrackCollector extends Module {
             return;
         }
 
+        // 石英总量 < 4 → 等挖更多
         if (countQuartz(h) < 4) return;
 
+        // 合成格（1-4）石英数 0< n <4 → 清空合成格
         int gridQuartz = 0;
         for (int i = 1; i <= 4; i++) {
             ItemStack s = h.getSlot(i).getStack();
             if (s.getItem() == Items.QUARTZ) gridQuartz += s.getCount();
         }
         if (gridQuartz > 0 && gridQuartz < 4) {
+            debug("合成栏石英不足4个，清空合成栏");
             for (int i = 1; i <= 4; i++) {
                 if (!h.getSlot(i).getStack().isEmpty()) {
                     mc.interactionManager.clickSlot(h.syncId, i, 0, SlotActionType.QUICK_MOVE, mc.player);
@@ -1964,11 +1577,13 @@ public class FONetherrackCollector extends Module {
             }
             return;
         }
-        if (gridQuartz >= 4) return;
+        if (gridQuartz >= 4) return; // 等合成结果
 
+        // 找背包（主背包 9-35 屏幕槽，热键 36-44 屏幕槽）中的石英
         int quartzSlot = findQuartzScreenSlot(h);
         if (quartzSlot == -1) return;
 
+        // 拖拽 4 石英入合成格 1-4
         mc.interactionManager.clickSlot(h.syncId, quartzSlot, 0, SlotActionType.PICKUP, mc.player);
         mc.interactionManager.clickSlot(h.syncId, -999, 0, SlotActionType.QUICK_CRAFT, mc.player);
         for (int i = 1; i <= 4; i++) {
@@ -1979,8 +1594,10 @@ public class FONetherrackCollector extends Module {
             mc.interactionManager.clickSlot(h.syncId, quartzSlot, 0, SlotActionType.PICKUP, mc.player);
         }
         returnCursorStackPlayer(h);
+        debug("放入石英到合成栏");
     }
 
+    /** 统计石英数量（背包 + 合成格） */
     private int countQuartz(PlayerScreenHandler h) {
         int count = 0;
         for (int i = 0; i < 36; i++) {
@@ -1994,6 +1611,7 @@ public class FONetherrackCollector extends Module {
         return count;
     }
 
+    /** PlayerScreenHandler 布局找石英屏幕槽：主背包 9-35、热键 36-44 */
     private int findQuartzScreenSlot(PlayerScreenHandler h) {
         for (int i = 9; i <= 35; i++) {
             if (h.getSlot(i).getStack().getItem() == Items.QUARTZ) return i;
@@ -2004,6 +1622,7 @@ public class FONetherrackCollector extends Module {
         return -1;
     }
 
+    /** 光标剩余放回（PlayerScreenHandler 布局：主背包屏幕 9-35，热键 36-44） */
     private void returnCursorStackPlayer(PlayerScreenHandler h) {
         if (h.getCursorStack().isEmpty()) return;
         for (int i = 9; i <= 35; i++) {
@@ -2021,8 +1640,25 @@ public class FONetherrackCollector extends Module {
         mc.interactionManager.clickSlot(h.syncId, -999, 0, SlotActionType.PICKUP, mc.player);
     }
 
-    // ================= 镐与背包 =================
+    // ================= 背包 / 容器判定 =================
 
+    /** 背包满：主背包 9-35 全非空（纯逻辑，可单测） */
+    public static boolean isInventoryFull(int[] mainInventoryCounts) {
+        for (int i = 9; i < 36; i++) {
+            if (mainInventoryCounts[i] <= 0) return false;
+        }
+        return true;
+    }
+
+    private boolean isInventoryFull() {
+        int[] counts = new int[36];
+        for (int i = 0; i < 36; i++) {
+            counts[i] = mc.player.getInventory().getStack(i).getCount();
+        }
+        return isInventoryFull(counts);
+    }
+
+    /** 时运等级（1.21.11：Enchantments.FORTUNE 是 RegistryKey，需经注册表取 RegistryEntry） */
     private int getFortuneLevel(ItemStack stack) {
         if (mc.world == null) return 0;
         var reg = mc.world.getRegistryManager().getOrThrow(net.minecraft.registry.RegistryKeys.ENCHANTMENT);
@@ -2030,89 +1666,75 @@ public class FONetherrackCollector extends Module {
         return EnchantmentHelper.getLevel(entry, stack);
     }
 
-    private boolean isFortunePickaxe(ItemStack stack) {
-        return !stack.isEmpty() && AutoMining.isPickaxe(stack.getItem()) && getFortuneLevel(stack) > 0;
-    }
-
+    /** 找时运镐（fortune > 0 的镐子）背包槽 */
     private int findFortunePickaxeSlot() {
         for (int i = 0; i < 36; i++) {
-            if (isFortunePickaxe(mc.player.getInventory().getStack(i))) return i;
-        }
-        return -1;
-    }
-
-    private int findSilkTouchPickaxeSlot() {
-        if (mc.world == null) return -1;
-        var reg = mc.world.getRegistryManager().getOrThrow(net.minecraft.registry.RegistryKeys.ENCHANTMENT);
-        var entry = reg.getEntry(reg.get(Enchantments.SILK_TOUCH));
-        for (int i = 0; i < 36; i++) {
-            ItemStack st = mc.player.getInventory().getStack(i);
-            if (st.isEmpty()) continue;
-            if (AutoMining.isPickaxe(st.getItem()) && EnchantmentHelper.getLevel(entry, st) > 0) return i;
-        }
-        return -1;
-    }
-
-    private int findPickaxeBoxSlot() {
-        List<BoxCandidate> boxes = new ArrayList<>();
-        for (int i = 0; i < 36; i++) {
             ItemStack s = mc.player.getInventory().getStack(i);
-            if (!AutoMining.isShulkerBoxItem(s.getItem())) continue;
-            ContainerComponent c = s.get(DataComponentTypes.CONTAINER);
-            if (c == null) continue;
-            int count = 0;
-            int totalRemaining = 0;
-            for (ItemStack inner : c.iterateNonEmpty()) {
-                if (isFortunePickaxe(inner)) {
-                    count++;
-                    totalRemaining += NetherrackTargetLogic.remainingDurability(inner.getMaxDamage(), inner.getDamage());
-                }
+            if (isPickaxe(s.getItem()) && getFortuneLevel(s) > 0) {
+                return i;
             }
-            if (count > 0) boxes.add(new BoxCandidate(i, count, totalRemaining));
-        }
-        return PickaxeBoxLogic.selectBestBox(boxes);
-    }
-
-    private int findSlot(Item item) {
-        for (int i = 0; i < 36; i++) {
-            if (mc.player.getInventory().getStack(i).getItem() == item) return i;
         }
         return -1;
     }
 
-    private int findInvSlot(Item item) {
-        return findSlot(item);
+    /** 找低耐久的时运镐（只修时运镐，避免修到精准/备用镐） */
+    private int findLowDurabilityPickaxe() {
+        int slot = findFortunePickaxeSlot();
+        if (slot == -1) return -1;
+        ItemStack s = mc.player.getInventory().getStack(slot);
+        return isPickaxeDurabilityLow(s.getMaxDamage(), s.getDamage(), pickaxeThreshold.get()) ? slot : -1;
     }
 
-    private int countItem(Item item) {
-        int count = 0;
+    /** 镐子是否已完全修复（V4.54 对齐 misaka x0038：修到 damage==0 满耐久才算修好） */
+    private boolean isPickaxeRepaired() {
+        if (repairPickaxeSlot == -1 || repairPickaxeSlot >= mc.player.getInventory().size()) return false;
+        ItemStack s = mc.player.getInventory().getStack(repairPickaxeSlot);
+        if (s.isEmpty() || !isPickaxe(s.getItem())) return false;
+        return s.getDamage() == 0;
+    }
+
+    /** 镐子判定（纯逻辑，可单测） */
+    public static boolean isPickaxe(Item item) {
+        return item == Items.DIAMOND_PICKAXE || item == Items.NETHERITE_PICKAXE
+            || item == Items.IRON_PICKAXE || item == Items.STONE_PICKAXE
+            || item == Items.WOODEN_PICKAXE || item == Items.GOLDEN_PICKAXE;
+    }
+
+    /** 镐子剩余耐久低于阈值（纯逻辑，可单测） */
+    public static boolean isPickaxeDurabilityLow(int maxDamage, int damage, int threshold) {
+        return NetherrackTargetLogic.isLowDurability(maxDamage, damage, threshold);
+    }
+
+    /** 背包槽 → ShulkerBox/GenericContainer 屏幕槽（主背包 27-53，热键 54-62） */
+    public static int invSlotToContainerScreen(int invSlot) {
+        return invSlot < 9 ? invSlot + 54 : invSlot + 18;
+    }
+
+    /** 石英合成条件：石英 >= 4（纯逻辑，可单测） */
+    public static boolean canCraftQuartzBlock(int quartzCount) {
+        return quartzCount >= 4;
+    }
+
+    /** 找空潜影盒背包槽（含 CONTAINER 组件且 0 物品，或组件为 null） */
+    private int findEmptyShulkerSlot() {
         for (int i = 0; i < 36; i++) {
             ItemStack s = mc.player.getInventory().getStack(i);
-            if (s.getItem() == item) count += s.getCount();
+            if (isShulkerBoxItem(s.getItem()) && isShulkerEmpty(s)) return i;
         }
-        return count;
+        return -1;
     }
 
-    private int emptySlots() {
-        int empty = 0;
-        for (int i = 0; i < 36; i++) {
-            if (mc.player.getInventory().getStack(i).isEmpty()) empty++;
-        }
-        return empty;
-    }
-
-    private boolean hasEmptyInventorySlot() {
-        return emptySlots() > 0;
-    }
-
+    /** 选存储目标盒（V4.52 对齐 misaka x0014）：优先"盒内全为目标物 + 目标物最多"的盒子，
+     *  其次第一个全空盒；都没有 → -1（调用方走末影箱流程）。
+     *  修复：背包里含目标物的未满盒被无视（FO 旧逻辑只认空盒），导致不存盒/误走末影箱取盒失败。 */
     private int findStorageBoxSlot(Item target) {
-        int size = 36;
+        int size = Math.min(36, mc.player.getInventory().size());
         int[] targetCounts = new int[size];
         boolean[] isEmpty = new boolean[size];
         boolean[] isAllTarget = new boolean[size];
         for (int i = 0; i < size; i++) {
             ItemStack s = mc.player.getInventory().getStack(i);
-            if (!AutoMining.isShulkerBoxItem(s.getItem())) continue;
+            if (!isShulkerBoxItem(s.getItem())) continue;   // 非潜影盒槽不参与
             ContainerComponent c = s.get(DataComponentTypes.CONTAINER);
             if (c == null) {
                 isEmpty[i] = true;
@@ -2129,10 +1751,59 @@ public class FONetherrackCollector extends Module {
             }
             isAllTarget[i] = allTarget;
             targetCounts[i] = count;
+            // 满盒不能继续装，别当成可存储盒（满盒走末影箱流程）
+            if (allTarget && isShulkerFullStack(s)) isAllTarget[i] = false;
         }
-        return AutoMining.pickStorageBox(targetCounts, isEmpty, isAllTarget);
+        return pickStorageBox(targetCounts, isEmpty, isAllTarget);
     }
 
+    /** 选盒纯逻辑（可单测，对齐 misaka x0014）：
+     *  优先全目标盒中目标物最多者；其次第一个空盒；都没有 → -1 */
+    public static int pickStorageBox(int[] targetCounts, boolean[] isEmpty, boolean[] isAllTarget) {
+        int bestSlot = -1;
+        int bestCount = -1;
+        for (int i = 0; i < targetCounts.length; i++) {
+            if (isAllTarget[i] && targetCounts[i] > bestCount) {
+                bestCount = targetCounts[i];
+                bestSlot = i;
+            }
+        }
+        if (bestSlot != -1) return bestSlot;
+        for (int i = 0; i < targetCounts.length; i++) {
+            if (isEmpty[i]) return i;
+        }
+        return -1;
+    }
+
+    /** 潜影盒是否为空（纯逻辑，可单测） */
+    public static boolean isShulkerEmpty(ItemStack stack) {
+        ContainerComponent c = stack.get(DataComponentTypes.CONTAINER);
+        if (c == null) return true;
+        return !c.iterateNonEmpty().iterator().hasNext();
+    }
+
+    /** 找背包中指定物品槽 */
+    private int findSlot(Item item) {
+        for (int i = 0; i < 36; i++) {
+            if (mc.player.getInventory().getStack(i).getItem() == item) return i;
+        }
+        return -1;
+    }
+
+    /** 找背包中指定物品槽（含快捷栏优先热键） */
+    private int findInvSlot(Item item) {
+        return findSlot(item);
+    }
+
+    /** 背包是否还有空槽 */
+    private boolean hasEmptyInventorySlot() {
+        for (int i = 0; i < 36; i++) {
+            if (mc.player.getInventory().getStack(i).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    /** 潜影盒界面是否已满（V4.53 对齐 misaka x0034：27 格全非空 **且** 每格满堆叠才算满） */
     private boolean isShulkerFull(ShulkerBoxScreenHandler h) {
         int[] counts = new int[27];
         int[] maxCounts = new int[27];
@@ -2141,15 +1812,26 @@ public class FONetherrackCollector extends Module {
             counts[i] = s.getCount();
             maxCounts[i] = s.getMaxCount();
         }
-        return AutoMining.isShulkerFull(counts, maxCounts);
+        return isShulkerFull(counts, maxCounts);
     }
 
+    /** 潜影盒界面满盒判定（纯逻辑，可单测；V4.53 对齐 misaka x0034）：
+     *  27 格全非空且每格都满堆叠才算满；存在空格或未满堆叠格 → 未满（继续填充最后一格）。 */
+    public static boolean isShulkerFull(int[] stackCounts, int[] maxCounts) {
+        for (int i = 0; i < 27; i++) {
+            if (stackCounts[i] <= 0) return false;
+            if (stackCounts[i] < maxCounts[i]) return false;
+        }
+        return true;
+    }
+
+    /** 找背包中"含目标物且 27 格全满堆叠"的潜影盒槽（V4.54 对齐 misaka x0092：只存含目标物的满盒进末影箱） */
     private int findFullTargetBoxSlot(Item target) {
         boolean[] fullStack = new boolean[36];
         boolean[] containsTarget = new boolean[36];
         for (int i = 0; i < 36; i++) {
             ItemStack s = mc.player.getInventory().getStack(i);
-            if (!AutoMining.isShulkerBoxItem(s.getItem())) continue;
+            if (!isShulkerBoxItem(s.getItem())) continue;
             ContainerComponent c = s.get(DataComponentTypes.CONTAINER);
             if (c == null) continue;
             int count = 0;
@@ -2163,16 +1845,40 @@ public class FONetherrackCollector extends Module {
             if (count >= 27 && allFull) fullStack[i] = true;
             containsTarget[i] = hasTarget;
         }
-        return AutoMining.findFullTargetBoxSlotPure(fullStack, containsTarget);
+        return findFullTargetBoxSlotPure(fullStack, containsTarget);
     }
 
-    private int findEmptyInvSlot() {
-        for (int i = 0; i < 36; i++) {
-            if (mc.player.getInventory().getStack(i).isEmpty()) return i;
+    /** 纯逻辑版：返回第一个"27 格满堆叠且含目标物"的盒槽（可单测；对齐 misaka x0092） */
+    public static int findFullTargetBoxSlotPure(boolean[] fullStack, boolean[] containsTarget) {
+        int len = Math.min(fullStack.length, containsTarget.length);
+        for (int i = 0; i < len; i++) {
+            if (fullStack[i] && containsTarget[i]) return i;
         }
         return -1;
     }
 
+    /** 单个潜影盒堆是否为"满盒"（27 槽全满且无空槽）——纯逻辑，可单测；对齐 misaka x0024 */
+    public static boolean isShulkerFullStack(ItemStack stack) {
+        ContainerComponent c = stack.get(DataComponentTypes.CONTAINER);
+        if (c == null) return false;
+        int count = 0;
+        for (ItemStack inner : c.iterateNonEmpty()) {
+            count++;
+            if (inner.getCount() < inner.getMaxCount()) return false;
+        }
+        return count >= 27;
+    }
+
+    /** V4.49 对齐 misaka x0024：背包里是否有"满盒"（任何 27 槽全满的潜影盒）——拾取潜影盒后立即检测 */
+    private boolean hasFullShulkerInInventory() {
+        for (int i = 0; i < 36; i++) {
+            ItemStack s = mc.player.getInventory().getStack(i);
+            if (isShulkerBoxItem(s.getItem()) && isShulkerFullStack(s)) return true;
+        }
+        return false;
+    }
+
+    /** 找容器空槽（0-26 范围） */
     private int findEmptyContainerSlot(GenericContainerScreenHandler h, int from, int to) {
         for (int i = from; i <= to; i++) {
             if (h.getSlot(i).getStack().isEmpty()) return i;
@@ -2180,21 +1886,24 @@ public class FONetherrackCollector extends Module {
         return -1;
     }
 
+    /** 找容器中的空潜影盒槽 */
     private int findEmptyShulkerInContainer(GenericContainerScreenHandler h) {
         for (int i = 0; i < 27; i++) {
             ItemStack s = h.getSlot(i).getStack();
-            if (AutoMining.isShulkerBoxItem(s.getItem()) && AutoMining.isShulkerEmpty(s)) return i;
+            if (isShulkerBoxItem(s.getItem()) && isShulkerEmpty(s)) return i;
         }
         return -1;
     }
 
+    /** 找末影箱中"可继续使用"的潜影盒槽（V4.53 对齐 misaka x0230）：
+     *  空盒 或 盒内全为目标物且未满 27 格 都可取；含杂物盒跳过。 */
     private int findTakableShulkerInContainer(GenericContainerScreenHandler h, Item target) {
         boolean[] isEmpty = new boolean[27];
         boolean[] isAllTarget = new boolean[27];
         int[] filledCounts = new int[27];
         for (int i = 0; i < 27; i++) {
             ItemStack s = h.getSlot(i).getStack();
-            if (!AutoMining.isShulkerBoxItem(s.getItem())) continue;
+            if (!isShulkerBoxItem(s.getItem())) continue;
             ContainerComponent c = s.get(DataComponentTypes.CONTAINER);
             if (c == null) {
                 isEmpty[i] = true;
@@ -2212,75 +1921,245 @@ public class FONetherrackCollector extends Module {
             isAllTarget[i] = allTarget;
             filledCounts[i] = filled;
         }
-        return AutoMining.pickTakableShulker(isEmpty, isAllTarget, filledCounts);
+        return pickTakableShulker(isEmpty, isAllTarget, filledCounts);
     }
 
+    /** 可取盒判定（纯逻辑，可单测；V4.53 对齐 misaka x0230）：
+     *  按遍历顺序取第一个"空盒"或"全目标物且未满 27 格"的盒子；都没有 → -1。 */
+    public static int pickTakableShulker(boolean[] isEmpty, boolean[] isAllTarget, int[] filledCounts) {
+        for (int i = 0; i < isEmpty.length; i++) {
+            if (isEmpty[i]) return i;
+            if (isAllTarget[i] && filledCounts[i] < 27) return i;
+        }
+        return -1;
+    }
+
+    /** 背包满时用目标物交换潜影盒（V4.53 对齐 misaka x0005(684)）：
+     *  拿起背包目标物 → 点末影箱盒槽（目标物进盒、盒进光标，关界面后盒回背包）；无目标物可换 → false。 */
     private boolean takeShulkerWithTrade(GenericContainerScreenHandler h, int ecSlot, Item target) {
         boolean[] matches = new boolean[36];
         for (int i = 0; i < 36; i++) {
             matches[i] = mc.player.getInventory().getStack(i).getItem() == target;
         }
-        int tradeSlot = AutoMining.findTradeSlot(matches);
+        int tradeSlot = findTradeSlot(matches);
         if (tradeSlot == -1) return false;
-        int screenSlot = invSlotToContainerScreen(tradeSlot);
-        // 先取盒到光标，再用背包目标物换下光标里的盒，最后把目标物放回末影箱空槽。
-        // 这样结束时光标为空，不会在关界面时把盒丢到地上。
-        mc.interactionManager.clickSlot(h.syncId, ecSlot, 0, SlotActionType.PICKUP, mc.player);
+        int screenSlot = tradeSlot < 9 ? tradeSlot + 54 : tradeSlot + 18;
         mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.PICKUP, mc.player);
         mc.interactionManager.clickSlot(h.syncId, ecSlot, 0, SlotActionType.PICKUP, mc.player);
+        debug("背包已满，用" + target.getName().getString() + "交换潜影盒");
         return true;
     }
 
-    private int invSlotToContainerScreen(int invSlot) {
-        return invSlot < 9 ? invSlot + 54 : invSlot + 18;
+    /** 找背包目标物槽（纯逻辑，可单测；V4.53 对齐 misaka x0005(684) 主背包+热键遍历） */
+    public static int findTradeSlot(boolean[] invItemMatches) {
+        for (int i = 0; i < invItemMatches.length; i++) {
+            if (invItemMatches[i]) return i;
+        }
+        return -1;
+    }
+
+    /** 潜影盒物品判定（纯逻辑，可单测） */
+    public static boolean isShulkerBoxItem(Item item) {
+        return item instanceof BlockItem && ((BlockItem) item).getBlock() instanceof ShulkerBoxBlock;
+    }
+
+    // ================= 位置搜索 =================
+
+    /** 安全位置搜索（V4.51 全面对齐 misaka x0005）：
+     *  半径 1→32 球壳由近到远；Y 下限（主世界 -58 / 地狱 6，留 2 格余量）；
+     *  候选必须处在 5x5x5 全安全实体区域（x0015 语义），保证 3x3x3 挖得开、有支撑。
+     *  同层内取距离最近者。 */
+    private BlockPos findSafeSpot() {
+        BlockPos playerPos = mc.player.getBlockPos();
+        int minY = mc.world.getRegistryKey() == net.minecraft.world.World.NETHER ? 6 : -58;
+        for (int r = 1; r <= 32; r++) {
+            BlockPos best = null;
+            double bestDist = Double.MAX_VALUE;
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dy = -r; dy <= r; dy++) {
+                    for (int dz = -r; dz <= r; dz++) {
+                        // 球壳：至少一个坐标轴落在半径边界（misaka x0005 同款）
+                        if (Math.abs(dx) < r && Math.abs(dy) < r && Math.abs(dz) < r) continue;
+                        BlockPos p = playerPos.add(dx, dy, dz);
+                        if (!isSafeSpotCandidate(p.getY() - 2, minY, isSolid5x5x5(p))) continue;
+                        // 5x5x5 外再留 1 格岩浆缓冲，整片湖边不选安全点
+                        if (hasLavaWithin(p, 3)) continue;
+                        double dist = playerPos.getSquaredDistance(p);
+                        if (dist < bestDist) {
+                            bestDist = dist;
+                            best = p;
+                        }
+                    }
+                }
+            }
+            if (best != null) return best;
+        }
+        return null;
+    }
+
+    /** 安全位置候选判定（纯布尔，可单测）：
+     *  Y 下限（候选 y-2 需 ≥ minY，misaka x0005 留 2 格洞内余量）+ 5x5x5 全安全实体 */
+    public static boolean isSafeSpotCandidate(int yMinusTwo, int minY, boolean solid5x5x5) {
+        return yMinusTwo >= minY && solid5x5x5;
+    }
+
+    /** 5x5x5 全安全实体检查（misaka x0015 语义）：
+     *  范围内任一方块为 空气/流体/岩浆/水/岩浆块/花/高草/短草/火把/雪/沙砾/可替换 → 不合格（草方块算安全） */
+    private boolean isSolid5x5x5(BlockPos center) {
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    BlockState s = mc.world.getBlockState(center.add(dx, dy, dz));
+                    Block b = s.getBlock();
+                    if (s.isAir()
+                        || b instanceof FluidBlock
+                        || b == Blocks.LAVA || b == Blocks.WATER || b == Blocks.MAGMA_BLOCK
+                        || b instanceof TallPlantBlock || b instanceof ShortPlantBlock
+                        || b instanceof FlowerBlock
+                        || b == Blocks.TORCH || b == Blocks.WALL_TORCH || b == Blocks.SNOW
+                        || b == Blocks.GRAVEL || s.isReplaceable()
+                        || b instanceof ShulkerBoxBlock || b == Blocks.ENDER_CHEST
+                        || b == Blocks.CHEST || b == Blocks.TRAPPED_CHEST || b == Blocks.BARREL
+                        || b == Blocks.SPAWNER) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** 放置位置搜索（V4.57：跳过玩家整个碰撞箱——脚底格 + 头顶格。
+     *  玩家站洞里（脚踩洞底实体、头占洞底层）时，洞底层正是"下方有支撑"的放格层，
+     *  选中它会被自身 AABB 顶住 → 服务端拒绝 → 放盒/末影箱回弹（手动放也放不下）） */
+    private BlockPos findPlacePosition(BlockPos center) {
+        BlockPos playerFeet = mc.player.getBlockPos();
+        BlockPos playerHead = playerFeet.up();
+        // 第一轮（misaka 语义）：safeSpot 周围 3x3x3，跳过玩家身体格（脚底+头顶）
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    BlockPos p = center.add(dx, dy, dz);
+                    if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead) || p.equals(lastPlaceFailPos))) return p;
+                }
+            }
+        }
+        // 第二轮兜底：玩家周围 3x3x3，同样跳过身体格
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dz = -1; dz <= 1; dz++) {
+                    BlockPos p = playerFeet.add(dx, dy, dz);
+                    if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead) || p.equals(lastPlaceFailPos))) return p;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 放置候选格判定（V4.57，纯逻辑可单测）：目标格可放置 且 不被玩家身体（脚底/头顶）阻挡 */
+    public static boolean isPlaceableSlot(boolean placeable, boolean isBlockedByPlayer) {
+        return placeable && !isBlockedByPlayer;
+    }
+
+    /** V4.57 放置前强制站位：玩家必须在洞里固定站立格（safeSpot 正下方洞底格）1.5 格内，
+     *  否则 moveTo 回去并提示；返回 true 表示已到位可放置。
+     *  解决"拾取后玩家在洞里乱位/洞沿 → 放盒/末影箱撞头回弹" */
+    private boolean ensureStandingInHole() {
+        if (safeSpot == null) return false;
+        BlockPos standPos = safeSpot.add(0, -1, 0);
+        if (mc.player.getBlockPos().getSquaredDistance(standPos) <= 2.25) return true;
+        if (!PathManagers.get().isPathing() || !standPos.equals(standingTarget)) {
+            standingTarget = standPos;
+            PathManagers.get().moveTo(standPos, false);
+            info("返回放置位置: " + standPos.toShortString());
+        }
+        return false;
+    }
+
+    /** 放置格找不到时的兜底：先挪开一格（玩家可能占满可放格），40 tick 重试窗口；
+     *  返回 true 表示重试窗口已耗尽（调用方应报错关闭），false 表示等待重试中 */
+    private boolean retryPlaceMove() {
+        if (placeRetryTicks <= 0) {
+            placeRetryTicks = 40;
+            BlockPos p = mc.player.getBlockPos().add(1, 0, 0);
+            PathManagers.get().moveTo(p, false);
+            info("放置位置被占用，挪开一格后重试");
+            return false;
+        }
+        placeRetryTicks--;
+        return placeRetryTicks <= 0;
+    }
+
+    /** 放置判定纯逻辑（对齐 misaka x0023：目标格空气 + 下方非空气/非液体）——纯布尔可单测 */
+    public static boolean canPlaceOn(boolean targetIsAir, boolean belowIsAir, boolean belowFluidEmpty) {
+        return targetIsAir && !belowIsAir && belowFluidEmpty;
+    }
+
+    /** 放置判定（misaka x0023(BlockPos)：目标格空气 + 下方非空气/非液体） */
+    private boolean canPlaceAt(BlockPos p) {
+        BlockState target = mc.world.getBlockState(p);
+        BlockState below = mc.world.getBlockState(p.down());
+        return canPlaceOn(target.isAir(), below.isAir(), below.getFluidState().isEmpty());
     }
 
     // ================= 工具 =================
 
-    private void waitTicks(State backTo, int ticks) {
+    private void waitTicks(MiningState backTo, int ticks) {
         previousState = backTo;
         stateWaitTicks = ticks;
-        state = State.WAITING;
-    }
-
-    private void waiting() {
-        if (stateWaitTicks > 0) {
-            stateWaitTicks--;
-            return;
-        }
-        state = previousState;
+        state = MiningState.WAITING;
     }
 
     private void debug(String msg) {
         if (debugOutput.get()) info(msg);
     }
 
-    private List<Block> protectedBlocks() {
-        List<Block> list = new ArrayList<>();
-        list.add(Blocks.ANCIENT_DEBRIS);
-        list.add(Blocks.BEDROCK);
-        list.add(Blocks.ENDER_CHEST);
-        list.add(Blocks.CRAFTING_TABLE);
-        list.add(Blocks.LAVA);
-        list.add(Blocks.WATER);
-        list.add(Blocks.MAGMA_BLOCK);
-        list.add(Blocks.SHULKER_BOX);
-        list.add(Blocks.WHITE_SHULKER_BOX);
-        list.add(Blocks.ORANGE_SHULKER_BOX);
-        list.add(Blocks.MAGENTA_SHULKER_BOX);
-        list.add(Blocks.LIGHT_BLUE_SHULKER_BOX);
-        list.add(Blocks.YELLOW_SHULKER_BOX);
-        list.add(Blocks.LIME_SHULKER_BOX);
-        list.add(Blocks.PINK_SHULKER_BOX);
-        list.add(Blocks.GRAY_SHULKER_BOX);
-        list.add(Blocks.LIGHT_GRAY_SHULKER_BOX);
-        list.add(Blocks.CYAN_SHULKER_BOX);
-        list.add(Blocks.PURPLE_SHULKER_BOX);
-        list.add(Blocks.BLUE_SHULKER_BOX);
-        list.add(Blocks.BROWN_SHULKER_BOX);
-        list.add(Blocks.GREEN_SHULKER_BOX);
-        list.add(Blocks.RED_SHULKER_BOX);
-        list.add(Blocks.BLACK_SHULKER_BOX);
-        return list;
+    private void disconnect(String msg) {
+        if (mc.player != null && mc.player.networkHandler != null) {
+            mc.player.networkHandler.getConnection().disconnect(Text.literal(msg));
+        }
+    }
+
+    /** 选最佳挖掘工具：完全复用彗星 AutoTool 的评分（末影箱精准、矿石时运、木头斧头、石头镐） */
+    private int findBestToolSlot(BlockPos target) {
+        BlockState state = mc.world.getBlockState(target);
+        int bestSlot = -1;
+        double bestScore = -1;
+        for (int i = 0; i < 36; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (stack.isEmpty()) continue;
+            double score = AutoTool.getScore(stack, state, true, true, AutoTool.EnchantPreference.Fortune, s -> true);
+            if (score > bestScore) {
+                bestScore = score;
+                bestSlot = i;
+            }
+        }
+        return bestSlot;
+    }
+
+    // ================= V4.31 方案B：工具策略（锁时运 / 精准采集挖末影箱） =================
+
+    /** 挖箱/挖矿工具选择策略（纯逻辑，可单测）。
+     *  @param miningOre    正在挖矿（钻石/残骸/石英）——必须时运，防止精准采集把钻石挖成原矿
+     *  @param enderChest   正在挖末影箱——有精准采集镐就用精准（回收本体），没有就消耗式时运
+     *  @param hasSilkPickaxe 背包是否有精准采集镐
+     */
+    public enum ToolStrategy { FORTUNE, SILK_TOUCH, ANY }
+
+    public static ToolStrategy pickaxeStrategy(boolean miningOre, boolean enderChest, boolean hasSilkPickaxe) {
+        if (enderChest) return hasSilkPickaxe ? ToolStrategy.SILK_TOUCH : ToolStrategy.FORTUNE;
+        if (miningOre) return ToolStrategy.FORTUNE;
+        return ToolStrategy.ANY;
+    }
+
+    /** 找"镐子 + 精准采集"背包槽（挖末影箱回收本体用），找不到返回 -1 */
+    private int findSilkTouchPickaxeSlot() {
+        if (mc.world == null) return -1;
+        var reg = mc.world.getRegistryManager().getOrThrow(net.minecraft.registry.RegistryKeys.ENCHANTMENT);
+        var entry = reg.getEntry(reg.get(Enchantments.SILK_TOUCH));
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = mc.player.getInventory().getStack(i);
+            if (st.isEmpty()) continue;
+            if (isPickaxe(st.getItem()) && EnchantmentHelper.getLevel(entry, st) > 0) return i;
+        }
+        return -1;
     }
 }
