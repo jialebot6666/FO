@@ -2,7 +2,7 @@
 
 日期：2026-12-07
 代码基线：7.5 功能线，分支 `feat/netherrack-7.5`
-目标版本：`7.5p8`（测试版，验完再转正式版）
+目标版本：`7.5p9`（测试版，验完再转正式版）
 交接单：https://my.feishu.cn/docx/BTZXdRCt5o4iV5xCIQZcbD7gnMg
 
 本版推翻 v1 的“固定点扫荡 + 普通/多镐 + 镐盒”架构，按你 2026-12-07 的最新口径全部重写。v1 和 p6 的代码只作参考，不再沿用。
@@ -14,7 +14,7 @@
 - **开 = 核爆模式**：照 `AutoMineSand` 的 `nukerTick` 写，在玩家周围球范围找最近下界岩，边走边核爆；没目标就捡下界岩掉落物或走向最近下界岩。
 - **关 = 普通模式**：照 `AutoMining` 的残骸模式状态机写，只把目标从远古残骸换成下界岩；直接走 Baritone `mine(Blocks.NETHERRACK)`，不自己扫目标。
 - **两个模式都不搞固定点**，不设 3×3 安全点，不按螺旋推进，不要求“清完一点再换下一点”。
-- **Y 不固定**：不设 40~100。普通模式用 Baritone 默认最低 Y=6、无上限；核爆模式按玩家脚下相对高度 -6~+6，只保留最低 Y=6 防挖穿基岩。
+- **作业 Y 不固定**：不设 40~100。普通模式用 Baritone 最低 Y=6、无上限；核爆模式按玩家脚下相对高度 -6~+6，只保留最低 Y=6 防挖穿基岩。**但启动时脚所在方块必须严格 Y=6**，不满足直接提示并拒绝启动。
 - **两个模式都是单镐**：不扫镐盒、不换镐、不做多镐 SWAP；时运镐剩余耐久低于 **200 点** 就自动挖石英修镐。
 - **核爆模式修镐时暂停核爆**，修到满耐久再自动恢复；普通模式修镐时同样停挖，修好再挖。
 - **两个模式背包满都走 `AutoMining` 残骸模式的同一条链**：找安全位置 → 清 3×3×3 → 放潜影盒 → 存下界岩 → 满盒换末影箱 → 挖盒 → 捡盒。
@@ -28,14 +28,14 @@
 |---|---|---|
 | 挖掘模式 | 固定点扫荡 + 普通/多镐两套镐模式 | 一个“核爆挖掘”开关：开=核爆，关=普通 |
 | 固定点 | 方形螺旋、3×3 安全点、点清空再换点 | 完全取消固定点，玩家走到哪挖到哪 |
-| Y 范围 | 固定 40~100 | 不固定；只保留最低 Y=6 防挖穿基岩 |
+| Y 范围 | 固定 40~100 | 作业 Y 不固定，只保留最低 Y=6；启动时脚所在 Y 必须等于 6 |
 | 普通模式 | 低耐久停采或固定点挖 | 照 `AutoMining` 残骸状态机，Baritone 直接 `mine(NETHERRACK)` |
 | 核爆模式 | 固定中心 + 40 tick 无目标进拾取 | 照 `AutoMineSand` 球范围 + 边走边核爆 |
 | 镐盒 | 扫 36 格潜影盒、SWAP 换镐、全低逐把修 | 全部删除，只修背包里的时运镐 |
 | 修镐阈值 | 4% | 照 `AutoMining` 默认 200 点耐久，设置项可调 |
 | 修镐 | 普通模式曾停采、核爆可能不管 | 两个模式都自动修；修镐时暂停挖掘 |
 | 岩浆避让 | 自己逐块判定 | 普通模式交给 Baritone 原版；核爆模式保留自己的目标过滤 |
-| 存盒 | 空格 ≤ 阈值提前存、点清空也存 | 只在主背包满时存，照残骸链找安全位置 |
+| 存盒 | 空格 ≤ 阈值提前存、点清空也存 | 主背包满且至少一整组才存；1 tick 批量只存满组 |
 | 界面 | 核爆挖掘（Nuker）、镐子模式、存盒组 | 照 `AutoMining` 布局，开关只叫“核爆挖掘” |
 | 废弃工具类 | `NetherrackPointLogic`、`PickaxeBoxLogic`、`PickaxeModeLogic`、`NetherrackStoreLogic` | 删除或不再使用 |
 
@@ -50,13 +50,14 @@
 | `utils/NetherrackPointLogic.java` | 删除（固定点已取消） |
 | `utils/PickaxeBoxLogic.java` | 删除（镐盒已取消） |
 | `utils/PickaxeModeLogic.java` | 删除（普通/多镐已取消） |
-| `utils/NetherrackStoreLogic.java` | 删除（改为只看主背包是否满） |
+| `utils/NetherrackStoreLogic.java` | 删除（改为主背包满且有整组才存） |
+| `utils/StoreSlotLogic.java` | 从存沙泛化为 `findTargetSlot`，满组容量预留；保留 `findSandTargetSlot` 兼容 |
 | `modules/AutoTrash.java` | 沿用已有 `enableForNetherrackLink` / `disableForNetherrackLink`，白名单补下界岩、石英、图腾、末影箱、所有镐、所有潜影盒、食物 |
 | `pathing/IPathManager.java` | 新增 `setLavaAvoidance(boolean)` 和 `setFootProtection(boolean)` 默认方法 |
 | `pathing/BaritonePathManager.java` | 实现 `setLavaAvoidance`：备份/设置/恢复 `strictLiquidCheck=true`、`blocksToAvoid` 追加 `Blocks.LAVA`、`avoidance=true`；实现 `setFootProtection`：备份/设置/恢复 `allowDownward=false`；普通模式每次恢复挖掘前重新检查写入；`mineScanDroppedItems` 沿用已有 |
 | `AddonTemplate.java` | 已注册，不动 |
-| `fo/gradle/libs.versions.toml` | `mod-version = "7.5p8"` |
-| `src/test/java/com/fo/addon/` | 删旧固定点/镐盒/多镐测试，补新目标筛选、核爆暂停、满包存盒测试 |
+| `fo/gradle/libs.versions.toml` | `mod-version = "7.5p9"` |
+| `src/test/java/com/fo/addon/` | 删旧固定点/镐盒/多镐测试，补新目标筛选、启动 Y=6、满组门槛、1 tick 存盒、核爆暂停、满包存盒测试 |
 
 ## 四、Y 范围与目标
 
@@ -144,7 +145,7 @@
 | `PATHING_TO_SAFE_SPOT` | 走到安全点，600 tick 超时重找 | 停 |
 | `CLEARING_AREA` | 清安全点 3×3×3 空间 | 停 |
 | `PLACING_SHULKER` | 放潜影盒；有满盒先走末影箱换盒 | 停 |
-| `STORING_ITEMS` | 只把下界岩 QUICK_MOVE 进盒 | 停 |
+| `STORING_ITEMS` | 1 tick 批量把满组下界岩 QUICK_MOVE 进盒；零头不动 | 停 |
 | `STORING_IN_ENDER_CHEST` | 满盒换空盒 | 停 |
 | `MINING_SHULKER` | 挖掉已装满的潜影盒 | 停 |
 | `MINING_ENDER_CHEST` | 挖掉末影箱 | 停 |
@@ -195,7 +196,7 @@ state == MINING
 
 ## 九、满包存盒
 
-只在一个条件触发：**主背包 9~35 格全部非空**。不看“空格 ≤ 6”，也不看“当前点有没有清完”。
+只在一个条件触发：**主背包 9~35 格全部非空，且至少有一整组（64 个）下界岩**。少于一组不存，避免零头占盒。
 
 流程完全照 `AutoMining` 残骸模式：
 
@@ -204,7 +205,7 @@ state == MINING
 3. 找到后距离小于 2 格就地清，否则走过去；600 tick 走不到重找。
 4. `CLEARING_AREA`：挖出 3×3×3 空间。
 5. `PLACING_SHULKER`：放潜影盒；背包里有装下界岩的满盒，先走末影箱换空盒。
-6. `STORING_ITEMS`：只把下界岩快速移入盒，其他物品不动。
+6. `STORING_ITEMS`：只把**满组**下界岩快速移入盒，其他物品和零头不动；所有满组在同一个 tick 内批量 `QUICK_MOVE`，然后等 2 tick 服务端回写（照 FO 自动搬运的 1 tick 批量）。
 7. 盒子满 → 放末影箱/换空盒；没有空盒 → 提示停止，已放的盒先收回。
 8. 挖掉装满的盒，捡起来，回 `MINING`。
 
@@ -252,9 +253,10 @@ state == MINING
 启动只查：
 
 1. 玩家在下界；不在下界提示“仅限下界使用”并关闭。
-2. Baritone 可用。
-3. 背包里至少有一把时运镐。
-4. 自动存盒需要至少一个空潜影盒或末影箱；没有就提示，不开模块。
+2. 玩家脚所在方块 Y 必须严格等于 6；Y 不等于 6 提示“只允许在Y=6启动”并关闭。注意：这是启动位置限制，不是把作业 Y 范围固定死，启动后仍按不固定 Y 作业。
+3. Baritone 可用。
+4. 背包里至少有一把时运镐。
+5. 自动存盒需要至少一个空潜影盒或末影箱；没有就提示，不开模块。
 
 不再查：
 
@@ -301,7 +303,7 @@ state == MINING
 
 纯逻辑测试：
 
-- `NetherrackTargetLogicTest`：Y=6 通过、Y=5 拒绝；只有下界岩通过；六面岩浆拒绝；1 格湖边缓冲拒绝；脚/头/脚下一格三个身体格都拒绝；200 点耐久边界；修镐 1200/1201 tick 超时边界。
+- `NetherrackTargetLogicTest`：Y=6 通过、Y=5 拒绝；只有下界岩通过；六面岩浆拒绝；1 格湖边缓冲拒绝；脚/头/脚下一格三个身体格都拒绝；启动 Y 必须等于 6；少于一组不算满组；200 点耐久边界；修镐 1200/1201 tick 超时边界。
 - `NukerSphericalLogicTest`：球范围数量、距离排序不变。
 - `NukerMoveLogicTest`：有掉落物优先捡、没掉落物走最近目标、寻路中等待。
 - `AutoMiningLogicTest`：背包满判定、200 点阈值、石英合成、存盒等共用纯逻辑。
@@ -315,11 +317,11 @@ JAVA_HOME=/home/user/jdks/jdk-21.0.12.1+1 \
   ./gradlew build -Dorg.gradle.java.home=/home/user/jdks/jdk-21.0.12.1+1
 ```
 
-要求 0 failures / 0 errors；产物 `FO-7.5p8-1.21.11.jar`。
+要求 0 failures / 0 errors；产物 `FO-7.5p9-1.21.11.jar`。
 
 ## 十四、交付
 
-- 版本 `7.5p8`，测试版；只有你明确说“定稿/转正”才去掉 `p8`。
+- 版本 `7.5p9`，测试版；只有你明确说“定稿/转正”才去掉 `p9`。
 - 代码提交到 `feat/netherrack-7.5` 分支，推送 `jialebot6666/FO`。
 - jar 不进仓库，构建后直接交付。
 - 因为设置项大改，升级后要**重置一次“FO 下界岩采集”的模块设置**，否则 Meteor 会读到旧配置。
@@ -329,11 +331,13 @@ JAVA_HOME=/home/user/jdks/jdk-21.0.12.1+1 \
 
 这次不再留待确认项，按以下执行：
 
-1. **Y 不固定**：不设 40~100；普通模式最低 Y=6、无上限；核爆相对 -6~+6、最低 Y=6。
+1. **Y 不固定**：不设 40~100；普通模式最低 Y=6、无上限；核爆相对 -6~+6、最低 Y=6。**启动时脚所在 Y 必须严格等于 6，否则提示并拒绝启动。**
 2. **修镐阈值**：照 `AutoMining` 默认 200 点耐久，设置项可调。
 3. **普通模式不自己扫目标**：直接 Baritone `mine(NETHERRACK)`；普通模式启动、切回普通模式、修镐/存盒后恢复挖掘前，**主动写入** `strictLiquidCheck=true`、`blocksToAvoid` 追加岩浆、`avoidance=true`、`allowDownward=false`；关闭或切回核爆时恢复原值。
 4. **湖边缓冲 1 格**。
 5. **核爆修镐**：内部暂停核爆，开关仍显示开，修好自动恢复；不是真把开关关掉再打开。修镐超过 60 秒照残骸模式回采，不关闭模块。
 6. **脚底保护**：核爆过滤玩家脚、头、脚下一格；普通模式用 Baritone `allowDownward=false` 禁止挖脚正下方。
+7. **存盒门槛**：主背包满且至少一整组下界岩才存；少于一组不存。
+8. **1 tick 存放**：所有满组下界岩在同一个 tick 内批量 `QUICK_MOVE`，再等 2 tick 服务端回写。
 
-实施状态：代码已按本口径重写，p8 构建后再推 GitHub。
+实施状态：代码已按本口径重写，p9 构建后再推 GitHub。

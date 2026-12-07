@@ -9,6 +9,7 @@ import com.fo.addon.utils.NetherrackTargetLogic;
 import com.fo.addon.utils.NukerMoveLogic;
 import com.fo.addon.utils.NukerSphericalLogic;
 import com.fo.addon.utils.PickupTimeoutLogic;
+import com.fo.addon.utils.StoreSlotLogic;
 import meteordevelopment.meteorclient.events.entity.player.BlockBreakingCooldownEvent;
 import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -293,6 +294,13 @@ public class FONetherrackCollector extends Module {
             return;
         }
 
+        int feetY = mc.player.getBlockPos().getY();
+        if (!NetherrackTargetLogic.isStartYAllowed(feetY)) {
+            error("只允许在Y=6启动，当前脚所在Y=" + feetY + "，请先到Y=6再开！");
+            toggle();
+            return;
+        }
+
         if (!(PathManagers.get() instanceof com.fo.addon.pathing.BaritonePathManager)) {
             error("未检测到 Baritone，无法寻路/挖掘！");
             toggle();
@@ -572,11 +580,14 @@ public class FONetherrackCollector extends Module {
 
     /** MINING：核爆走 nukerTick；普通模式走 Baritone mine(NETHERRACK) */
     private void mining() {
-        if (isInventoryFull()) {
+        if (isInventoryFull() && hasFullTargetStack(Items.NETHERRACK)) {
             PathManagers.get().stop();
-            info("背包已满，寻找安全位置存储");
+            info("背包已满且至少有一整组下界岩，寻找安全位置存储");
             state = MiningState.INVENTORY_FULL;
             return;
+        }
+        if (isInventoryFull() && debugOutput.get() && tickCount % 100 == 0) {
+            debug("背包已满但没有整组下界岩，不存盒，继续挖到满组");
         }
 
         if (mc.currentScreen == null) craftQuartzBlock();
@@ -1151,12 +1162,12 @@ public class FONetherrackCollector extends Module {
             return;
         }
 
-        // 找背包目标物品并移入盒内（一次一组）
-        int invSlot = findInvSlot(target);
-        if (invSlot == -1) {
-            // 背包没有可存储的目标物品 → 存完，挖盒
+        // 只搬满一组的下界岩；所有满组在同一个 tick 内 QUICK_MOVE 完（照 FO 自动搬运的 1 tick 批量）
+        int moved = storeFullTargetStacksOneTick(h);
+        if (moved == 0) {
+            // 没有可存入的整组目标物品 → 存完，挖盒；零头留在背包，继续挖到满组再存
             mc.player.closeHandledScreen();
-            info("背包中没有可存储的" + target.getName().getString() + "，挖掉潜影盒");
+            info("背包中没有可存入的整组" + target.getName().getString() + "，挖掉潜影盒");
             if (storedInCurrentBox) {
                 miningStatsData.addBox();
                 miningStatsData.noteStorage(currentMiningValue());
@@ -1168,11 +1179,43 @@ public class FONetherrackCollector extends Module {
             return;
         }
 
-        // 背包槽 → 潜影盒界面屏幕槽（ShulkerBox: 主背包 27-53，热键 54-62）
-        int screenSlot = invSlot < 9 ? invSlot + 54 : invSlot + 18;
-        mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
         storedInCurrentBox = true;
-        waitTicks(MiningState.STORING_ITEMS, 5);
+        debug("1 tick 存入 " + moved + " 组" + target.getName().getString());
+        // 点击已在本 tick 全部发出；等 2 tick 让服务端回写，再判断盒满/是否还有满组
+        waitTicks(MiningState.STORING_ITEMS, 2);
+    }
+
+    /**
+     * 1 tick 批量存入满组目标物：只扫潜影盒界面的玩家背包区（27~62），
+     * 跳过少于一组的目标物；所有能放下的满组一次 QUICK_MOVE 完，不再一组等 5 tick。
+     *
+     * <p>盒内容量用 {@link StoreSlotLogic#findTargetSlot} 逐组预留，避免 QUICK_MOVE
+     * 只移动一部分或盒子装不下时反复空点。
+     *
+     * @return 本 tick 点击的组数
+     */
+    private int storeFullTargetStacksOneTick(ShulkerBoxScreenHandler h) {
+        int[] boxCounts = new int[27];
+        boolean[] boxHasTarget = new boolean[27];
+        for (int i = 0; i < 27; i++) {
+            ItemStack stack = h.getSlot(i).getStack();
+            boxCounts[i] = stack.getCount();
+            boxHasTarget[i] = !stack.isEmpty() && stack.getItem() == Items.NETHERRACK;
+        }
+
+        int moved = 0;
+        int last = Math.min(63, h.slots.size());
+        for (int screenSlot = 27; screenSlot < last; screenSlot++) {
+            ItemStack stack = h.getSlot(screenSlot).getStack();
+            if (stack.isEmpty() || stack.getItem() != Items.NETHERRACK) continue;
+            if (!NetherrackTargetLogic.isFullGroup(stack.getCount(), stack.getMaxCount())) continue;
+            int boxSlot = StoreSlotLogic.findTargetSlot(boxCounts, boxHasTarget, stack.getMaxCount(), stack.getCount());
+            if (boxSlot == -1) break; // 盒内已放不下整组，剩下的留背包
+            mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
+            boxCounts[boxSlot] += stack.getCount(); // 本 tick 内预留容量，防同批多点
+            moved++;
+        }
+        return moved;
     }
 
     /** STORING_IN_ENDER_CHEST：末影箱界面——存满盒入箱 / 取空盒 / 无可换则断开 */
@@ -1853,9 +1896,15 @@ public class FONetherrackCollector extends Module {
         return -1;
     }
 
-    /** 找背包中指定物品槽（含快捷栏优先热键） */
-    private int findInvSlot(Item item) {
-        return findSlot(item);
+    /** 主背包 9~35 是否至少有一整组目标物（少于一组不触发存盒） */
+    private boolean hasFullTargetStack(Item item) {
+        for (int i = 9; i < 36; i++) {
+            ItemStack stack = mc.player.getInventory().getStack(i);
+            if (stack.getItem() == item && NetherrackTargetLogic.isFullGroup(stack.getCount(), stack.getMaxCount())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 背包是否还有空槽 */

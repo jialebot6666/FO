@@ -34,6 +34,16 @@ public final class NetherrackTargetLogic {
         return elapsedTicks > REPAIR_TIMEOUT_TICKS;
     }
 
+    /** 启动位置：只允许玩家脚所在方块 Y=6（用户口径：Y 不等于 6 不允许启动） */
+    public static boolean isStartYAllowed(int feetBlockY) {
+        return feetBlockY == MIN_Y;
+    }
+
+    /** 是否满一组：数量达到该物品的最大堆叠数才算（下界岩 64） */
+    public static boolean isFullGroup(int count, int maxCount) {
+        return maxCount > 0 && count >= maxCount;
+    }
+
     /** Y 是否可作业：只限制最低 Y=6，不设上限 */
     public static boolean isYInRange(int y) {
         return y >= MIN_Y;

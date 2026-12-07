@@ -67,6 +67,21 @@ class NetherrackTargetLogicTest {
     }
 
     @Test
+    void 启动只允许脚所在Y等于6() {
+        assertTrue(NetherrackTargetLogic.isStartYAllowed(6));
+        assertFalse(NetherrackTargetLogic.isStartYAllowed(5));
+        assertFalse(NetherrackTargetLogic.isStartYAllowed(7));
+    }
+
+    @Test
+    void 少于一组不算满组() {
+        assertFalse(NetherrackTargetLogic.isFullGroup(63, 64));
+        assertTrue(NetherrackTargetLogic.isFullGroup(64, 64));
+        assertTrue(NetherrackTargetLogic.isFullGroup(65, 64));
+        assertFalse(NetherrackTargetLogic.isFullGroup(0, 0));
+    }
+
+    @Test
     void 剩余耐久与满耐久() {
         assertEquals(40, NetherrackTargetLogic.remainingDurability(100, 60));
         assertEquals(0, NetherrackTargetLogic.remainingDurability(100, 120));
