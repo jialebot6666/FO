@@ -13,7 +13,25 @@ public final class NetherrackTargetLogic {
     /** 默认修镐阈值：照 AutoMining 的 200 点耐久 */
     public static final int DEFAULT_PICKAXE_THRESHOLD = 200;
 
+    /** 修镐兜底超时：照 AutoMining 残骸模式，1200 tick（60 秒）后先回采，不关模块 */
+    public static final int REPAIR_TIMEOUT_TICKS = 1200;
+
     private NetherrackTargetLogic() {
+    }
+
+    /**
+     * 玩家身体保护区：以脚所在方块为原点，脚、头、脚下一格（站立地面）都不能挖。
+     *
+     * <p>脚下一格必须保护：玩家脚所在方块的下方就是站立地面；只保护脚/头时，
+     * 玩家站在 Y=6 的下界岩地面上会把脚底方块挖掉。
+     */
+    public static boolean isProtectedPlayerOffset(int dx, int dy, int dz) {
+        return dx == 0 && dz == 0 && (dy == -1 || dy == 0 || dy == 1);
+    }
+
+    /** 修镐是否已到兜底超时（严格大于 1200，对齐 AutoMining 的边界） */
+    public static boolean isRepairTimedOut(int elapsedTicks) {
+        return elapsedTicks > REPAIR_TIMEOUT_TICKS;
     }
 
     /** Y 是否可作业：只限制最低 Y=6，不设上限 */
@@ -26,7 +44,7 @@ public final class NetherrackTargetLogic {
      *
      * @param netherrack     方块是下界岩
      * @param y              方块绝对 Y
-     * @param protectedBlock 属于玩家脚底/头顶等保护区
+     * @param protectedBlock 属于玩家脚底/头顶/脚下一格等保护区
      * @param touchesLava    六个面任意一面贴岩浆
      */
     public static boolean isLegalTarget(boolean netherrack, int y, boolean protectedBlock, boolean touchesLava) {

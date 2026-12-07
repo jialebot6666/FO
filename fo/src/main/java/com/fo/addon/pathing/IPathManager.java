@@ -123,4 +123,13 @@ public interface IPathManager {
      */
     default void setLavaAvoidance(boolean enabled) {
     }
+
+    /**
+     * 7.5p8：普通模式/修镐时禁止 Baritone 挖脚底正下方方块。
+     *
+     * <p>Baritone 的 allowDownward 默认 true，含义就是“允许挖脚正下方”；只靠 Y 下限
+     * 挡不住 Y=6 的站立地面。开启时备份并写 false，关闭时恢复原值。默认空实现。
+     */
+    default void setFootProtection(boolean protect) {
+    }
 }

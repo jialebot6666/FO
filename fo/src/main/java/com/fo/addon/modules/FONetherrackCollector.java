@@ -154,7 +154,7 @@ public class FONetherrackCollector extends Module {
 
     private final Setting<Boolean> debugOutput = sgGeneral.add(new BoolSetting.Builder()
         .name("调试输出")
-        .description("在聊天栏输出详细状态信息.")
+        .description("在聊天栏输出目标筛选、修镐和存盒状态.")
         .defaultValue(false)
         .build());
 
@@ -252,6 +252,7 @@ public class FONetherrackCollector extends Module {
 
     // ===== 核爆 =====
     private BlockPos nukerTarget = null;
+    private BlockPos lastNukerTarget = null;
     private List<int[]> nukerOffsets = List.of();
     private int nukerOffsetRange = -1;
     private BlockPos nearestNetherrack = null;
@@ -320,7 +321,10 @@ public class FONetherrackCollector extends Module {
         PathManagers.get().setMineScanDroppedItems(true);
         PathManagers.get().stop();
         // 只有普通模式需要 Baritone 液体避让；核爆模式自己过滤，切回普通时 startMining 会再写入
-        if (!nuker.get()) PathManagers.get().setLavaAvoidance(true);
+        if (!nuker.get()) {
+            PathManagers.get().setLavaAvoidance(true);
+            PathManagers.get().setFootProtection(true);
+        }
 
         AutoTool autoTool = Modules.get().get(AutoTool.class);
         if (autoTool != null && !autoTool.isActive()) autoTool.toggle();
@@ -365,6 +369,7 @@ public class FONetherrackCollector extends Module {
         disconnectFlag = false;
         disconnectMsg = null;
         nukerTarget = null;
+        lastNukerTarget = null;
         nukerOffsets = List.of();
         nukerOffsetRange = -1;
         nearestNetherrack = null;
@@ -375,6 +380,10 @@ public class FONetherrackCollector extends Module {
         lastStatsReportTick = 0;
         if (!nuker.get()) startMining();
         info("已启动（" + (nuker.get() ? "核爆模式" : "普通模式") + "）");
+        BlockPos foot = mc.player.getBlockPos();
+        debug("调试：脚=" + foot.toShortString()
+            + "，脚下方块=" + foot.down().toShortString()
+            + "，保护区=脚/头/脚下一格");
     }
 
     @Override
@@ -383,8 +392,9 @@ public class FONetherrackCollector extends Module {
         reportStats();
         miningStatsData.stop();
         // 恢复 Baritone 设置 + 关闭联动 + 停止寻路/挖掘
-        // 先恢复本模块的岩浆避让，再恢复 AutoMining 的通用避让，避免覆盖顺序反了
+        // 先恢复本模块的岩浆避让和脚底保护，再恢复 AutoMining 的通用避让，避免覆盖顺序反了
         PathManagers.get().setLavaAvoidance(false);
+        PathManagers.get().setFootProtection(false);
         PathManagers.get().resetMiningAvoidance();
         PathManagers.get().restoreMineScanDroppedItems();
         if (autoTrash.get()) {
@@ -425,6 +435,7 @@ public class FONetherrackCollector extends Module {
         pickupPathTicks = 0;
         pickupBaseCount = 0;
         nukerTarget = null;
+        lastNukerTarget = null;
         nukerOffsets = List.of();
         nukerOffsetRange = -1;
         nearestNetherrack = null;
@@ -499,6 +510,16 @@ public class FONetherrackCollector extends Module {
         return "时运镐 " + remain + "/" + s.getMaxDamage();
     }
 
+    /** 时运镐剩余耐久；没有时运镐时返回 -1（调试用） */
+    private int currentPickaxeRemaining() {
+        if (mc.player == null) return -1;
+        int slot = repairPickaxeSlot >= 0 ? repairPickaxeSlot : findFortunePickaxeSlot();
+        if (slot < 0 || slot >= mc.player.getInventory().size()) return -1;
+        ItemStack s = mc.player.getInventory().getStack(slot);
+        if (s.isEmpty() || !isPickaxe(s.getItem())) return -1;
+        return Math.max(0, s.getMaxDamage() - s.getDamage());
+    }
+
     /** 聊天汇报本局统计 */
     private void reportStats() {
         if (!miningStats.get() || !miningStatsData.isRunning() || mc.player == null) return;
@@ -567,7 +588,12 @@ public class FONetherrackCollector extends Module {
                 repairPickaxeSlot = slot;
                 PathManagers.get().stop();
                 nukerTarget = null;
+                lastNukerTarget = null;
                 miningStartedTick = tickCount;
+                ItemStack pick = mc.player.getInventory().getStack(slot);
+                debug("触发修镐：槽=" + slot + "，剩余耐久="
+                    + NetherrackTargetLogic.remainingDurability(pick.getMaxDamage(), pick.getDamage())
+                    + "，阈值=" + pickaxeThreshold.get());
                 info("镐子耐久不足，开始挖掘石英修复");
                 state = MiningState.REPAIRING_PICKAXE;
                 return;
@@ -596,12 +622,15 @@ public class FONetherrackCollector extends Module {
         nearestNetherrack = null;
         nearestScanTick = -100;
         nukerNoTargetTicks = 0;
-        // 修镐走 Baritone 挖石英，仍按普通模式保留液体避让；其它状态按当前模式切换
+        // 修镐走 Baritone 挖石英，仍按普通模式保留液体避让和脚底保护；其它状态按当前模式切换
         if (state == MiningState.REPAIRING_PICKAXE) {
             PathManagers.get().setLavaAvoidance(true);
+            PathManagers.get().setFootProtection(true);
         } else {
             PathManagers.get().setLavaAvoidance(!enabled);
+            PathManagers.get().setFootProtection(!enabled);
         }
+        debug("切换模式：" + (enabled ? "核爆" : "普通") + "，状态=" + state);
         if (state != MiningState.MINING) return;
         if (enabled) {
             PathManagers.get().stop();
@@ -629,17 +658,27 @@ public class FONetherrackCollector extends Module {
     private void nukerTick() {
         int tryMine = 0;
         do {
-            if (nukerTarget == null || !isLegalNukerTarget(nukerTarget)) {
+            if (nukerTarget != null && !isLegalNukerTarget(nukerTarget)) {
+                debug("核爆目标失效/超出交互距离: " + nukerTarget.toShortString());
+                nukerTarget = null;
+            }
+            if (nukerTarget == null) {
                 nukerTarget = findNextMinePosSpherical();
             }
             if (nukerTarget == null) {
                 BlockPos nearest = findNearestNetherrackCached();
-                switch (NukerMoveLogic.decide(hasNetherrackDropsInRadius(), nearest != null, PathManagers.get().isPathing())) {
+                boolean hasDrops = hasNetherrackDropsInRadius();
+                boolean pathing = PathManagers.get().isPathing();
+                switch (NukerMoveLogic.decide(hasDrops, nearest != null, pathing)) {
                     case PICKUP -> PathManagers.get().pickupItems(FONetherrackCollector::isNetherrackItem);
                     case MOVE_TO_SAND -> PathManagers.get().moveTo(nearest, false);
                     case WAIT -> {
                         // 正在寻路或确实没目标，等
                     }
+                }
+                if (debugOutput.get() && tickCount % 20 == 0) {
+                    debug("核爆无目标：掉落物=" + hasDrops + "，最近下界岩="
+                        + (nearest == null ? "无" : nearest.toShortString()) + "，寻路中=" + pathing);
                 }
                 nukerNoTargetTicks++;
                 if (nukerNoTargetTicks > 100 && nukerNoTargetTicks % 20 == 0
@@ -655,6 +694,13 @@ public class FONetherrackCollector extends Module {
                 return;
             }
             nukerNoTargetTicks = 0;
+            if (!nukerTarget.equals(lastNukerTarget)) {
+                BlockPos foot = mc.player.getBlockPos();
+                debug("核爆目标=" + nukerTarget.toShortString()
+                    + "，相对脚 dy=" + (nukerTarget.getY() - foot.getY())
+                    + "，脚下方块=" + foot.down().toShortString() + "（已保护）");
+                lastNukerTarget = nukerTarget;
+            }
 
             Vec3d shouldFacing = nukerTarget.toCenterPos().subtract(mc.player.getEyePos());
             Direction dir = Direction.getFacing(shouldFacing).getOpposite();
@@ -673,7 +719,8 @@ public class FONetherrackCollector extends Module {
     /** 球范围找最近合法下界岩 */
     private BlockPos findNextMinePosSpherical() {
         ensureNukerOffsets(NUKER_RANGE);
-        BlockPos center = mc.player.getSteppingPos().add(0, 1, 0);
+        // 直接以玩家脚所在方块为中心；getSteppingPos()+1 在台阶/地毯上语义绕，容易把脚底算错
+        BlockPos center = mc.player.getBlockPos();
         for (int[] v : nukerOffsets) {
             BlockPos p = center.add(v[0], v[1], v[2]);
             if (isLegalNukerTarget(p)) return p;
@@ -694,13 +741,19 @@ public class FONetherrackCollector extends Module {
         nukerOffsetRange = range;
     }
 
-    /** 合法目标：下界岩、Y>=6、不在玩家身体、六面不贴岩浆、周围 1 格无岩浆 */
+    /** 合法目标：下界岩、Y>=6、不在玩家脚/头/脚下一格、六面不贴岩浆、周围 1 格无岩浆 */
     private boolean isLegalNukerBlock(BlockPos pos) {
         if (mc.world == null || pos == null) return false;
         BlockState state = mc.world.getBlockState(pos);
         boolean netherrack = state.getBlock() == Blocks.NETHERRACK;
         BlockPos playerPos = mc.player.getBlockPos();
-        boolean protectedBlock = pos.equals(playerPos) || pos.equals(playerPos.up());
+        // 脚下一格必须保护：getSteppingPos()+1 是脚格，偏移 dy=-1 正好是站立地面；
+        // 只保护脚/头时，站在 Y=6 下界岩地面会把脚底方块挖掉。
+        boolean protectedBlock = NetherrackTargetLogic.isProtectedPlayerOffset(
+            pos.getX() - playerPos.getX(),
+            pos.getY() - playerPos.getY(),
+            pos.getZ() - playerPos.getZ()
+        );
         return NetherrackTargetLogic.isLegalTarget(
             netherrack, pos.getY(), protectedBlock, touchesLava(pos), hasLavaWithin(pos, 1)
         );
@@ -832,20 +885,25 @@ public class FONetherrackCollector extends Module {
             repairStartTick = tickCount;
             ensureFortuneInHand();
         }
-        // 60 秒还修不好就停，不拿低耐久镐继续
-        if (tickCount - repairStartTick > 1200) {
-            error("时运镐60秒未修复，停止模块，请手动处理");
-            toggle();
+        // 60 秒还修不好就放弃本轮修镐，回采，不无限挖石英；照 AutoMining 残骸模式，
+        // 这里只结束修镐状态，不关闭模块（p7 曾误改成 error + toggle）。
+        if (NetherrackTargetLogic.isRepairTimedOut(tickCount - repairStartTick)) {
+            warning("时运镐60秒未修复，先继续挖矿（照残骸模式）");
+            debug("修镐超时：已修 " + (tickCount - repairStartTick) + " tick，剩余耐久="
+                + currentPickaxeRemaining());
+            finishRepair();
             return;
         }
 
-        // 没在挖石英 → 启动挖掘（石英生成区间 10~117）；idle 100 tick 后再重启，避免聊天刷屏
-        if (!PathManagers.get().isMining() && tickCount - miningStartedTick >= 100) {
+        // 没在挖石英 → 立即启动挖掘（照 AutoMining 残骸模式，不再等 100 tick）
+        if (!PathManagers.get().isMining()) {
             miningStartedTick = tickCount;
             info("开始挖掘石英矿修复镐子");
             PathManagers.get().setLavaAvoidance(true);
+            PathManagers.get().setFootProtection(true);
             applyYRange(10, 117, "修镐石英");
             PathManagers.get().mine(Blocks.NETHER_QUARTZ_ORE);
+            debug("修镐：已启动石英挖掘，剩余耐久=" + currentPickaxeRemaining());
         }
 
         // 石英合成（静默 2x2，不需要打开界面）
@@ -860,6 +918,7 @@ public class FONetherrackCollector extends Module {
 
     /** 结束修镐：停挖掘、清状态、恢复挖掘 */
     private void finishRepair() {
+        debug("结束修镐：剩余耐久=" + currentPickaxeRemaining());
         PathManagers.get().stop();
         repairPickaxeSlot = -1;
         repairStartTick = 0;
@@ -867,8 +926,11 @@ public class FONetherrackCollector extends Module {
         if (!nuker.get()) {
             startMining();
         } else {
-            // 修镐期间临时保留的液体避让，修好回核爆时恢复
+            // 修镐期间临时保留的液体避让/脚底保护，修好回核爆时恢复
             PathManagers.get().setLavaAvoidance(false);
+            PathManagers.get().setFootProtection(false);
+            nukerTarget = null;
+            lastNukerTarget = null;
         }
         state = MiningState.MINING;
     }
@@ -1366,6 +1428,7 @@ public class FONetherrackCollector extends Module {
     private void startMining() {
         // 每次普通模式启动/切回/修镐或存盒恢复前都重新写入，防 Baritone 设置被其它模块改掉
         PathManagers.get().setLavaAvoidance(true);
+        PathManagers.get().setFootProtection(true);
         applyYRange(6, 256, "下界岩挖掘");
         PathManagers.get().mine(Blocks.NETHERRACK);
     }

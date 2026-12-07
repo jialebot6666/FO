@@ -49,6 +49,24 @@ class NetherrackTargetLogicTest {
     }
 
     @Test
+    void 玩家脚底头与脚下方块都保护() {
+        assertTrue(NetherrackTargetLogic.isProtectedPlayerOffset(0, -1, 0));
+        assertTrue(NetherrackTargetLogic.isProtectedPlayerOffset(0, 0, 0));
+        assertTrue(NetherrackTargetLogic.isProtectedPlayerOffset(0, 1, 0));
+        assertFalse(NetherrackTargetLogic.isProtectedPlayerOffset(0, 2, 0));
+        assertFalse(NetherrackTargetLogic.isProtectedPlayerOffset(0, -2, 0));
+        assertFalse(NetherrackTargetLogic.isProtectedPlayerOffset(1, -1, 0));
+        assertFalse(NetherrackTargetLogic.isProtectedPlayerOffset(0, -1, 1));
+    }
+
+    @Test
+    void 修镐超时边界照残骸模式() {
+        assertFalse(NetherrackTargetLogic.isRepairTimedOut(1200));
+        assertTrue(NetherrackTargetLogic.isRepairTimedOut(1201));
+        assertTrue(NetherrackTargetLogic.isRepairTimedOut(5000));
+    }
+
+    @Test
     void 剩余耐久与满耐久() {
         assertEquals(40, NetherrackTargetLogic.remainingDurability(100, 60));
         assertEquals(0, NetherrackTargetLogic.remainingDurability(100, 120));

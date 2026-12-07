@@ -480,6 +480,8 @@ public class BaritonePathManager implements IPathManager {
     private Object blocksToAvoidBackup;
     private Object avoidanceSetting;
     private Object avoidanceBackupValue;
+    private Object allowDownwardSetting;
+    private Object allowDownwardBackup;
 
     @Override
     public void setLavaAvoidance(boolean enabled) {
@@ -542,6 +544,35 @@ public class BaritonePathManager implements IPathManager {
                 blocksToAvoidBackup = null;
                 avoidanceSetting = null;
                 avoidanceBackupValue = null;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * 7.5p8：禁止 Baritone 挖脚正下方。
+     *
+     * <p>allowDownward 的官方含义就是“允许挖脚正下方”，默认 true。Y 下限只能挡住
+     * Y&lt;6，挡不住站在 Y=6 地面时脚底那一格；普通模式直接 mine 时必须显式关掉。
+     */
+    @Override
+    public void setFootProtection(boolean protect) {
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+            Object settingObj = getSettingObject(settings, "allowDownward");
+            if (settingObj == null) return;
+            java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+            if (protect) {
+                if (allowDownwardBackup == null) {
+                    allowDownwardSetting = settingObj;
+                    allowDownwardBackup = vf.get(settingObj);
+                }
+                vf.set(settingObj, Boolean.FALSE);
+            } else if (allowDownwardSetting != null && allowDownwardBackup != null) {
+                vf.set(allowDownwardSetting, allowDownwardBackup);
+                allowDownwardSetting = null;
+                allowDownwardBackup = null;
             }
         } catch (Exception ignored) {
         }

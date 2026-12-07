@@ -2,7 +2,7 @@
 
 日期：2026-12-07
 代码基线：7.5 功能线，分支 `feat/netherrack-7.5`
-目标版本：`7.5p7`（测试版，验完再转正式版）
+目标版本：`7.5p8`（测试版，验完再转正式版）
 交接单：https://my.feishu.cn/docx/BTZXdRCt5o4iV5xCIQZcbD7gnMg
 
 本版推翻 v1 的“固定点扫荡 + 普通/多镐 + 镐盒”架构，按你 2026-12-07 的最新口径全部重写。v1 和 p6 的代码只作参考，不再沿用。
@@ -44,7 +44,7 @@
 | 文件 | 改动 |
 |---|---|
 | `modules/FONetherrackCollector.java` | 整体重写，不再在旧 2200 行上补 |
-| `utils/NetherrackTargetLogic.java` | 保留并改造：最低 Y=6、200 点阈值、六面岩浆、1 格湖边缓冲、玩家身体保护 |
+| `utils/NetherrackTargetLogic.java` | 保留并改造：最低 Y=6、200 点阈值、六面岩浆、1 格湖边缓冲、玩家脚/头/脚下一格保护、修镐超时边界 |
 | `utils/NukerSphericalLogic.java` | 保留，继续生成球范围偏移表 |
 | `utils/NukerMoveLogic.java` | 保留，语义从“找沙”改为“找下界岩” |
 | `utils/NetherrackPointLogic.java` | 删除（固定点已取消） |
@@ -52,10 +52,10 @@
 | `utils/PickaxeModeLogic.java` | 删除（普通/多镐已取消） |
 | `utils/NetherrackStoreLogic.java` | 删除（改为只看主背包是否满） |
 | `modules/AutoTrash.java` | 沿用已有 `enableForNetherrackLink` / `disableForNetherrackLink`，白名单补下界岩、石英、图腾、末影箱、所有镐、所有潜影盒、食物 |
-| `pathing/IPathManager.java` | 新增 `setLavaAvoidance(boolean)` 默认方法 |
-| `pathing/BaritonePathManager.java` | 实现 `setLavaAvoidance`：备份/设置/恢复 `strictLiquidCheck=true`、`blocksToAvoid` 追加 `Blocks.LAVA`、`avoidance=true`；普通模式每次恢复挖掘前重新检查写入；`mineScanDroppedItems` 沿用已有 |
+| `pathing/IPathManager.java` | 新增 `setLavaAvoidance(boolean)` 和 `setFootProtection(boolean)` 默认方法 |
+| `pathing/BaritonePathManager.java` | 实现 `setLavaAvoidance`：备份/设置/恢复 `strictLiquidCheck=true`、`blocksToAvoid` 追加 `Blocks.LAVA`、`avoidance=true`；实现 `setFootProtection`：备份/设置/恢复 `allowDownward=false`；普通模式每次恢复挖掘前重新检查写入；`mineScanDroppedItems` 沿用已有 |
 | `AddonTemplate.java` | 已注册，不动 |
-| `fo/gradle/libs.versions.toml` | `mod-version = "7.5p7"` |
+| `fo/gradle/libs.versions.toml` | `mod-version = "7.5p8"` |
 | `src/test/java/com/fo/addon/` | 删旧固定点/镐盒/多镐测试，补新目标筛选、核爆暂停、满包存盒测试 |
 
 ## 四、Y 范围与目标
@@ -78,20 +78,22 @@
 
 ### 4.3 普通模式的岩浆避让
 
-你说“男中音原版也会避让”，所以普通模式不自己写逐块过滤，改用 Baritone 原版能力。**普通模式启动时必须主动写入下面三个设置，不是只依赖 Baritone 默认值：**
+你说“男中音原版也会避让”，所以普通模式不自己写逐块过滤，改用 Baritone 原版能力。**普通模式启动时必须主动写入下面四个设置，不是只依赖 Baritone 默认值：**
 
 | Baritone 设置 | 写入值 | 作用 |
 |---|---|---|
 | `strictLiquidCheck`（禁止破坏液体旁方块） | `true` | 不允许破坏液体旁边的方块，覆盖六面贴岩浆 |
 | `blocksToAvoid` | 确保包含 `Blocks.LAVA`，保留用户原有项 | 寻路/目标选择时把岩浆周围当危险区，形成湖边 1 格缓冲 |
 | `avoidance` | `true` | 打开 Baritone 的避让计算 |
+| `allowDownward`（允许挖脚正下方） | `false` | 禁止 Baritone 挖站立地面；Y 下限挡不住 Y=6 的脚底那一格 |
 
 写入规则：
 
-- 普通模式每次启动作业、切换到普通模式、修镐/存盒结束恢复挖掘前，都检查并重新写入这三项，防止被其他模块或用户改回去。
+- 普通模式每次启动作业、切换到普通模式、修镐/存盒结束恢复挖掘前，都检查并重新写入这四项，防止被其他模块或用户改回去。
 - 写入前先备份原值，模块关闭或切回核爆模式时恢复原值，不污染用户自己的 Baritone 设置。
 - `strictLiquidCheck` 必须显式写 `true`；不能写成“默认就是 true”，因为 Baritone 默认是 `false`。
 - `blocksToAvoid` 用“添加”而不是“覆盖”：保留用户原有的避让方块，只把 `Blocks.LAVA` 补进去。
+- `allowDownward` 只在普通模式/修镐（Baritone 真正挖方块）时写 `false`；核爆模式自己过滤脚底，不依赖它。
 - 不再自己扫合法下界岩，不再自己逐块判断；普通模式的“六面岩浆 + 湖边 1 格”完全交给 Baritone。
 
 如果实机发现 Baritone 的 1 格缓冲不够，再单独加模块过滤；本版先按你说的“原版也会避让”做。
@@ -100,13 +102,13 @@
 
 照 `AutoMineSand.nukerTick` 的挖法，只换目标：
 
-- 球范围偏移表用 `NukerSphericalLogic.offsets(4)`，中心是 `player.getSteppingPos().add(0,1,0)`。
+- 球范围偏移表用 `NukerSphericalLogic.offsets(4)`，中心直接取玩家脚所在方块 `player.getBlockPos()`，避免台阶/地毯上 `getSteppingPos()+1` 的语义歧义。
 - 相对高度默认 `-6 ~ +6`；目标绝对 Y 不得低于 6。
 - 只认 `Blocks.NETHERRACK`；远古残骸、基岩、石英矿不碰。
 - 目标必须同时满足：
   - 六个面任意一面不是岩浆；
   - 目标周围 1 格内没有岩浆（湖边缓冲 1 格）；
-  - 不在玩家脚底/头顶两个身体格；
+  - 不在玩家脚底、头顶、脚下一格（站立地面）三个身体格；Y=6 的下界岩地面也必须保护；
   - 在客户端交互距离内。
 - 每 tick 找最近合法目标；找到就 `updateBlockBreakingProgress` 发包。
 - 瞬时破坏时每 tick 最多连发 30 次；非瞬时方块只发一次开始挖掘。
@@ -181,7 +183,8 @@ state == MINING
 - Baritone 挖 `NETHER_QUARTZ_ORE`，Y 范围 10~117。
 - 每 tick 静默 2×2 合成石英块并主动丢弃，防止石英占满背包。
 - 修到 `damage == 0` 才算修好。
-- 60 秒还修不好：**提示停止，不拿着低耐久镐继续挖**。这一点和 `AutoMining` 残骸的“60 秒强行回采”不同，按你说的“修好再启动”处理。
+- 进入修镐状态后**立即**启动石英挖掘，不再等 100 tick。
+- 60 秒还修不好：照 `AutoMining` 残骸模式，提示后结束本轮修镐、继续挖矿，**不关闭模块**；60 秒只是防无限挖石英的兜底，不是“修不好就停模块”。
 - 修镐期间 `核爆挖掘` 开关状态保持原样，但核爆发包暂停；修好后自动恢复，不需要你手动关再开。
 
 ### 8.3 修完回位
@@ -267,7 +270,7 @@ state == MINING
 |---|---|
 | 没有时运镐 | 提示并关闭 |
 | 没有空潜影盒/末影箱 | 提示并关闭 |
-| 修镐 60 秒没修好 | 停挖、提示、关闭；不拿低耐久镐继续 |
+| 修镐 60 秒没修好 | 照残骸模式：提示后结束本轮修镐、继续挖矿，不关闭模块 |
 | 找不到安全位置 | 提示并关闭 |
 | 末影箱满且无空盒 | 先收回已放的盒，再提示关闭 |
 | 捡盒超时 | 提示“潜影盒掉落未捡起，请手动拾取”，关闭 |
@@ -298,14 +301,12 @@ state == MINING
 
 纯逻辑测试：
 
-- `NetherrackTargetLogicTest`：Y=6 通过，Y=5 拒绝；只有下界岩通过；六面岩浆拒绝；1 格湖边缓冲拒绝；玩家身体格拒绝。
+- `NetherrackTargetLogicTest`：Y=6 通过、Y=5 拒绝；只有下界岩通过；六面岩浆拒绝；1 格湖边缓冲拒绝；脚/头/脚下一格三个身体格都拒绝；200 点耐久边界；修镐 1200/1201 tick 超时边界。
 - `NukerSphericalLogicTest`：球范围数量、距离排序不变。
 - `NukerMoveLogicTest`：有掉落物优先捡、没掉落物走最近目标、寻路中等待。
-- `NetherrackNukerTargetTest`：最近目标被岩浆过滤后能跳到下一块；没有合法目标时不发包。
-- `NetherrackRepairTest`：剩余 201 不触发、200 不触发、199 触发（`maxDamage - damage < 200`）；修镐时核爆门控为 false；`damage==0` 后恢复。
-- `NetherrackFullInventoryTest`：主背包 9~35 全满才触发；有一格空不触发；只看主背包，不看快捷栏。
-- `NetherrackStorageTargetTest`：只存下界岩；满盒换盒；无空盒报错。
-- `BaritoneSettingsTest`：`setLavaAvoidance(true)` 后 `strictLiquidCheck=true`、`blocksToAvoid` 含岩浆、`avoidance=true`；关闭后恢复原值。
+- `AutoMiningLogicTest`：背包满判定、200 点阈值、石英合成、存盒等共用纯逻辑。
+
+`BaritoneSettingsTest` 这类需要真实 Baritone 运行时的反射测试未纳入单测；`setLavaAvoidance` / `setFootProtection` 的字段名已用 `javap` 核对，实机仍需验证。
 
 构建：
 
@@ -314,15 +315,15 @@ JAVA_HOME=/home/user/jdks/jdk-21.0.12.1+1 \
   ./gradlew build -Dorg.gradle.java.home=/home/user/jdks/jdk-21.0.12.1+1
 ```
 
-要求 0 failures / 0 errors；产物 `FO-7.5p7-1.21.11.jar`。
+要求 0 failures / 0 errors；产物 `FO-7.5p8-1.21.11.jar`。
 
 ## 十四、交付
 
-- 版本 `7.5p7`，测试版；只有你明确说“定稿/转正”才去掉 `p7`。
+- 版本 `7.5p8`，测试版；只有你明确说“定稿/转正”才去掉 `p8`。
 - 代码提交到 `feat/netherrack-7.5` 分支，推送 `jialebot6666/FO`。
 - jar 不进仓库，构建后直接交付。
 - 因为设置项大改，升级后要**重置一次“FO 下界岩采集”的模块设置**，否则 Meteor 会读到旧配置。
-- 实测重点：核爆开关、湖边 1 格缓冲、修镐暂停/恢复、满包找安全点、普通模式 Baritone 避让、核爆捡掉落物。
+- 实测重点：核爆开关、Y=6 脚底保护、湖边 1 格缓冲、修镐暂停/恢复、满包找安全点、普通模式 Baritone 避让、核爆捡掉落物。
 
 ## 十五、已定口径
 
@@ -330,8 +331,9 @@ JAVA_HOME=/home/user/jdks/jdk-21.0.12.1+1 \
 
 1. **Y 不固定**：不设 40~100；普通模式最低 Y=6、无上限；核爆相对 -6~+6、最低 Y=6。
 2. **修镐阈值**：照 `AutoMining` 默认 200 点耐久，设置项可调。
-3. **普通模式不自己扫目标**：直接 Baritone `mine(NETHERRACK)`；普通模式启动、切回普通模式、修镐/存盒后恢复挖掘前，**主动写入** `strictLiquidCheck=true`、`blocksToAvoid` 追加岩浆、`avoidance=true`；关闭或切回核爆时恢复原值。
+3. **普通模式不自己扫目标**：直接 Baritone `mine(NETHERRACK)`；普通模式启动、切回普通模式、修镐/存盒后恢复挖掘前，**主动写入** `strictLiquidCheck=true`、`blocksToAvoid` 追加岩浆、`avoidance=true`、`allowDownward=false`；关闭或切回核爆时恢复原值。
 4. **湖边缓冲 1 格**。
-5. **核爆修镐**：内部暂停核爆，开关仍显示开，修好自动恢复；不是真把开关关掉再打开。
+5. **核爆修镐**：内部暂停核爆，开关仍显示开，修好自动恢复；不是真把开关关掉再打开。修镐超过 60 秒照残骸模式回采，不关闭模块。
+6. **脚底保护**：核爆过滤玩家脚、头、脚下一格；普通模式用 Baritone `allowDownward=false` 禁止挖脚正下方。
 
-你确认“按这个来”后，我就开始重写代码、补测试、构建 `7.5p7`，再推 GitHub。
+实施状态：代码已按本口径重写，p8 构建后再推 GitHub。
