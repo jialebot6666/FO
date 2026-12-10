@@ -2,7 +2,7 @@
 
 日期：2026-12-07
 代码基线：7.5 功能线，分支 `feat/netherrack-7.5`
-目标版本：`7.5p9`（测试版，验完再转正式版）
+目标版本：`7.5p10`（测试版，验完再转正式版）
 交接单：https://my.feishu.cn/docx/BTZXdRCt5o4iV5xCIQZcbD7gnMg
 
 本版推翻 v1 的“固定点扫荡 + 普通/多镐 + 镐盒”架构，按你 2026-12-07 的最新口径全部重写。v1 和 p6 的代码只作参考，不再沿用。
@@ -11,7 +11,7 @@
 
 只保留一个模块 **FO 下界岩采集**，只保留一个挖掘开关 **核爆挖掘**：
 
-- **开 = 核爆模式**：照 `AutoMineSand` 的 `nukerTick` 写，在玩家周围球范围找最近下界岩，边走边核爆；没目标就捡下界岩掉落物或走向最近下界岩。
+- **开 = 核爆模式**：球范围找最近下界岩，照 SlimefunHelper 的间隔节流破坏，防服务器踢；没目标就捡下界岩掉落物或走向最近下界岩。
 - **关 = 普通模式**：照 `AutoMining` 的残骸模式状态机写，只把目标从远古残骸换成下界岩；直接走 Baritone `mine(Blocks.NETHERRACK)`，不自己扫目标。
 - **两个模式都不搞固定点**，不设 3×3 安全点，不按螺旋推进，不要求“清完一点再换下一点”。
 - **作业 Y 不固定**：不设 40~100。普通模式用 Baritone 最低 Y=6、无上限；核爆模式按玩家脚下相对高度 -6~+6，只保留最低 Y=6 防挖穿基岩。**但启动时脚所在方块必须严格 Y=6**，不满足直接提示并拒绝启动。
@@ -30,7 +30,7 @@
 | 固定点 | 方形螺旋、3×3 安全点、点清空再换点 | 完全取消固定点，玩家走到哪挖到哪 |
 | Y 范围 | 固定 40~100 | 作业 Y 不固定，只保留最低 Y=6；启动时脚所在 Y 必须等于 6 |
 | 普通模式 | 低耐久停采或固定点挖 | 照 `AutoMining` 残骸状态机，Baritone 直接 `mine(NETHERRACK)` |
-| 核爆模式 | 固定中心 + 40 tick 无目标进拾取 | 照 `AutoMineSand` 球范围 + 边走边核爆 |
+| 核爆模式 | 固定中心 + 40 tick 无目标进拾取 | 球范围 + 每 5 tick 最多破坏一个，防刷包 |
 | 镐盒 | 扫 36 格潜影盒、SWAP 换镐、全低逐把修 | 全部删除，只修背包里的时运镐 |
 | 修镐阈值 | 4% | 照 `AutoMining` 默认 200 点耐久，设置项可调 |
 | 修镐 | 普通模式曾停采、核爆可能不管 | 两个模式都自动修；修镐时暂停挖掘 |
@@ -56,7 +56,7 @@
 | `pathing/IPathManager.java` | 新增 `setLavaAvoidance(boolean)` 和 `setFootProtection(boolean)` 默认方法 |
 | `pathing/BaritonePathManager.java` | 实现 `setLavaAvoidance`：备份/设置/恢复 `strictLiquidCheck=true`、`blocksToAvoid` 追加 `Blocks.LAVA`、`avoidance=true`；实现 `setFootProtection`：备份/设置/恢复 `allowDownward=false`；普通模式每次恢复挖掘前重新检查写入；`mineScanDroppedItems` 沿用已有 |
 | `AddonTemplate.java` | 已注册，不动 |
-| `fo/gradle/libs.versions.toml` | `mod-version = "7.5p9"` |
+| `fo/gradle/libs.versions.toml` | `mod-version = "7.5p10"` |
 | `src/test/java/com/fo/addon/` | 删旧固定点/镐盒/多镐测试，补新目标筛选、启动 Y=6、满组门槛、1 tick 存盒、核爆暂停、满包存盒测试 |
 
 ## 四、Y 范围与目标
@@ -111,9 +111,9 @@
   - 目标周围 1 格内没有岩浆（湖边缓冲 1 格）；
   - 不在玩家脚底、头顶、脚下一格（站立地面）三个身体格；Y=6 的下界岩地面也必须保护；
   - 在客户端交互距离内。
-- 每 tick 找最近合法目标；找到就 `updateBlockBreakingProgress` 发包。
-- 瞬时破坏时每 tick 最多连发 30 次；非瞬时方块只发一次开始挖掘。
-- 默认不转头；`BlockBreakingCooldownEvent` 只在核爆真正运行时清零。
+- 每 tick 按“核爆间隔”节流（默认 5 tick，照 SlimefunHelper MineBot）；到点才找最近合法目标并 `updateBlockBreakingProgress` 发包。
+- 瞬时破坏一次只挖一个，下一次至少等间隔；非瞬时方块只发一次开始挖掘，挖成空气后再计间隔。
+- 默认不转头；不再清零 `BlockBreakingCooldownEvent`，避免一 tick 连发被服务器当刷包踢出。
 - 范围里没有合法目标时：
   1. 搜索半径内（默认 32 格）有下界岩掉落物 → `pickupItems(stack -> stack.getItem() == Items.NETHERRACK)`；
   2. 没有掉落物但有合法下界岩 → `moveTo(最近下界岩, false)`；
@@ -128,6 +128,7 @@
 - 沿用残骸模式的状态机、20 tick 检查镐耐久、修镐流程、满包找安全位置、放盒/存盒/换盒/挖盒/捡盒。
 - 只把目标物品从 `ANCIENT_DEBRIS` 换成 `NETHERRACK`。
 - 不搞固定点；Baritone 自己找最近的下界岩并挖。
+- 普通模式不做运行中 Y 锁；如果玩家在 Y5，Baritone 仍可能在 Y5 挖通道去接近 Y6 以上的目标，这是 Baritone 的寻路隧道，不是目标过滤失效。
 - 不扫镐盒、不换镐、不做多镐 SWAP；只用背包里的时运镐。
 - 背包满才进存盒链，不设“空格 ≤ 6 提前存”。
 - 岩浆避让走第四节 4.3 的 Baritone 原版设置，不自己写目标扫描。
@@ -166,7 +167,7 @@ state == MINING
 && 不在修镐/存盒/换盒/清理/放置/拾取
 ```
 
-任何一条不满足，立即停止发核爆包，并把 `BlockBreakingCooldownEvent` 清零逻辑一起关掉。
+任何一条不满足，立即停止发核爆包；不再接管 Meteor 的破坏冷却。
 
 ## 八、修镐
 
@@ -220,6 +221,7 @@ state == MINING
 | 设置 | 类型 | 默认 | 说明 |
 |---|---|---|---|
 | 核爆挖掘 | 开关 | 开 | 开=球范围核爆挖下界岩；关=Baritone 逐块挖 |
+| 核爆间隔 | 整数 | 5 tick | 两次核爆破坏最小间隔；调低更快但可能被踢 |
 | 自动扔垃圾 | 开关 | 开 | 联动 AutoTrash，保住下界岩/石英/镐/潜影盒/末影箱/食物/图腾 |
 | 联动杀戮光环 | 开关 | 开 | 开模块同步开 FO 杀戮光环，关模块同步关 |
 | 怪物避让 | 开关 | 开 | 设置 Baritone 怪物避让 |
@@ -245,7 +247,7 @@ state == MINING
 - 合成等待延时（没有钻石合成）
 - 自动存盒、存盒空槽阈值（满包才存）
 - 镐子模式、多镐、镐盒相关任何项
-- 核爆范围、核爆发包上限、核爆纵向下限/上限、核爆自动转头（固定默认，不暴露）
+- 核爆范围、核爆纵向下限/上限、核爆自动转头（固定默认，不暴露）
 - 任何英文开关名
 
 ## 十一、启动检查与异常
@@ -317,11 +319,11 @@ JAVA_HOME=/home/user/jdks/jdk-21.0.12.1+1 \
   ./gradlew build -Dorg.gradle.java.home=/home/user/jdks/jdk-21.0.12.1+1
 ```
 
-要求 0 failures / 0 errors；产物 `FO-7.5p9-1.21.11.jar`。
+要求 0 failures / 0 errors；产物 `FO-7.5p10-1.21.11.jar`。
 
 ## 十四、交付
 
-- 版本 `7.5p9`，测试版；只有你明确说“定稿/转正”才去掉 `p9`。
+- 版本 `7.5p10`，测试版；只有你明确说“定稿/转正”才去掉 `p10`。
 - 代码提交到 `feat/netherrack-7.5` 分支，推送 `jialebot6666/FO`。
 - jar 不进仓库，构建后直接交付。
 - 因为设置项大改，升级后要**重置一次“FO 下界岩采集”的模块设置**，否则 Meteor 会读到旧配置。
@@ -339,5 +341,6 @@ JAVA_HOME=/home/user/jdks/jdk-21.0.12.1+1 \
 6. **脚底保护**：核爆过滤玩家脚、头、脚下一格；普通模式用 Baritone `allowDownward=false` 禁止挖脚正下方。
 7. **存盒门槛**：主背包满且至少一整组下界岩才存；少于一组不存。
 8. **1 tick 存放**：所有满组下界岩在同一个 tick 内批量 `QUICK_MOVE`，再等 2 tick 服务端回写。
+9. **核爆防踢**：照 SlimefunHelper MineBot 的 `breakCooldown=5`，两次核爆破坏至少间隔 5 tick；不再把 `BlockBreakingCooldownEvent` 清零，也不再一 tick 连发 30 次。间隔可在“核爆间隔”设置调整，最低 1 tick。
 
-实施状态：代码已按本口径重写，p9 构建后再推 GitHub。
+实施状态：代码已按本口径重写，p10 构建后再推 GitHub。

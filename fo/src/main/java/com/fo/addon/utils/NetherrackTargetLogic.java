@@ -44,6 +44,16 @@ public final class NetherrackTargetLogic {
         return maxCount > 0 && count >= maxCount;
     }
 
+    /**
+     * 核爆破坏节流：距上次破坏/尝试至少间隔 intervalTicks 才允许下一次。
+     *
+     * <p>照 SlimefunHelper MineBot 的 breakCooldown=5；intervalTicks 最低按 1 处理，
+     * 避免配置成 0 后一 tick 连发被服务器当刷包。
+     */
+    public static boolean canNukeBreak(int currentTick, int lastBreakTick, int intervalTicks) {
+        return currentTick - lastBreakTick >= Math.max(1, intervalTicks);
+    }
+
     /** Y 是否可作业：只限制最低 Y=6，不设上限 */
     public static boolean isYInRange(int y) {
         return y >= MIN_Y;

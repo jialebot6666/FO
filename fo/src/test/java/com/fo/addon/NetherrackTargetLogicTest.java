@@ -82,6 +82,16 @@ class NetherrackTargetLogicTest {
     }
 
     @Test
+    void 核爆破坏按间隔节流() {
+        // 默认 5 tick：第 4 tick 不允许，第 5 tick 才允许
+        assertFalse(NetherrackTargetLogic.canNukeBreak(14, 10, 5));
+        assertTrue(NetherrackTargetLogic.canNukeBreak(15, 10, 5));
+        // 配置成 0 也按 1 tick 兜底，不能一 tick 连发
+        assertFalse(NetherrackTargetLogic.canNukeBreak(10, 10, 0));
+        assertTrue(NetherrackTargetLogic.canNukeBreak(11, 10, 0));
+    }
+
+    @Test
     void 剩余耐久与满耐久() {
         assertEquals(40, NetherrackTargetLogic.remainingDurability(100, 60));
         assertEquals(0, NetherrackTargetLogic.remainingDurability(100, 120));

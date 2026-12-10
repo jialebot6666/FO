@@ -10,7 +10,6 @@ import com.fo.addon.utils.NukerMoveLogic;
 import com.fo.addon.utils.NukerSphericalLogic;
 import com.fo.addon.utils.PickupTimeoutLogic;
 import com.fo.addon.utils.StoreSlotLogic;
-import meteordevelopment.meteorclient.events.entity.player.BlockBreakingCooldownEvent;
 import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.systems.modules.player.AutoTool;
@@ -23,7 +22,6 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
-import meteordevelopment.orbit.EventPriority;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -69,10 +67,10 @@ import java.util.List;
 import java.util.function.Predicate;
 
 /**
- * FO 下界岩采集（7.5p7）。
+ * FO 下界岩采集（7.5p10）。
  *
  * <p>一个模块、一个“核爆挖掘”开关：
- * 开 = 照 AutoMineSand 的 nukerTick 球范围核爆，目标换成下界岩；
+ * 开 = 球范围找下界岩，按核爆间隔节流破坏（照 SlimefunHelper 防踢），目标换成下界岩；
  * 关 = 照 AutoMining 残骸模式的状态机，只把目标换成下界岩，Baritone 直接 mine。
  * 两个模式共用单镐自动修镐、满包找安全位置存盒、自动扔垃圾、统计。
  * 不搞固定点、不扫镐盒、不做多镐 SWAP、不改 AutoMining 钻石模式。
@@ -139,6 +137,16 @@ public class FONetherrackCollector extends Module {
         .description("开启：球范围核爆挖下界岩；关闭：Baritone 逐块挖。两个模式共用修镐和存盒。")
         .defaultValue(true)
         .onChanged(v -> onNukerModeChanged(v))
+        .build());
+
+    private final Setting<Integer> nukerBreakInterval = sgGeneral.add(new IntSetting.Builder()
+        .name("核爆间隔")
+        .description("核爆两次破坏之间的最小间隔，默认5 tick；调太低会被服务器当刷包踢出。")
+        .defaultValue(5)
+        .min(1)
+        .max(10)
+        .sliderMin(1)
+        .sliderMax(10)
         .build());
 
     private final Setting<Boolean> autoTrash = sgGeneral.add(new BoolSetting.Builder()
@@ -254,6 +262,7 @@ public class FONetherrackCollector extends Module {
     // ===== 核爆 =====
     private BlockPos nukerTarget = null;
     private BlockPos lastNukerTarget = null;
+    private int lastNukeBreakTick = -100;      // 上次核爆破坏/尝试的 tick，用于 5 tick 节流
     private List<int[]> nukerOffsets = List.of();
     private int nukerOffsetRange = -1;
     private BlockPos nearestNetherrack = null;
@@ -378,6 +387,7 @@ public class FONetherrackCollector extends Module {
         disconnectMsg = null;
         nukerTarget = null;
         lastNukerTarget = null;
+        lastNukeBreakTick = -nukerBreakInterval.get();
         nukerOffsets = List.of();
         nukerOffsetRange = -1;
         nearestNetherrack = null;
@@ -645,6 +655,7 @@ public class FONetherrackCollector extends Module {
         if (state != MiningState.MINING) return;
         if (enabled) {
             PathManagers.get().stop();
+            lastNukeBreakTick = tickCount - nukerBreakInterval.get();
             info("已切换到核爆模式");
         } else {
             PathManagers.get().stop();
@@ -665,66 +676,76 @@ public class FONetherrackCollector extends Module {
 
     // ================= 核爆模式 =================
 
-    /** 照 AutoMineSand.nukerTick：球范围找最近下界岩，边走边核爆，没目标就捡掉落物/走最近目标 */
+    /** 照 SlimefunHelper MineBot：球范围找最近下界岩，但两次破坏之间按“核爆间隔”节流，防踢 */
     private void nukerTick() {
-        int tryMine = 0;
-        do {
-            if (nukerTarget != null && !isLegalNukerTarget(nukerTarget)) {
-                debug("核爆目标失效/超出交互距离: " + nukerTarget.toShortString());
-                nukerTarget = null;
-            }
-            if (nukerTarget == null) {
-                nukerTarget = findNextMinePosSpherical();
-            }
-            if (nukerTarget == null) {
-                BlockPos nearest = findNearestNetherrackCached();
-                boolean hasDrops = hasNetherrackDropsInRadius();
-                boolean pathing = PathManagers.get().isPathing();
-                switch (NukerMoveLogic.decide(hasDrops, nearest != null, pathing)) {
-                    case PICKUP -> PathManagers.get().pickupItems(FONetherrackCollector::isNetherrackItem);
-                    case MOVE_TO_SAND -> PathManagers.get().moveTo(nearest, false);
-                    case WAIT -> {
-                        // 正在寻路或确实没目标，等
-                    }
-                }
-                if (debugOutput.get() && tickCount % 20 == 0) {
-                    debug("核爆无目标：掉落物=" + hasDrops + "，最近下界岩="
-                        + (nearest == null ? "无" : nearest.toShortString()) + "，寻路中=" + pathing);
-                }
-                nukerNoTargetTicks++;
-                if (nukerNoTargetTicks > 100 && nukerNoTargetTicks % 20 == 0
-                    && !PathManagers.get().isPathing()
-                    && hasLavaWithin(mc.player.getBlockPos(), 8)) {
-                    BlockPos escape = findLavaEscapeSpot();
-                    if (escape != null) {
-                        info("核爆附近没有可挖目标，先离开岩浆湖");
-                        PathManagers.get().moveTo(escape, false);
-                    }
-                    nukerNoTargetTicks = 0;
-                }
-                return;
-            }
-            nukerNoTargetTicks = 0;
-            if (!nukerTarget.equals(lastNukerTarget)) {
-                BlockPos foot = mc.player.getBlockPos();
-                debug("核爆目标=" + nukerTarget.toShortString()
-                    + "，相对脚 dy=" + (nukerTarget.getY() - foot.getY())
-                    + "，脚下方块=" + foot.down().toShortString() + "（已保护）");
-                lastNukerTarget = nukerTarget;
-            }
+        int interval = nukerBreakInterval.get();
+        if (!NetherrackTargetLogic.canNukeBreak(tickCount, lastNukeBreakTick, interval)) {
+            return;
+        }
 
-            Vec3d shouldFacing = nukerTarget.toCenterPos().subtract(mc.player.getEyePos());
-            Direction dir = Direction.getFacing(shouldFacing).getOpposite();
-            mc.interactionManager.updateBlockBreakingProgress(nukerTarget, dir);
+        if (nukerTarget != null && mc.world.getBlockState(nukerTarget).isAir()) {
+            // 非瞬时方块在上一 tick 被挖掉：从这一 tick 起重新计间隔，防下一块同 tick 连发
+            lastNukeBreakTick = tickCount;
+            nukerTarget = null;
+            return;
+        }
+        if (nukerTarget != null && !isLegalNukerTarget(nukerTarget)) {
+            debug("核爆目标失效/超出交互距离: " + nukerTarget.toShortString());
+            nukerTarget = null;
+        }
+        if (nukerTarget == null) {
+            nukerTarget = findNextMinePosSpherical();
+        }
+        if (nukerTarget == null) {
+            BlockPos nearest = findNearestNetherrackCached();
+            boolean hasDrops = hasNetherrackDropsInRadius();
+            boolean pathing = PathManagers.get().isPathing();
+            switch (NukerMoveLogic.decide(hasDrops, nearest != null, pathing)) {
+                case PICKUP -> PathManagers.get().pickupItems(FONetherrackCollector::isNetherrackItem);
+                case MOVE_TO_SAND -> PathManagers.get().moveTo(nearest, false);
+                case WAIT -> {
+                    // 正在寻路或确实没目标，等
+                }
+            }
+            if (debugOutput.get() && tickCount % 20 == 0) {
+                debug("核爆无目标：掉落物=" + hasDrops + "，最近下界岩="
+                    + (nearest == null ? "无" : nearest.toShortString()) + "，寻路中=" + pathing);
+            }
+            nukerNoTargetTicks++;
+            if (nukerNoTargetTicks > 100 && nukerNoTargetTicks % 20 == 0
+                && !PathManagers.get().isPathing()
+                && hasLavaWithin(mc.player.getBlockPos(), 8)) {
+                BlockPos escape = findLavaEscapeSpot();
+                if (escape != null) {
+                    info("核爆附近没有可挖目标，先离开岩浆湖");
+                    PathManagers.get().moveTo(escape, false);
+                }
+                nukerNoTargetTicks = 0;
+            }
+            return;
+        }
+        nukerNoTargetTicks = 0;
+        if (!nukerTarget.equals(lastNukerTarget)) {
+            BlockPos foot = mc.player.getBlockPos();
+            debug("核爆目标=" + nukerTarget.toShortString()
+                + "，相对脚 dy=" + (nukerTarget.getY() - foot.getY())
+                + "，脚下方块=" + foot.down().toShortString() + "（已保护）");
+            lastNukerTarget = nukerTarget;
+        }
 
-            if (!isInstantBreak(nukerTarget)) break;
-            tryMine++;
-        } while (!mc.interactionManager.isBreakingBlock() && tryMine < 30);
-    }
+        Vec3d shouldFacing = nukerTarget.toCenterPos().subtract(mc.player.getEyePos());
+        Direction dir = Direction.getFacing(shouldFacing).getOpposite();
+        mc.interactionManager.updateBlockBreakingProgress(nukerTarget, dir);
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    private void onBlockBreakingCooldown(BlockBreakingCooldownEvent event) {
-        if (canNuker()) event.cooldown = 0;
+        // 瞬时破坏：本次只发一个，下一次至少等 interval tick；非瞬时只发一次 START，持续挖到空气再计间隔
+        boolean instant = isInstantBreak(nukerTarget);
+        if (instant || mc.world.getBlockState(nukerTarget).isAir()) {
+            lastNukeBreakTick = tickCount;
+            nukerTarget = null;
+            if (debugOutput.get()) {
+                debug("核爆破坏后节流：间隔=" + interval + " tick，当前tick=" + tickCount);
+            }
+        }
     }
 
     /** 球范围找最近合法下界岩 */
@@ -942,6 +963,7 @@ public class FONetherrackCollector extends Module {
             PathManagers.get().setFootProtection(false);
             nukerTarget = null;
             lastNukerTarget = null;
+            lastNukeBreakTick = tickCount - nukerBreakInterval.get();
         }
         state = MiningState.MINING;
     }
