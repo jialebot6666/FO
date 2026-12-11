@@ -92,6 +92,17 @@ class NetherrackTargetLogicTest {
     }
 
     @Test
+    void 核爆连发上限边界() {
+        assertTrue(NetherrackTargetLogic.canContinueNukeBurst(0, 30));
+        assertTrue(NetherrackTargetLogic.canContinueNukeBurst(29, 30));
+        assertFalse(NetherrackTargetLogic.canContinueNukeBurst(30, 30));
+        assertFalse(NetherrackTargetLogic.canContinueNukeBurst(1, 1));
+        // 上限配置为 0 时按 1 兜底，至少允许一块
+        assertTrue(NetherrackTargetLogic.canContinueNukeBurst(0, 0));
+        assertFalse(NetherrackTargetLogic.canContinueNukeBurst(1, 0));
+    }
+
+    @Test
     void 剩余耐久与满耐久() {
         assertEquals(40, NetherrackTargetLogic.remainingDurability(100, 60));
         assertEquals(0, NetherrackTargetLogic.remainingDurability(100, 120));

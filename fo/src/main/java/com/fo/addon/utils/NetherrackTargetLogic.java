@@ -45,13 +45,23 @@ public final class NetherrackTargetLogic {
     }
 
     /**
-     * 核爆破坏节流：距上次破坏/尝试至少间隔 intervalTicks 才允许下一次。
+     * 核爆破坏节流：允许开始下一块/下一波时，距上次完成至少间隔 intervalTicks。
      *
      * <p>照 SlimefunHelper MineBot 的 breakCooldown=5；intervalTicks 最低按 1 处理，
      * 避免配置成 0 后一 tick 连发被服务器当刷包。
      */
     public static boolean canNukeBreak(int currentTick, int lastBreakTick, int intervalTicks) {
         return currentTick - lastBreakTick >= Math.max(1, intervalTicks);
+    }
+
+    /**
+     * 本轮核爆是否还能继续连发瞬时方块。
+     *
+     * @param completed    本 tick 已完成的方块数
+     * @param maxInstaMine 单 tick 连发上限
+     */
+    public static boolean canContinueNukeBurst(int completed, int maxInstaMine) {
+        return completed < Math.max(1, maxInstaMine);
     }
 
     /** Y 是否可作业：只限制最低 Y=6，不设上限 */
