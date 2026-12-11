@@ -1542,12 +1542,14 @@ public class FONetherrackCollector extends Module {
 
     // ================= 挖掘 / 放置 / 打开 =================
 
-    /** 启动 Baritone 挖掘：普通模式目标下界岩，最低 Y=6、无上限 */
+    /** 启动普通模式 Baritone 挖掘：目标下界岩，不锁 Y（写入下界完整高度 0~256） */
     private void startMining() {
-        // 每次普通模式启动/切回/修镐或存盒恢复前都重新写入，防 Baritone 设置被其它模块改掉
+        // 每次普通模式启动/切回/修镐或存盒恢复前都重新写入，防 Baritone 设置被其它模块改掉。
+        // 普通模式不锁 Y：用下界完整高度 0~256，避免残留 6~256 / 修镐 10~117 的范围限制。
         PathManagers.get().setLavaAvoidance(true);
         PathManagers.get().setFootProtection(true);
-        applyYRange(6, 256, "下界岩挖掘");
+        PathManagers.get().setMiningYRange(0, 256);
+        appliedYRange = null;
         PathManagers.get().mine(Blocks.NETHERRACK);
     }
 
@@ -1666,12 +1668,16 @@ public class FONetherrackCollector extends Module {
         return false;
     }
 
-    /** 放置方块到 target（地面放置：点下方方块 UP 面）；放置旋转开关控制是否转头 */
+    /** 放置方块到 target（地面放置：点下方方块 UP 面）；放置旋转开关控制是否转头。
+     *  放完恢复原热键槽：避免把末影箱/潜影盒换到手上时，把镐子挤进背包。 */
     private void placeBlockAt(BlockPos target, int invSlot) {
+        if (mc.player == null || mc.world == null) return;
+        int previousSelected = mc.player.getInventory().getSelectedSlot();
+        boolean movedFromInventory = invSlot > 8 && invSlot != previousSelected;
         // 交换到快捷栏
         if (invSlot > 8) {
-            InvUtils.move().from(invSlot).toHotbar(mc.player.getInventory().getSelectedSlot());
-        } else {
+            InvUtils.move().from(invSlot).toHotbar(previousSelected);
+        } else if (invSlot != previousSelected) {
             InvUtils.swap(invSlot, false);
             mc.player.networkHandler.sendPacket(new net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket(invSlot));
         }
@@ -1680,11 +1686,18 @@ public class FONetherrackCollector extends Module {
         if (placeRotate.get()) {
             InteractionUtils.interactBlockSafely(below, Direction.UP);
         } else {
-            if (mc.player == null || mc.world == null) return;
             net.minecraft.util.hit.BlockHitResult hit = new net.minecraft.util.hit.BlockHitResult(
                 new net.minecraft.util.math.Vec3d(below.getX() + 0.5, below.getY() + 1.0, below.getZ() + 0.5),
                 Direction.UP, below, false);
             mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
+        }
+
+        // 放完把原物品（通常是镐子）换回手上，方块退回原背包槽
+        if (movedFromInventory) {
+            InvUtils.move().from(previousSelected).to(invSlot);
+        } else if (invSlot != previousSelected) {
+            InvUtils.swap(previousSelected, false);
+            mc.player.networkHandler.sendPacket(new net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket(previousSelected));
         }
     }
 
@@ -2133,6 +2146,8 @@ public class FONetherrackCollector extends Module {
         int screenSlot = tradeSlot < 9 ? tradeSlot + 54 : tradeSlot + 18;
         mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.PICKUP, mc.player);
         mc.interactionManager.clickSlot(h.syncId, ecSlot, 0, SlotActionType.PICKUP, mc.player);
+        // 光标里的潜影盒放回刚腾出的背包槽，避免关界面时光标物品抢占当前热键槽（把镐子挤进背包）
+        mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.PICKUP, mc.player);
         debug("背包已满，用" + target.getName().getString() + "交换潜影盒");
         return true;
     }
@@ -2153,12 +2168,12 @@ public class FONetherrackCollector extends Module {
     // ================= 位置搜索 =================
 
     /** 安全位置搜索（V4.51 全面对齐 misaka x0005）：
-     *  半径 1→32 球壳由近到远；Y 下限（主世界 -58 / 地狱 6，留 2 格余量）；
+     *  半径 1→32 球壳由近到远；安全点 Y 下限（主世界 -56 / 地狱 6）；
      *  候选必须处在 5x5x5 全安全实体区域（x0015 语义），保证 3x3x3 挖得开、有支撑。
      *  同层内取距离最近者。 */
     private BlockPos findSafeSpot() {
         BlockPos playerPos = mc.player.getBlockPos();
-        int minY = mc.world.getRegistryKey() == net.minecraft.world.World.NETHER ? 6 : -58;
+        int minCenterY = mc.world.getRegistryKey() == net.minecraft.world.World.NETHER ? 6 : -56;
         for (int r = 1; r <= 32; r++) {
             BlockPos best = null;
             double bestDist = Double.MAX_VALUE;
@@ -2168,7 +2183,7 @@ public class FONetherrackCollector extends Module {
                         // 球壳：至少一个坐标轴落在半径边界（misaka x0005 同款）
                         if (Math.abs(dx) < r && Math.abs(dy) < r && Math.abs(dz) < r) continue;
                         BlockPos p = playerPos.add(dx, dy, dz);
-                        if (!isSafeSpotCandidate(p.getY() - 2, minY, isSolid5x5x5(p))) continue;
+                        if (!isSafeSpotCandidate(p.getY(), minCenterY, isSolid5x5x5(p))) continue;
                         // 5x5x5 外再留 1 格岩浆缓冲，整片湖边不选安全点
                         if (hasLavaWithin(p, 3)) continue;
                         double dist = playerPos.getSquaredDistance(p);
@@ -2185,9 +2200,9 @@ public class FONetherrackCollector extends Module {
     }
 
     /** 安全位置候选判定（纯布尔，可单测）：
-     *  Y 下限（候选 y-2 需 ≥ minY，misaka x0005 留 2 格洞内余量）+ 5x5x5 全安全实体 */
-    public static boolean isSafeSpotCandidate(int yMinusTwo, int minY, boolean solid5x5x5) {
-        return yMinusTwo >= minY && solid5x5x5;
+     *  安全点 Y 本身不低于下限 + 5x5x5 全安全实体 */
+    public static boolean isSafeSpotCandidate(int candidateY, int minY, boolean solid5x5x5) {
+        return candidateY >= minY && solid5x5x5;
     }
 
     /** 5x5x5 全安全实体检查（misaka x0015 语义）：
