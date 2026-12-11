@@ -10,6 +10,7 @@ import com.fo.addon.utils.NukerMoveLogic;
 import com.fo.addon.utils.NukerSphericalLogic;
 import com.fo.addon.utils.PickupTimeoutLogic;
 import com.fo.addon.utils.StoreSlotLogic;
+import meteordevelopment.meteorclient.events.entity.player.BlockBreakingCooldownEvent;
 import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.systems.modules.player.AutoTool;
@@ -22,6 +23,7 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
+import meteordevelopment.orbit.EventPriority;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
@@ -67,7 +69,7 @@ import java.util.List;
 import java.util.function.Predicate;
 
 /**
- * FO 下界岩采集（7.5p11）。
+ * FO 下界岩采集（7.5p12）。
  *
  * <p>一个模块、一个“核爆挖掘”开关：
  * 开 = 球范围找下界岩，按核爆间隔节流破坏（照 SlimefunHelper 防踢），目标换成下界岩；
@@ -737,7 +739,7 @@ public class FONetherrackCollector extends Module {
         Direction dir = Direction.getFacing(shouldFacing).getOpposite();
         mc.interactionManager.updateBlockBreakingProgress(nukerTarget, dir);
 
-        // 瞬时破坏：本次只发一个，下一次至少等 interval tick；非瞬时只发一次 START，持续挖到空气再计间隔
+        // 瞬时破坏：本次只发一个，下一次至少等 interval tick；非瞬时每 tick 推进，挖到空气后再计间隔
         boolean instant = isInstantBreak(nukerTarget);
         if (instant || mc.world.getBlockState(nukerTarget).isAir()) {
             lastNukeBreakTick = tickCount;
@@ -746,6 +748,19 @@ public class FONetherrackCollector extends Module {
                 debug("核爆破坏后节流：间隔=" + interval + " tick，当前tick=" + tickCount);
             }
         }
+    }
+
+    /**
+     * 照 AutoMineSand：核爆运行时清掉 Meteor 的客户端破坏冷却。
+     *
+     * <p>必须保留这一步：Minecraft 的 blockBreakingCooldown 是“每次调用
+     * updateBlockBreakingProgress 才减 1”，如果像 p10 那样隔 5 tick 才调用一次，
+     * 冷却会卡在高位，核爆看起来完全挖不动。真正的发包频率由
+     * {@link #nukerBreakInterval} 和 lastNukeBreakTick 控制。
+     */
+    @EventHandler(priority = EventPriority.HIGHEST)
+    private void onBlockBreakingCooldown(BlockBreakingCooldownEvent event) {
+        if (canNuker()) event.cooldown = 0;
     }
 
     /** 球范围找最近合法下界岩 */

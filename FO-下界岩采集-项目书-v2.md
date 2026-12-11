@@ -2,7 +2,7 @@
 
 日期：2026-12-07
 代码基线：7.5 功能线，分支 `feat/netherrack-7.5`
-目标版本：`7.5p11`（测试版，验完再转正式版）
+目标版本：`7.5p12`（测试版，验完再转正式版）
 交接单：https://my.feishu.cn/docx/BTZXdRCt5o4iV5xCIQZcbD7gnMg
 
 本版推翻 v1 的“固定点扫荡 + 普通/多镐 + 镐盒”架构，按你 2026-12-07 的最新口径全部重写。v1 和 p6 的代码只作参考，不再沿用。
@@ -56,7 +56,7 @@
 | `pathing/IPathManager.java` | 新增 `setLavaAvoidance(boolean)` 和 `setFootProtection(boolean)` 默认方法 |
 | `pathing/BaritonePathManager.java` | 实现 `setLavaAvoidance`：备份/设置/恢复 `strictLiquidCheck=true`、`blocksToAvoid` 追加 `Blocks.LAVA`、`avoidance=true`；实现 `setFootProtection`：备份/设置/恢复 `allowDownward=false`；普通模式每次恢复挖掘前重新检查写入；`mineScanDroppedItems` 沿用已有 |
 | `AddonTemplate.java` | 已注册，不动 |
-| `fo/gradle/libs.versions.toml` | `mod-version = "7.5p11"` |
+| `fo/gradle/libs.versions.toml` | `mod-version = "7.5p12"` |
 | `src/test/java/com/fo/addon/` | 删旧固定点/镐盒/多镐测试，补新目标筛选、核爆启动 Y=6、满组门槛、1 tick 存盒、核爆暂停、满包存盒测试 |
 
 ## 四、Y 范围与目标
@@ -113,7 +113,7 @@
   - 在客户端交互距离内。
 - 每 tick 按“核爆间隔”节流（默认 5 tick，照 SlimefunHelper MineBot）；到点才找最近合法目标并 `updateBlockBreakingProgress` 发包。
 - 瞬时破坏一次只挖一个，下一次至少等间隔；非瞬时方块只发一次开始挖掘，挖成空气后再计间隔。
-- 默认不转头；不再清零 `BlockBreakingCooldownEvent`，避免一 tick 连发被服务器当刷包踢出。
+- 默认不转头；照 AutoMineSand 保留 `BlockBreakingCooldownEvent` 清零，否则客户端破坏冷却会在“隔 5 tick 才调用一次”时卡住；真正的发包频率由“核爆间隔”控制。
 - 范围里没有合法目标时：
   1. 搜索半径内（默认 32 格）有下界岩掉落物 → `pickupItems(stack -> stack.getItem() == Items.NETHERRACK)`；
   2. 没有掉落物但有合法下界岩 → `moveTo(最近下界岩, false)`；
@@ -167,7 +167,7 @@ state == MINING
 && 不在修镐/存盒/换盒/清理/放置/拾取
 ```
 
-任何一条不满足，立即停止发核爆包；不再接管 Meteor 的破坏冷却。
+任何一条不满足，立即停止发核爆包；核爆关闭后 Meteor 破坏冷却恢复原样。
 
 ## 八、修镐
 
@@ -319,11 +319,11 @@ JAVA_HOME=/home/user/jdks/jdk-21.0.12.1+1 \
   ./gradlew build -Dorg.gradle.java.home=/home/user/jdks/jdk-21.0.12.1+1
 ```
 
-要求 0 failures / 0 errors；产物 `FO-7.5p11-1.21.11.jar`。
+要求 0 failures / 0 errors；产物 `FO-7.5p12-1.21.11.jar`。
 
 ## 十四、交付
 
-- 版本 `7.5p11`，测试版；只有你明确说“定稿/转正”才去掉 `p11`。
+- 版本 `7.5p12`，测试版；只有你明确说“定稿/转正”才去掉 `p12`。
 - 代码提交到 `feat/netherrack-7.5` 分支，推送 `jialebot6666/FO`。
 - jar 不进仓库，构建后直接交付。
 - 因为设置项大改，升级后要**重置一次“FO 下界岩采集”的模块设置**，否则 Meteor 会读到旧配置。
@@ -341,6 +341,6 @@ JAVA_HOME=/home/user/jdks/jdk-21.0.12.1+1 \
 6. **脚底保护**：核爆过滤玩家脚、头、脚下一格；普通模式用 Baritone `allowDownward=false` 禁止挖脚正下方。
 7. **存盒门槛**：主背包满且至少一整组下界岩才存；少于一组不存。
 8. **1 tick 存放**：所有满组下界岩在同一个 tick 内批量 `QUICK_MOVE`，再等 2 tick 服务端回写。
-9. **核爆防踢**：照 SlimefunHelper MineBot 的 `breakCooldown=5`，两次核爆破坏至少间隔 5 tick；不再把 `BlockBreakingCooldownEvent` 清零，也不再一 tick 连发 30 次。间隔可在“核爆间隔”设置调整，最低 1 tick。
+9. **核爆防踢**：照 AutoMineSand 保留 `BlockBreakingCooldownEvent` 客户端冷却清零，否则“隔 5 tick 才调用一次”会把 `blockBreakingCooldown` 卡住，核爆挖不动；实际破坏频率由“核爆间隔”控制，默认 5 tick 一次，不再一 tick 连发 30 次。间隔最低 1 tick。
 
-实施状态：代码已按本口径重写，p11 构建后再推 GitHub。
+实施状态：代码已按本口径重写，p12 构建后再推 GitHub。
