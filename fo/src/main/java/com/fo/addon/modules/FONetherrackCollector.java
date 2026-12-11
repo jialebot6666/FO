@@ -67,7 +67,7 @@ import java.util.List;
 import java.util.function.Predicate;
 
 /**
- * FO 下界岩采集（7.5p10）。
+ * FO 下界岩采集（7.5p11）。
  *
  * <p>一个模块、一个“核爆挖掘”开关：
  * 开 = 球范围找下界岩，按核爆间隔节流破坏（照 SlimefunHelper 防踢），目标换成下界岩；
@@ -134,7 +134,7 @@ public class FONetherrackCollector extends Module {
 
     private final Setting<Boolean> nuker = sgGeneral.add(new BoolSetting.Builder()
         .name("核爆挖掘")
-        .description("开启：球范围核爆挖下界岩；关闭：Baritone 逐块挖。两个模式共用修镐和存盒。")
+        .description("开启：球范围核爆挖下界岩；关闭：Baritone 逐块挖，不限启动Y。两个模式共用修镐和存盒。")
         .defaultValue(true)
         .onChanged(v -> onNukerModeChanged(v))
         .build());
@@ -304,8 +304,8 @@ public class FONetherrackCollector extends Module {
         }
 
         int feetY = mc.player.getBlockPos().getY();
-        if (!NetherrackTargetLogic.isStartYAllowed(feetY)) {
-            error("只允许在Y=6启动，当前脚所在Y=" + feetY + "，请先到Y=6再开！");
+        if (nuker.get() && !NetherrackTargetLogic.isStartYAllowed(feetY)) {
+            error("核爆只允许在Y=6启动，当前脚所在Y=" + feetY + "，请先到Y=6再开核爆！");
             toggle();
             return;
         }
