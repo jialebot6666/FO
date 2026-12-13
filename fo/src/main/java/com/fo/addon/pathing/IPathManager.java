@@ -61,6 +61,18 @@ public interface IPathManager {
     default void endTunnelTravel() {
     }
 
+    /**
+     * 图内走位模式：只沿已经挖通的通道走，关掉挖掘和放置。
+     *
+     * <p>面与面之间、回走到分支点用。默认空实现（没有寻路后端时由调用方暂停）。
+     */
+    default void beginWalkOnly() {
+    }
+
+    /** 退出图内走位模式，恢复 allowBreak / allowPlace。 */
+    default void endWalkOnly() {
+    }
+
     /** 临时把 vault 加进/移出 Baritone 的不许挖名单。默认空实现。 */
     default void setTunnelSafety(boolean protect) {
     }

@@ -1,0 +1,90 @@
+package com.fo.addon.vault;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 整份施工图纸：从根锚点出发，每一段挖完的落脚点直接当下一段的起点，一次算死。
+ *
+ * <p>预演画格和男中音施工都只读这份图纸，不再各自拿不同起点重新规划，
+ * 蓝框和实际挖出来的通道才对得上。
+ */
+public final class CorridorPlan {
+
+    /**
+     * routes 按 step 下标对齐，可能含 null（这一段规划失败）。
+     * 含 null 时调用方只能退化成现场规划。
+     */
+    public record Plan(List<CorridorGeometry.Route> routes, int startX, int startY, int startZ) {
+
+        public CorridorGeometry.Route route(int index) {
+            if (index < 0 || index >= routes.size()) {
+                return null;
+            }
+            return routes.get(index);
+        }
+
+        public boolean frozen() {
+            return !routes.isEmpty() && !routes.contains(null);
+        }
+
+        public int faceCount() {
+            int n = 0;
+            for (CorridorGeometry.Route r : routes) {
+                if (r != null) {
+                    n += r.faces().size();
+                }
+            }
+            return n;
+        }
+
+        public int skipped() {
+            int n = 0;
+            for (CorridorGeometry.Route r : routes) {
+                if (r == null) {
+                    n++;
+                }
+            }
+            return n;
+        }
+    }
+
+    private CorridorPlan() {
+    }
+
+    /**
+     * 按 DFS 施工顺序串图纸。同一棵树上回到父节点时，父节点的锚点仍是它第一次被到达时的
+     * 落脚点，不跟着玩家当前位置走。
+     */
+    public static Plan plan(List<CorridorNetwork.Node> nodes, List<CorridorNetwork.Step> steps,
+                            int rootIndex, int startX, int startY, int startZ) {
+        List<CorridorGeometry.Route> routes = new ArrayList<>(steps.size());
+        if (rootIndex < 0 || rootIndex >= nodes.size()) {
+            return new Plan(routes, startX, startY, startZ);
+        }
+
+        Map<Integer, int[]> anchors = new HashMap<>();
+        anchors.put(rootIndex, new int[]{startX, startY, startZ});
+
+        for (CorridorNetwork.Step step : steps) {
+            int[] from = anchors.get(step.from());
+            if (step.to() < 0 || step.to() >= nodes.size()) {
+                routes.add(null);
+                continue;
+            }
+            CorridorNetwork.Node target = nodes.get(step.to());
+            CorridorGeometry.Route route = from == null ? null
+                : CorridorGeometry.planRoute(from[0], from[1], from[2],
+                    target.x(), target.y(), target.z());
+            if (route == null || route.faces().isEmpty()) {
+                routes.add(null);
+                continue;
+            }
+            routes.add(route);
+            anchors.put(step.to(), route.exitStand());
+        }
+        return new Plan(routes, startX, startY, startZ);
+    }
+}

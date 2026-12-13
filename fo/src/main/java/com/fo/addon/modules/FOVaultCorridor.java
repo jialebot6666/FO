@@ -9,6 +9,7 @@ import com.fo.addon.utils.VaultPreviewLogic;
 import com.fo.addon.vault.CorridorDigger;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
+import com.fo.addon.vault.CorridorPlan;
 import com.fo.addon.vault.TrialChamberVaultPredictor;
 import com.fo.addon.vault.VaultCorridorStore;
 import com.fo.addon.vault.VaultGuardLogic;
@@ -305,6 +306,15 @@ public class FOVaultCorridor extends Module {
     private CorridorNetwork.Node targetNode;
     private Object routeDimension;
 
+    /**
+     * 预演时一次算死的整份图纸，按 stepIndex 对齐；施工只照它挖，不再按玩家位置重算。
+     * 元素可能是 null（这一段规划失败），那时会退化成现场规划并置 planFrozen=false。
+     */
+    private final List<CorridorGeometry.Route> plannedRoutes = new ArrayList<>();
+    /** 图纸第一段的起点（预演时定死，施工沿用）。 */
+    private BlockPos planAnchor;
+    private boolean planFrozen;
+
     private BlockPos travelGoal;
     private int travelTicks;
     private BlockPos positionGoal;
@@ -320,6 +330,7 @@ public class FOVaultCorridor extends Module {
     private boolean renderReady;
     private boolean startedOnce;
     private boolean tunnelTravel;
+    private boolean walkOnly;
     private boolean pendingDisable;
     private long lastPauseNoticeMs;
     private String manualReason = "";
@@ -344,7 +355,9 @@ public class FOVaultCorridor extends Module {
         PathManagers.get().stopBuilding();
         PathManagers.get().stop();
         PathManagers.get().endTunnelTravel();
+        PathManagers.get().endWalkOnly();
         tunnelTravel = false;
+        walkOnly = false;
         predictToken++;
         predictFuture = null;
         store.saveIfDirty();
@@ -425,11 +438,16 @@ public class FOVaultCorridor extends Module {
         previewFloors.clear();
         previewTunnels.clear();
         previewKeys.clear();
+        plannedRoutes.clear();
+        planAnchor = null;
+        planFrozen = false;
         networkBuilt = false;
         renderReady = false;
         startedOnce = false;
         tunnelTravel = false;
+        walkOnly = false;
         PathManagers.get().endTunnelTravel();
+        PathManagers.get().endWalkOnly();
         rootMarked = false;
         predictedNotified = 0;
         travelGoal = null;
@@ -635,7 +653,7 @@ public class FOVaultCorridor extends Module {
         repositionForFace = true;
         returning = false;
         stage = Stage.POSITION;
-        if (!travelTo(positionGoal, true)) return;
+        if (!travelWalk(positionGoal)) return;
         info("回到当前面挖掘位 (%d,%d,%d)。", positionGoal.getX(), positionGoal.getY(), positionGoal.getZ());
     }
 
@@ -648,7 +666,9 @@ public class FOVaultCorridor extends Module {
         PathManagers.get().stopBuilding();
         PathManagers.get().stop();
         PathManagers.get().endTunnelTravel();
+        PathManagers.get().endWalkOnly();
         tunnelTravel = false;
+        walkOnly = false;
         stage = Stage.PAUSED;
         lastPauseNoticeMs = System.currentTimeMillis();
         info("暂停：%s。处理完点「继续」。", manualReason);
@@ -962,27 +982,45 @@ public class FOVaultCorridor extends Module {
 
     // ==================== 预演绘制 ====================
 
+    /**
+     * 预演就是施工图纸：从根锚点开始，每段挖完的落脚点（{@link CorridorGeometry.Route#exitStand()}）
+     * 直接给下一段当起点，全部一次算死存进 {@link #plannedRoutes}。
+     *
+     * <p>男中音施工只读这份图纸，不再拿玩家站位重新规划，蓝框和实际挖的格才对得上。
+     */
     private void buildPreview() {
         previewFloors.clear();
         previewTunnels.clear();
         previewKeys.clear();
-        int totalFaces = 0;
-        int skipped = 0;
-        for (CorridorNetwork.Step step : steps) {
-            CorridorNetwork.Node a = nodes.get(step.from());
-            CorridorNetwork.Node b = nodes.get(step.to());
-            CorridorGeometry.Route r = CorridorGeometry.planRoute(a.x(), a.y(), a.z(), b.x(), b.y(), b.z());
-            if (r == null || r.faces().isEmpty()) {
-                skipped++;
+        plannedRoutes.clear();
+        planFrozen = false;
+        planAnchor = null;
+        if (rootIndex < 0 || rootIndex >= nodes.size()) {
+            return;
+        }
+
+        CorridorNetwork.Node root = nodes.get(rootIndex);
+        planAnchor = choosePlanAnchor(root);
+        if (planAnchor == null) {
+            info("预先渲染：起点区块还没加载，等走到附近点「开始」时再定图纸。");
+            return;
+        }
+
+        CorridorPlan.Plan plan = CorridorPlan.plan(nodes, steps, rootIndex,
+            planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
+        plannedRoutes.addAll(plan.routes());
+        planFrozen = plan.frozen();
+        int totalFaces = plan.faceCount();
+        int skipped = plan.skipped();
+        for (CorridorGeometry.Route r : plan.routes()) {
+            if (r == null) {
                 continue;
             }
-            totalFaces += r.faces().size();
             for (CorridorGeometry.Face face : r.faces()) {
                 addFaceBoxes(face);
             }
-            addJoint(a);
-            addJoint(b);
         }
+
         if (totalFaces > 0) {
             int floorCount = totalFaces * 3;
             int digCount = totalFaces * 6;
@@ -994,38 +1032,34 @@ public class FOVaultCorridor extends Module {
         }
     }
 
-    private void addFaceBoxes(CorridorGeometry.Face face) {
-        int x1;
-        int x2;
-        int z1;
-        int z2;
-        if (face.axis() == CorridorGeometry.Axis.X) {
-            x1 = face.plane();
-            x2 = face.plane() + 1;
-            z1 = face.center() - 1;
-            z2 = face.center() + 2;
-        } else {
-            z1 = face.plane();
-            z2 = face.plane() + 1;
-            x1 = face.center() - 1;
-            x2 = face.center() + 2;
+    /**
+     * 图纸起点：优先用宝库旁边的真实落脚点；区块没加载/找不到空位时退回玩家脚下，
+     * 保证它一定是个能站人的格子，而不是嵌在墙里的宝库方块。
+     */
+    private BlockPos choosePlanAnchor(CorridorNetwork.Node root) {
+        if (mc.world == null) {
+            return null;
         }
-        addFloorBox(x1, face.footY() - 1, z1, x2, face.footY(), z2);
-        addTunnelBox(x1, face.footY(), z1, x2, face.footY() + 2, z2);
-        // 脚底这一排也画出来：下台阶/开放空间靠它给新地板当侧向支撑。
-        int back = face.plane() - face.dir();
-        if (face.axis() == CorridorGeometry.Axis.X) {
-            addFloorBox(back, face.footY() - 1, z1, back + 1, face.footY(), z2);
-        } else {
-            addFloorBox(x1, face.footY() - 1, back, x2, face.footY(), back + 1);
+        BlockPos center = new BlockPos(root.x(), root.y(), root.z());
+        if (!mc.world.getChunkManager().isChunkLoaded(center.getX() >> 4, center.getZ() >> 4)) {
+            return null;
         }
+        BlockPos stand = safeStandNear(center);
+        if (!stand.equals(center)) {
+            return stand;
+        }
+        return mc.player == null ? null : mc.player.getBlockPos();
     }
 
-    private void addJoint(CorridorNetwork.Node node) {
-        addFloorBox(node.x() - 1, node.y() - 1, node.z() - 1,
-            node.x() + 2, node.y(), node.z() + 2);
-        addTunnelBox(node.x() - 1, node.y(), node.z() - 1,
-            node.x() + 2, node.y() + 2, node.z() + 2);
+    /** 画一个面：方框来自 {@link VaultPreviewLogic#faceBoxes}，和 Builder 要挖的格同一套。 */
+    private void addFaceBoxes(CorridorGeometry.Face face) {
+        for (VaultPreviewLogic.Box box : VaultPreviewLogic.faceBoxes(face)) {
+            if (box.floor()) {
+                addFloorBox(box.x1(), box.y1(), box.z1(), box.x2(), box.y2(), box.z2());
+            } else {
+                addTunnelBox(box.x1(), box.y1(), box.z1(), box.x2(), box.y2(), box.z2());
+            }
+        }
     }
 
     private void addFloorBox(int x1, int y1, int z1, int x2, int y2, int z2) {
@@ -1104,7 +1138,13 @@ public class FOVaultCorridor extends Module {
             return;
         }
         CorridorNetwork.Node root = nodes.get(rootIndex);
-        travelGoal = safeStandNear(new BlockPos(root.x(), root.y(), root.z()));
+        if (!planFrozen) {
+            // 起点区块可能这会儿才加载好：按同一套规则重算一次图纸（预演格和施工格一起换）。
+            buildPreview();
+        }
+        // 走预演定死的同一个锚点，不再每次重新挑落脚点，否则第一段就从别处起算。
+        travelGoal = planAnchor != null ? planAnchor
+            : safeStandNear(new BlockPos(root.x(), root.y(), root.z()));
         travelTicks = 0;
         startedOnce = true;
         if (mc.player.getBlockPos().getSquaredDistance(travelGoal) <= 9.0) {
@@ -1183,23 +1223,34 @@ public class FOVaultCorridor extends Module {
     private void stopTravel() {
         PathManagers.get().stop();
         PathManagers.get().endTunnelTravel();
+        PathManagers.get().endWalkOnly();
         tunnelTravel = false;
+        walkOnly = false;
     }
 
-    /** 去某个站位：允许男中音挖、放、垫脚，到了立刻恢复设置。 */
-    private boolean travelTo(BlockPos goal, boolean precise) {
+    /**
+     * 图内走位：只沿已经挖好的通道走，不挖不放。
+     *
+     * <p>面与面之间、回走到分支点都该这么走。以前这里开的是隧道模式（allowBreak/allowPlace
+     * 全开），男中音为了到位会自己开路，挖到蓝框外面去，看起来就像"没按预演施工"。
+     */
+    private boolean travelWalk(BlockPos goal) {
         if (!PathManagers.get().isAvailable()) {
-            pauseManual("没有检测到男中音，走位需要挖掘/垫脚寻路");
+            pauseManual("没有检测到男中音，图内走位也需要它");
             return false;
         }
-        PathManagers.get().beginTunnelTravel();
-        tunnelTravel = true;
-        if (precise) {
-            PathManagers.get().moveToPrecise(goal);
-        } else {
-            PathManagers.get().moveToNear(goal, 1);
-        }
+        PathManagers.get().beginWalkOnly();
+        walkOnly = true;
+        PathManagers.get().moveToPrecise(goal);
         return true;
+    }
+
+    /** 取预演算好的图纸；没有就返回 null，由调用方决定退化方案。 */
+    private CorridorGeometry.Route plannedRoute(int index) {
+        if (index < 0 || index >= plannedRoutes.size()) {
+            return null;
+        }
+        return plannedRoutes.get(index);
     }
 
     private void beginEdge() {
@@ -1213,11 +1264,17 @@ public class FOVaultCorridor extends Module {
         }
         CorridorNetwork.Step step = steps.get(stepIndex);
         if (currentNode != -1 && step.from() != currentNode) {
-            CorridorNetwork.Node back = nodes.get(step.from());
+            // 回走到分支点：沿已经挖通的通道退回去，只走不挖不放。
+            CorridorGeometry.Route back = plannedRoute(stepIndex);
+            if (back == null || back.faces().isEmpty()) {
+                pauseManual("回到第 " + (stepIndex + 1) + " 段起点：这一段没有可用图纸");
+                return;
+            }
             returning = true;
-            positionGoal = new BlockPos(back.x(), back.y(), back.z());
+            int[] stand = CorridorGeometry.standPos(back.faces().get(0));
+            positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
             positionTicks = 0;
-            if (!travelTo(positionGoal, false)) return;
+            if (!travelWalk(positionGoal)) return;
             stage = Stage.POSITION;
             return;
         }
@@ -1227,15 +1284,22 @@ public class FOVaultCorridor extends Module {
             pauseManual(gateReason());
             return;
         }
-        BlockPos start = mc.player.getBlockPos();
-        CorridorGeometry.Route planned = CorridorGeometry.planRoute(start.getX(), start.getY(), start.getZ(),
-            target.x(), target.y(), target.z());
+        CorridorGeometry.Route planned = plannedRoute(stepIndex);
         if (planned == null) {
-            targetNode = target;
-            route = null;
-            faces = new ArrayList<>();
-            pauseManual("这一段规划失败（同 XZ 垂差等极端情况），请手动挖通/换站位后点「继续」");
-            return;
+            // 图纸缺失（预演就规划失败）：只能按现场站位补一张，从这一段起不再是严格照图。
+            BlockPos start = mc.player.getBlockPos();
+            planned = CorridorGeometry.planRoute(start.getX(), start.getY(), start.getZ(),
+                target.x(), target.y(), target.z());
+            if (planned == null) {
+                targetNode = target;
+                route = null;
+                faces = new ArrayList<>();
+                pauseManual("这一段规划失败（同 XZ 垂差等极端情况），请手动挖通/换站位后点「继续」");
+                return;
+            }
+            planFrozen = false;
+            info("第 %d 段没有预演图纸，改为按现站位规划；后面的段会跟着现场站位走，不再严格贴蓝框。",
+                stepIndex + 1);
         }
         if (planned.faces().isEmpty()) {
             markConnected(target);
@@ -1256,7 +1320,7 @@ public class FOVaultCorridor extends Module {
         positionTicks = 0;
         int[] stand = CorridorGeometry.standPos(faces.get(0));
         positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
-        if (!travelTo(positionGoal, false)) return;
+        if (!travelWalk(positionGoal)) return;
         info("第 %d/%d 段：→ (%d,%d,%d)，%d 面。", stepIndex + 1, steps.size(),
             target.x(), target.y(), target.z(), faces.size());
     }
@@ -1321,7 +1385,7 @@ public class FOVaultCorridor extends Module {
             positionGoal = goal;
             positionTicks = 0;
             stage = Stage.POSITION;
-            if (!travelTo(goal, true)) return;
+            if (!travelWalk(goal)) return;
             return;
         }
         if (useBaritone.get()) {
@@ -1368,7 +1432,7 @@ public class FOVaultCorridor extends Module {
                 positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
                 positionTicks = 0;
                 stage = Stage.POSITION;
-                if (!travelTo(positionGoal, true)) return;
+                if (!travelWalk(positionGoal)) return;
             }
             case FACE_DONE -> {
                 CorridorGeometry.Face face = faces.get(faceIndex);

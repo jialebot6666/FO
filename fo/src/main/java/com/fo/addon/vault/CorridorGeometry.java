@@ -80,6 +80,18 @@ public final class CorridorGeometry {
         public Face lastFace() {
             return faces.isEmpty() ? null : faces.get(faces.size() - 1);
         }
+
+        /**
+         * 这一段挖完、玩家实际落脚的那一格：下一段必须从这格continue，预演和施工共用，
+         * 避免各自拿不同锚点把通道算歪。没有面时原地不动。
+         */
+        public int[] exitStand() {
+            Face last = lastFace();
+            if (last == null) {
+                return new int[]{startX(), startY(), startZ()};
+            }
+            return CorridorGeometry.exitStand(last);
+        }
     }
 
     private CorridorGeometry() {
@@ -426,6 +438,20 @@ public final class CorridorGeometry {
         int x = face.axis() == Axis.X ? along : face.center();
         int z = face.axis() == Axis.X ? face.center() : along;
         return new int[]{x, face.standY(), z};
+    }
+
+    /**
+     * 一面挖完后的实际落点：沿轴退一格，横向中列，脚在新的地板层。
+     *
+     * <p>和 {@link #standPos(Face)} 的区别只在 y：上台阶要跳进去、下台阶会掉进去，
+     * 玩家最后都站在新地板 {@code footY} 上，不是开挖前的 {@code standY}。
+     * 下一段从这里起算，预演和施工才对得上。
+     */
+    public static int[] exitStand(Face face) {
+        int along = face.plane() - face.dir();
+        int x = face.axis() == Axis.X ? along : face.center();
+        int z = face.axis() == Axis.X ? face.center() : along;
+        return new int[]{x, face.footY(), z};
     }
 
     /** 上一面的中列坐标（玩家应站的那一列）。 */

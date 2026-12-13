@@ -327,6 +327,58 @@ public class BaritonePathManager implements IPathManager {
         }
     }
 
+    // ---- 图内走位：只走不挖不放（allowBreak / allowPlace 全关）----
+    private final Map<String, Object[]> walkBackup = new LinkedHashMap<>();
+    private boolean walkActive;
+
+    @Override
+    public void beginWalkOnly() {
+        if (walkActive) {
+            return;
+        }
+        walkActive = true;
+        try {
+            Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+            Object settings = api.getMethod("getSettings").invoke(null);
+            for (String name : new String[]{"allowBreak", "allowPlace",
+                "allowPlaceInFluidsSource", "allowPlaceInFluidsFlow"}) {
+                backupWalkSetting(settings, name);
+                setSettingValue(settings, name, Boolean.FALSE);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void endWalkOnly() {
+        for (Object[] entry : walkBackup.values()) {
+            try {
+                Object settingObj = entry[0];
+                Object oldValue = entry[1];
+                java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+                vf.set(settingObj, oldValue);
+            } catch (Exception ignored) {
+            }
+        }
+        walkBackup.clear();
+        walkActive = false;
+    }
+
+    private void backupWalkSetting(Object settings, String fieldName) {
+        if (walkBackup.containsKey(fieldName)) {
+            return;
+        }
+        try {
+            Object settingObj = getSettingObject(settings, fieldName);
+            if (settingObj == null) {
+                return;
+            }
+            java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+            walkBackup.put(fieldName, new Object[]{settingObj, vf.get(settingObj)});
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override
     public void setTunnelSafety(boolean protect) {
         try {
