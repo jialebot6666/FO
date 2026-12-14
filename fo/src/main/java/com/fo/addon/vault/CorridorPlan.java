@@ -55,8 +55,8 @@ public final class CorridorPlan {
     }
 
     /**
-     * 按 DFS 施工顺序串图纸。同一棵树上回到父节点时，父节点的锚点仍是它第一次被到达时的
-     * 落脚点，不跟着玩家当前位置走。
+     * 按施工顺序串图纸。链式组网下 from 永远是上一步的 to，所以就是一条单向接力；
+     * 每段的锚点仍是它第一次被算出来时的落脚点，不跟着玩家当前位置走。
      */
     public static Plan plan(List<CorridorNetwork.Node> nodes, List<CorridorNetwork.Step> steps,
                             int rootIndex, int startX, int startY, int startZ) {

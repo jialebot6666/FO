@@ -294,7 +294,6 @@ public class FOVaultCorridor extends Module {
 
     private Stage stage = Stage.SCANNING;
     private List<CorridorNetwork.Node> nodes = new ArrayList<>();
-    private List<CorridorNetwork.Edge> edges = new ArrayList<>();
     private List<CorridorNetwork.Step> steps = new ArrayList<>();
     private int rootIndex = -1;
     private int stepIndex;
@@ -320,7 +319,6 @@ public class FOVaultCorridor extends Module {
     private BlockPos positionGoal;
     private int positionTicks;
     private int buildTicks;
-    private boolean returning;
     private boolean repositionForFace;
 
     private final List<double[]> previewFloors = new ArrayList<>();
@@ -425,7 +423,6 @@ public class FOVaultCorridor extends Module {
 
     private void resetNetwork() {
         nodes = new ArrayList<>();
-        edges = new ArrayList<>();
         steps = new ArrayList<>();
         rootIndex = -1;
         stepIndex = 0;
@@ -455,7 +452,6 @@ public class FOVaultCorridor extends Module {
         positionGoal = null;
         positionTicks = 0;
         buildTicks = 0;
-        returning = false;
         digger.stop();
         PathManagers.get().stopBuilding();
     }
@@ -651,7 +647,6 @@ public class FOVaultCorridor extends Module {
         positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
         positionTicks = 0;
         repositionForFace = true;
-        returning = false;
         stage = Stage.POSITION;
         if (!travelWalk(positionGoal)) return;
         info("回到当前面挖掘位 (%d,%d,%d)。", positionGoal.getX(), positionGoal.getY(), positionGoal.getZ());
@@ -937,15 +932,14 @@ public class FOVaultCorridor extends Module {
             return;
         }
 
-        edges = CorridorNetwork.mst(nodes, this::edgeWeight);
-        rootIndex = CorridorNetwork.chooseRoot(nodes, edges,
+        rootIndex = CorridorNetwork.chooseChainRoot(nodes,
             mc.player.getBlockX(), mc.player.getBlockZ());
         if (rootIndex < 0) {
             info("组网失败：没有可用起点。");
             stage = Stage.DONE;
             return;
         }
-        steps = CorridorNetwork.dfsOrder(nodes, edges, rootIndex);
+        steps = CorridorNetwork.chainOrder(nodes, this::edgeWeight, rootIndex);
         CorridorNetwork.Node root = nodes.get(rootIndex);
         if (steps.isEmpty()) {
             markConnected(root);
@@ -958,7 +952,7 @@ public class FOVaultCorridor extends Module {
         stage = Stage.READY;
 
         renderReady = true;
-        info("组网：%d 个宝库（预测 %d）、%d 条边；起点 %d,%d,%d。",
+        info("组网：%d 个宝库（预测 %d）、一条链 %d 段；起点 %d,%d,%d。",
             nodes.size(), predicted.size(), steps.size(), root.x(), root.y(), root.z());
         info("渲染完成：点「开始」出发；预先渲染只影响蓝色规划线，不影响宝库显示。");
     }
@@ -1263,22 +1257,6 @@ public class FOVaultCorridor extends Module {
             rootMarked = true;
         }
         CorridorNetwork.Step step = steps.get(stepIndex);
-        if (currentNode != -1 && step.from() != currentNode) {
-            // 回走到分支点：沿已经挖通的通道退回去，只走不挖不放。
-            CorridorGeometry.Route back = plannedRoute(stepIndex);
-            if (back == null || back.faces().isEmpty()) {
-                pauseManual("回到第 " + (stepIndex + 1) + " 段起点：这一段没有可用图纸");
-                return;
-            }
-            returning = true;
-            int[] stand = CorridorGeometry.standPos(back.faces().get(0));
-            positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
-            positionTicks = 0;
-            if (!travelWalk(positionGoal)) return;
-            stage = Stage.POSITION;
-            return;
-        }
-
         CorridorNetwork.Node target = nodes.get(step.to());
         if (!gateOk()) {
             pauseManual(gateReason());
@@ -1314,7 +1292,6 @@ public class FOVaultCorridor extends Module {
         routeDimension = mc.world.getRegistryKey();
         faces = planned.faces();
         faceIndex = 0;
-        returning = false;
         repositionForFace = false;
         stage = Stage.POSITION;
         positionTicks = 0;
@@ -1355,12 +1332,6 @@ public class FOVaultCorridor extends Module {
     private void onPositionReached() {
         PathManagers.get().endTunnelTravel();
         tunnelTravel = false;
-        if (returning) {
-            returning = false;
-            currentNode = steps.get(stepIndex).from();
-            beginEdge();
-            return;
-        }
         if (repositionForFace) {
             repositionForFace = false;
             startFace();
@@ -1594,9 +1565,12 @@ public class FOVaultCorridor extends Module {
                 left++;
             }
         }
-        info("收工：已连 %d 个宝库，放弃 %d 个%s。",
+        String back = planAnchor != null
+            ? "；通道是通的，可原路走回起点 (" + planAnchor.getX() + "," + planAnchor.getY() + "," + planAnchor.getZ() + ")"
+            : "";
+        info("收工：已连 %d 个宝库，放弃 %d 个%s%s。",
             store.connectedCount(scope), store.abandonedCount(scope),
-            left > 0 ? "；还有 " + left + " 个预测宝库在未加载区块，走近后重开可继续" : "");
+            left > 0 ? "；还有 " + left + " 个预测宝库在未加载区块，走近后重开可继续" : "", back);
         stage = Stage.DONE;
         pendingDisable = true;
         digger.stop();
