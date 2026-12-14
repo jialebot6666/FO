@@ -97,11 +97,28 @@ public interface IPathManager {
     /** 挖掘进程是否正在工作（IMineProcess.isActive） */
     boolean isMining();
 
+    /** 一面施工的结果：区分「真没做成」和「这面本来就通了」，后者不能退回自写挖掘器。 */
+    enum BuildOutcome {
+        /** 已交给男中音开工。 */
+        STARTED,
+        /** 过滤后没有需要改动的格（整面都是空气），这一面直接算完成。 */
+        NOTHING_TO_DO,
+        /** 后端不支持或启动失败。 */
+        FAILED
+    }
+
     /**
      * 用男中音的 BuilderProcess 施工一面：3×2 通道挖空、脚下和脚底后方铺地板。
-     * 返回 true 表示已启动；false 表示后端不支持或没有可做的格。
      */
-    default boolean buildFace(CorridorGeometry.Face face, String floorBlockId) {
+    default BuildOutcome buildFace(CorridorGeometry.Face face, String floorBlockId) {
+        return BuildOutcome.FAILED;
+    }
+
+    /**
+     * 清理宝库周围 26 邻格里能挖的方块（蜡烛、花盆、灯笼、铜格栅等）。
+     * 宝库本体、容器、刷怪笼、基岩、屏障仍然不挖。返回 true 表示已提交施工。
+     */
+    default boolean buildCleanupAround(int vaultX, int vaultY, int vaultZ) {
         return false;
     }
 

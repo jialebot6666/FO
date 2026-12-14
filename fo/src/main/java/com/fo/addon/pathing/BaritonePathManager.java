@@ -1,6 +1,7 @@
 package com.fo.addon.pathing;
 
 import com.fo.addon.vault.BaritoneBuildPlan;
+import com.fo.addon.pathing.IPathManager.BuildOutcome;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.VaultGuardLogic;
 import net.minecraft.block.Block;
@@ -490,31 +491,81 @@ public class BaritonePathManager implements IPathManager {
     // ==================== 男中音 BuilderProcess 施工 ====================
 
     @Override
-    public boolean buildFace(CorridorGeometry.Face face, String floorBlockId) {
+    public BuildOutcome buildFace(CorridorGeometry.Face face, String floorBlockId) {
         if (builderProcess == null || builderBuildM == null || schematicClass == null) {
-            return false;
+            return BuildOutcome.FAILED;
         }
         MinecraftClient mc = MinecraftClient.getInstance();
         ClientWorld world = mc.world;
         if (world == null) {
-            return false;
+            return BuildOutcome.FAILED;
         }
         BlockState floorState = floorState(floorBlockId);
         if (floorState == null) {
-            return false;
+            return BuildOutcome.FAILED;
         }
 
         Map<Long, BlockState> targets = new LinkedHashMap<>();
-        int[] bounds = {Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE,
-            Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
+        int[] bounds = newBounds();
         for (BaritoneBuildPlan.Cell cell : BaritoneBuildPlan.faceCells(face)) {
             addBuildTarget(targets, bounds, world, new BlockPos(cell.x(), cell.y(), cell.z()),
                 cell.floor() ? floorState : Blocks.AIR.getDefaultState());
         }
 
         if (targets.isEmpty()) {
+            // 整面都是空气：这一面本来就通了，交给调用方直接算完成，别退回自写挖掘器。
+            return BuildOutcome.NOTHING_TO_DO;
+        }
+        return submitBuild(targets, bounds, "FO盾构面") ? BuildOutcome.STARTED : BuildOutcome.FAILED;
+    }
+
+    /**
+     * 清理宝库周围 26 邻格：蜡烛、花盆、灯笼、陶罐、铜格栅全部挖掉，
+     * 宝库本体、容器、刷怪笼、基岩、屏障照旧不动。
+     */
+    @Override
+    public boolean buildCleanupAround(int vaultX, int vaultY, int vaultZ) {
+        if (builderProcess == null || builderBuildM == null || schematicClass == null) {
             return false;
         }
+        ClientWorld world = MinecraftClient.getInstance().world;
+        if (world == null) {
+            return false;
+        }
+        Map<Long, BlockState> targets = new LinkedHashMap<>();
+        int[] bounds = newBounds();
+        BlockState air = Blocks.AIR.getDefaultState();
+        for (int[] o : com.fo.addon.utils.VaultNeighborClean.offsets()) {
+            BlockPos pos = new BlockPos(vaultX + o[0], vaultY + o[1], vaultZ + o[2]);
+            BlockState current = world.getBlockState(pos);
+            String id = Registries.BLOCK.getId(current.getBlock()).toString();
+            if (!com.fo.addon.utils.VaultNeighborClean.shouldDig(
+                current.getBlock() instanceof VaultBlock,
+                VaultGuardLogic.isForbiddenBlock(id),
+                current.isAir())) {
+                continue;
+            }
+            targets.put(pos.asLong(), air);
+            bounds[0] = Math.min(bounds[0], pos.getX());
+            bounds[1] = Math.min(bounds[1], pos.getY());
+            bounds[2] = Math.min(bounds[2], pos.getZ());
+            bounds[3] = Math.max(bounds[3], pos.getX());
+            bounds[4] = Math.max(bounds[4], pos.getY());
+            bounds[5] = Math.max(bounds[5], pos.getZ());
+        }
+        if (targets.isEmpty()) {
+            return false;
+        }
+        return submitBuild(targets, bounds, "FO清边");
+    }
+
+    private int[] newBounds() {
+        return new int[]{Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE,
+            Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MIN_VALUE};
+    }
+
+    /** 把一批目标格按包围盒做成 schematic 交给 Builder。 */
+    private boolean submitBuild(Map<Long, BlockState> targets, int[] bounds, String name) {
         int width = bounds[3] - bounds[0] + 1;
         int height = bounds[4] - bounds[1] + 1;
         int length = bounds[5] - bounds[2] + 1;
@@ -524,7 +575,7 @@ public class BaritonePathManager implements IPathManager {
         BlockPos origin = new BlockPos(bounds[0], bounds[1], bounds[2]);
         Object schematic = makeFaceSchematic(width, height, length, targets, origin);
         try {
-            builderBuildM.invoke(builderProcess, "FO盾构面", schematic, origin);
+            builderBuildM.invoke(builderProcess, name, schematic, origin);
             building = true;
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {

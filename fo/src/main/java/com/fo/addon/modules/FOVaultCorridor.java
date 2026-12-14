@@ -3,6 +3,7 @@ package com.fo.addon.modules;
 import com.fo.addon.AddonTemplate;
 import com.fo.addon.ancient.core.AncientSearchLogic;
 import com.fo.addon.ancient.core.AncientSeedStore;
+import com.fo.addon.pathing.IPathManager;
 import com.fo.addon.pathing.PathManagers;
 import com.fo.addon.utils.VaultEspLogic;
 import com.fo.addon.utils.VaultPreviewLogic;
@@ -67,7 +68,7 @@ import java.util.concurrent.CompletableFuture;
 public class FOVaultCorridor extends Module {
 
     private enum Stage {
-        SCANNING, READY, TRAVEL, POSITION, DIG, BUILD, PAUSED, DONE
+        SCANNING, READY, TRAVEL, POSITION, DIG, BUILD, CLEAN, PAUSED, DONE
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -133,6 +134,12 @@ public class FOVaultCorridor extends Module {
         .name("地板方块")
         .description("铺地板用的方块 id，必须是完整方块，默认海晶灯。")
         .defaultValue("minecraft:sea_lantern")
+        .build());
+
+    private final Setting<Boolean> cleanAround = sgDig.add(new BoolSetting.Builder()
+        .name("清理宝库周围")
+        .description("每段挖到宝库后，把 26 邻格里的蜡烛、花盆、灯笼、铜格栅等全部挖掉；宝库本体和容器不动。")
+        .defaultValue(true)
         .build());
 
     private final Setting<Boolean> useBaritone = sgDig.add(new BoolSetting.Builder()
@@ -241,16 +248,42 @@ public class FOVaultCorridor extends Module {
         .defaultValue(new SettingColor(255, 70, 70, 220))
         .build());
 
+    private final Setting<Boolean> renderVault = sgRender.add(new BoolSetting.Builder()
+        .name("渲染宝库")
+        .description("把所有宝库画成实心方块；关掉只隐藏方块，不影响扫描和施工。")
+        .defaultValue(true)
+        .build());
+
+    private final Setting<Boolean> renderRoute = sgRender.add(new BoolSetting.Builder()
+        .name("渲染路线")
+        .description("画 3 宽 2 高通道轮廓。默认关，免得整片看花眼。")
+        .defaultValue(false)
+        .build());
+
     private final Setting<SettingColor> routeColor = sgRender.add(new ColorSetting.Builder()
         .name("路线颜色")
-        .description("预先渲染的 3 宽 2 高通道轮廓。")
-        .defaultValue(new SettingColor(80, 220, 255, 230))
+        .description("预先渲染的 3 宽 2 高通道轮廓颜色。")
+        .defaultValue(new SettingColor(255, 255, 255, 230))
+        .visible(renderRoute::get)
+        .build());
+
+    private final Setting<Boolean> renderFace = sgRender.add(new BoolSetting.Builder()
+        .name("渲染当前面")
+        .description("把正在挖的那一面 3×2 方块画成白框。")
+        .defaultValue(true)
+        .build());
+
+    private final Setting<Boolean> renderFloor = sgRender.add(new BoolSetting.Builder()
+        .name("渲染地板")
+        .description("画 3 格宽的海晶灯地板带。默认开，这是判断路线走向的主要参照。")
+        .defaultValue(true)
         .build());
 
     private final Setting<SettingColor> floorColor = sgRender.add(new ColorSetting.Builder()
         .name("地板颜色")
         .description("预先渲染画的 3 格宽海晶灯地板带。")
         .defaultValue(new SettingColor(0, 160, 255, 120))
+        .visible(renderFloor::get)
         .build());
 
     private final Setting<SettingColor> faceColor = sgRender.add(new ColorSetting.Builder()
@@ -320,6 +353,8 @@ public class FOVaultCorridor extends Module {
     private int positionTicks;
     private int buildTicks;
     private boolean repositionForFace;
+    private boolean cleanedEdge;
+    private int cleanTicks;
 
     private final List<double[]> previewFloors = new ArrayList<>();
     private final List<double[]> previewTunnels = new ArrayList<>();
@@ -427,6 +462,8 @@ public class FOVaultCorridor extends Module {
         rootIndex = -1;
         stepIndex = 0;
         currentNode = -1;
+        cleanedEdge = false;
+        cleanTicks = 0;
         route = null;
         faces = new ArrayList<>();
         faceIndex = 0;
@@ -496,6 +533,7 @@ public class FOVaultCorridor extends Module {
             case POSITION -> tickPosition();
             case DIG -> tickDig();
             case BUILD -> tickBuild();
+            case CLEAN -> tickClean();
             case PAUSED -> {
                 if (System.currentTimeMillis() - lastPauseNoticeMs > 5000) {
                     lastPauseNoticeMs = System.currentTimeMillis();
@@ -617,6 +655,13 @@ public class FOVaultCorridor extends Module {
 
     private void resumeManual() {
         manualReason = "";
+        if (cleanedEdge) {
+            // 清理宝库周围时被暂停：剩下的不挖了，直接推进到下一段。
+            cleanedEdge = false;
+            PathManagers.get().stopBuilding();
+            advanceEdge();
+            return;
+        }
         if (route != null && !faces.isEmpty() && faceIndex >= 0 && faceIndex < faces.size()) {
             if (!gateOk()) {
                 pauseManual(gateReason());
@@ -1228,6 +1273,23 @@ public class FOVaultCorridor extends Module {
      * <p>面与面之间、回走到分支点都该这么走。以前这里开的是隧道模式（allowBreak/allowPlace
      * 全开），男中音为了到位会自己开路，挖到蓝框外面去，看起来就像"没按预演施工"。
      */
+    /**
+     * 去新一段的起点：允许挖、放、垫脚。
+     *
+     * <p>起点旁边常常有蜡烛、铜格栅之类的装饰，只走不挖根本过不去，男中音会一直卡着。
+     * 段内面与面之间已经挖通，才用 {@link #travelWalk(BlockPos)} 的只走不挖。
+     */
+    private boolean travelTunnel(BlockPos goal) {
+        if (!PathManagers.get().isAvailable()) {
+            pauseManual("没有检测到男中音，走到起点也需要它");
+            return false;
+        }
+        PathManagers.get().beginTunnelTravel();
+        tunnelTravel = true;
+        PathManagers.get().moveToPrecise(goal);
+        return true;
+    }
+
     private boolean travelWalk(BlockPos goal) {
         if (!PathManagers.get().isAvailable()) {
             pauseManual("没有检测到男中音，图内走位也需要它");
@@ -1297,7 +1359,7 @@ public class FOVaultCorridor extends Module {
         positionTicks = 0;
         int[] stand = CorridorGeometry.standPos(faces.get(0));
         positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
-        if (!travelWalk(positionGoal)) return;
+        if (!travelTunnel(positionGoal)) return;
         info("第 %d/%d 段：→ (%d,%d,%d)，%d 面。", stepIndex + 1, steps.size(),
             target.x(), target.y(), target.z(), faces.size());
     }
@@ -1361,7 +1423,9 @@ public class FOVaultCorridor extends Module {
         }
         if (useBaritone.get()) {
             PathManagers.get().beginTunnelTravel();
-            if (PathManagers.get().buildFace(face, options().floorBlockId())) {
+            IPathManager.BuildOutcome outcome =
+                PathManagers.get().buildFace(face, options().floorBlockId());
+            if (outcome == IPathManager.BuildOutcome.STARTED) {
                 buildTicks = 0;
                 stage = Stage.BUILD;
                 info("男中音施工：第 %d/%d 面 (%d,%d,%d)，交给 Builder 挖和铺。",
@@ -1369,9 +1433,28 @@ public class FOVaultCorridor extends Module {
                 return;
             }
             PathManagers.get().endTunnelTravel();
+            if (outcome == IPathManager.BuildOutcome.NOTHING_TO_DO) {
+                // 整面本来就是空气：直接算这面完成，别退回自写挖掘器干耗。
+                completeFace();
+                return;
+            }
         }
         digger.start(face, options());
         stage = Stage.DIG;
+    }
+
+    /** 当前面收工：到站就标记宝库已连，然后推进到下一面或下一段。 */
+    private void completeFace() {
+        CorridorGeometry.Face face = faces.get(faceIndex);
+        if (targetNode != null && face.hasVaultOnRight(targetNode.x(), targetNode.z())) {
+            markConnected(targetNode);
+        }
+        faceIndex++;
+        if (faceIndex >= faces.size()) {
+            endEdge();
+        } else {
+            startFace();
+        }
     }
 
     private void tickDig() {
@@ -1405,18 +1488,7 @@ public class FOVaultCorridor extends Module {
                 stage = Stage.POSITION;
                 if (!travelWalk(positionGoal)) return;
             }
-            case FACE_DONE -> {
-                CorridorGeometry.Face face = faces.get(faceIndex);
-                if (targetNode != null && face.hasVaultOnRight(targetNode.x(), targetNode.z())) {
-                    markConnected(targetNode);
-                }
-                faceIndex++;
-                if (faceIndex >= faces.size()) {
-                    endEdge();
-                } else {
-                    startFace();
-                }
-            }
+            case FACE_DONE -> completeFace();
             default -> {
             }
         }
@@ -1449,15 +1521,7 @@ public class FOVaultCorridor extends Module {
                 + " 面没完成，可能材料不够或被挡住");
             return;
         }
-        if (targetNode != null && face.hasVaultOnRight(targetNode.x(), targetNode.z())) {
-            markConnected(targetNode);
-        }
-        faceIndex++;
-        if (faceIndex >= faces.size()) {
-            endEdge();
-        } else {
-            startFace();
-        }
+        completeFace();
     }
 
     /** 施工结束后按和自写放置器一样的标准回读校验，避免男中音说做完了其实漏了。 */
@@ -1506,7 +1570,22 @@ public class FOVaultCorridor extends Module {
     private void endEdge() {
         if (targetNode != null) {
             markConnected(targetNode);
+            if (cleanAround.get() && !cleanedEdge
+                && PathManagers.get().buildCleanupAround(targetNode.x(), targetNode.y(), targetNode.z())) {
+                // 宝库旁边还挂着蜡烛、花盆、铜格栅，先把 26 邻格清干净再走。
+                cleanedEdge = true;
+                cleanTicks = 0;
+                stage = Stage.CLEAN;
+                info("清理宝库周围：%d,%d,%d（只留宝库本体和容器）。",
+                    targetNode.x(), targetNode.y(), targetNode.z());
+                return;
+            }
         }
+        cleanedEdge = false;
+        advanceEdge();
+    }
+
+    private void advanceEdge() {
         currentNode = steps.get(stepIndex).to();
         stepIndex++;
         route = null;
@@ -1517,6 +1596,32 @@ public class FOVaultCorridor extends Module {
         } else {
             beginEdge();
         }
+    }
+
+    /** 等男中音把宝库 26 邻格清完；清不动也不堵路，超时就跳过。 */
+    private void tickClean() {
+        cleanTicks++;
+        if (cleanTicks <= 2) {
+            return;
+        }
+        if (PathManagers.get().isBuilding()) {
+            if (cleanTicks > 20 * 90) {
+                PathManagers.get().stopBuilding();
+                info("清理宝库周围超时，先继续挖下一段。");
+                cleanedEdge = false;
+                advanceEdge();
+            }
+            return;
+        }
+        if (PathManagers.get().isBuildPaused()) {
+            PathManagers.get().stopBuilding();
+            info("清理宝库周围被男中音暂停（材料或空间不够），先继续挖下一段。");
+            cleanedEdge = false;
+            advanceEdge();
+            return;
+        }
+        cleanedEdge = false;
+        advanceEdge();
     }
 
     private void markConnected(CorridorNetwork.Node node) {
@@ -1613,7 +1718,25 @@ public class FOVaultCorridor extends Module {
             return;
         }
         String scope = currentScope();
+        renderVaults(event, scope);
 
+        if (preview.get()) {
+            renderPreview(event);
+        }
+        if (renderFace.get() && route != null && faceIndex >= 0 && faceIndex < faces.size()) {
+            CorridorGeometry.Face face = faces.get(faceIndex);
+            for (int[] b : CorridorGeometry.faceBlocks(face)) {
+                event.renderer.box(new BlockPos(b[0], b[1], b[2]),
+                    faceColor.get(), faceColor.get(), ShapeMode.Lines, 0);
+            }
+        }
+    }
+
+    /** 宝库方块与起点 3×3×3 白框。 */
+    private void renderVaults(Render3DEvent event, String scope) {
+        if (!renderVault.get()) {
+            return;
+        }
         for (VaultEspLogic.Hit hit : hits.values()) {
             BlockPos pos = new BlockPos(hit.x(), hit.y(), hit.z());
             SettingColor color;
@@ -1632,7 +1755,7 @@ public class FOVaultCorridor extends Module {
             } else {
                 color = vaultColor.get();
             }
-            event.renderer.box(pos, color, color, ShapeMode.Lines, 0);
+            event.renderer.box(pos, color, color, ShapeMode.Sides, 0);
         }
 
         for (TrialChamberVaultPredictor.PredictedVault v : predicted.values()) {
@@ -1640,7 +1763,7 @@ public class FOVaultCorridor extends Module {
             boolean isTarget = targetNode != null
                 && targetNode.x() == v.x() && targetNode.y() == v.y() && targetNode.z() == v.z();
             SettingColor color = isTarget ? targetColor.get() : predictedColor.get();
-            event.renderer.box(pos, color, color, ShapeMode.Lines, 0);
+            event.renderer.box(pos, color, color, ShapeMode.Sides, 0);
         }
 
         if (rootIndex >= 0 && rootIndex < nodes.size()) {
@@ -1649,17 +1772,6 @@ public class FOVaultCorridor extends Module {
                 root.x() + 2, root.y() + 3, root.z() + 2,
                 startColor.get(), startColor.get(), ShapeMode.Lines, 0);
         }
-
-        if (preview.get()) {
-            renderPreview(event);
-        }
-        if (route != null && faceIndex >= 0 && faceIndex < faces.size()) {
-            CorridorGeometry.Face face = faces.get(faceIndex);
-            for (int[] b : CorridorGeometry.faceBlocks(face)) {
-                event.renderer.box(new BlockPos(b[0], b[1], b[2]),
-                    faceColor.get(), faceColor.get(), ShapeMode.Lines, 0);
-            }
-        }
     }
 
     /**
@@ -1667,6 +1779,15 @@ public class FOVaultCorridor extends Module {
      * 海晶灯已经铺上的地板格不画；2 格高都已经挖成空气的通道格也不画。
      */
     private void renderPreview(Render3DEvent event) {
+        if (renderFloor.get()) {
+            renderPreviewFloors(event);
+        }
+        if (renderRoute.get()) {
+            renderPreviewTunnels(event);
+        }
+    }
+
+    private void renderPreviewFloors(Render3DEvent event) {
         Set<Long> drawnFloors = new HashSet<>();
         for (double[] box : previewFloors) {
             int x1 = (int) Math.floor(box[0]);
@@ -1688,7 +1809,9 @@ public class FOVaultCorridor extends Module {
                 }
             }
         }
+    }
 
+    private void renderPreviewTunnels(Render3DEvent event) {
         Set<Long> drawnTunnel = new HashSet<>();
         for (double[] box : previewTunnels) {
             int x1 = (int) Math.floor(box[0]);
