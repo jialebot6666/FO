@@ -3,6 +3,7 @@ package com.fo.addon.modules;
 import com.fo.addon.AddonTemplate;
 import com.fo.addon.pathing.PathManagers;
 import com.fo.addon.utils.FacingLogic;
+import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.InteractionUtils;
 import com.fo.addon.utils.CraftingSlotMath;
 import com.fo.addon.utils.PickupNextLogic;
@@ -245,6 +246,8 @@ public class AutoMining extends Module {
 
     public AutoMining() {
         super(AddonTemplate.CATEGORY, "FO 自动挖矿", "自动挖矿：钻石/残骸模式全自动挖掘、合成、存储、精准回收末影箱、深暗之域逃离。");
+
+        FoStopKey.install(this);
     }
 
     // ================= 生命周期 =================

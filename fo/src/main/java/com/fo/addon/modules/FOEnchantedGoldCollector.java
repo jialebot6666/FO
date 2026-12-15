@@ -27,6 +27,7 @@ import com.fo.addon.ancient.core.SurfaceStopLogic;
 import com.fo.addon.ancient.modules.FOAncientCitySearch;
 import com.fo.addon.pathing.PathManagers;
 import com.fo.addon.utils.BlockClicker;
+import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.InteractionUtils;
 import com.fo.addon.utils.StashChestSpotLogic;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -627,6 +628,8 @@ public class FOEnchantedGoldCollector extends Module {
             .build());
 
         searchModule = Modules.get().get(FOAncientCitySearch.class);
+
+        FoStopKey.install(this);
     }
 
     @Override

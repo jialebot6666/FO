@@ -5,6 +5,7 @@ import com.fo.addon.ancient.core.AncientSearchLogic;
 import com.fo.addon.ancient.core.AncientSeedStore;
 import com.fo.addon.pathing.IPathManager;
 import com.fo.addon.pathing.PathManagers;
+import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.VaultEspLogic;
 import com.fo.addon.utils.VaultPreviewLogic;
 import com.fo.addon.vault.CorridorDigger;
@@ -371,6 +372,8 @@ public class FOVaultCorridor extends Module {
     public FOVaultCorridor() {
         super(AddonTemplate.CATEGORY, "FO 不详宝库盾构机",
             "3 宽 2 高通道串起所有不详宝库，宝库在右列、路过不停，地板铺海晶灯。");
+
+        FoStopKey.install(this);
     }
 
     @Override

@@ -4,6 +4,7 @@ import com.fo.addon.AddonTemplate;
 import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.utils.ChorusPlantRule;
 import com.fo.addon.utils.ChorusPrintLock;
+import com.fo.addon.utils.FoStopKey;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
@@ -188,6 +189,8 @@ public class FOChorusFarmPrinter extends Module {
     public FOChorusFarmPrinter() {
         super(AddonTemplate.CATEGORY, "FO 紫颂果农场打印机",
             "自动在末地石上补种紫颂花，同一位置锁 3 分钟，水中也种。");
+
+        FoStopKey.install(this);
     }
 
     @Override
