@@ -12,6 +12,7 @@ import com.fo.addon.vault.CorridorDigger;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
+import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.TrialChamberVaultPredictor;
 import com.fo.addon.vault.VaultCorridorStore;
 import com.fo.addon.vault.VaultGuardLogic;
@@ -147,6 +148,14 @@ public class FOVaultCorridor extends Module {
         .name("用男中音施工")
         .description("交给男中音 Builder 挖通道和铺地板；没有男中音时自动回退自写放置器。")
         .defaultValue(true)
+        .build());
+
+    private final Setting<Integer> autoRetries = sgDig.add(new IntSetting.Builder()
+        .name("自动重试次数")
+        .description("男中音一面没做完、暂停或超时后自动重试几次；0 = 直接暂停等人。")
+        .defaultValue(FaceRetryLogic.DEFAULT_RETRIES)
+        .range(0, 10)
+        .sliderRange(0, 10)
         .build());
 
     private final Setting<Integer> minFloor = sgDig.add(new IntSetting.Builder()
@@ -353,6 +362,8 @@ public class FOVaultCorridor extends Module {
     private BlockPos positionGoal;
     private int positionTicks;
     private int buildTicks;
+    private int faceRetryCount;
+    private int buildSettleTicks;
     private boolean repositionForFace;
     private boolean cleanedEdge;
     private int cleanTicks;
@@ -492,6 +503,8 @@ public class FOVaultCorridor extends Module {
         positionGoal = null;
         positionTicks = 0;
         buildTicks = 0;
+        faceRetryCount = 0;
+        buildSettleTicks = 0;
         digger.stop();
         PathManagers.get().stopBuilding();
     }
@@ -690,6 +703,8 @@ public class FOVaultCorridor extends Module {
 
     private void resumeCurrentFace() {
         digger.stop();
+        faceRetryCount = 0;
+        buildSettleTicks = 0;
         CorridorGeometry.Face face = faces.get(faceIndex);
         int[] stand = CorridorGeometry.standPos(face);
         positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
@@ -1357,6 +1372,8 @@ public class FOVaultCorridor extends Module {
         routeDimension = mc.world.getRegistryKey();
         faces = planned.faces();
         faceIndex = 0;
+        faceRetryCount = 0;
+        buildSettleTicks = 0;
         repositionForFace = false;
         stage = Stage.POSITION;
         positionTicks = 0;
@@ -1413,6 +1430,7 @@ public class FOVaultCorridor extends Module {
             endEdge();
             return;
         }
+        buildSettleTicks = 0;
         CorridorGeometry.Face face = faces.get(faceIndex);
         int[] stand = CorridorGeometry.standPos(face);
         BlockPos goal = new BlockPos(stand[0], stand[1], stand[2]);
@@ -1452,6 +1470,8 @@ public class FOVaultCorridor extends Module {
         if (targetNode != null && face.hasVaultOnRight(targetNode.x(), targetNode.z())) {
             markConnected(targetNode);
         }
+        faceRetryCount = 0;
+        buildSettleTicks = 0;
         faceIndex++;
         if (faceIndex >= faces.size()) {
             endEdge();
@@ -1506,25 +1526,94 @@ public class FOVaultCorridor extends Module {
             if (PathManagers.get().isBuildPaused()) {
                 PathManagers.get().stopBuilding();
                 PathManagers.get().endTunnelTravel();
-                pauseManual("男中音施工暂停：第 " + (faceIndex + 1) + "/" + faces.size()
-                    + " 面材料不够或放不下");
+                retryFace("男中音施工暂停（材料不够或放不下）");
                 return;
             }
             if (buildTicks > 20 * 120) {
                 PathManagers.get().stopBuilding();
                 PathManagers.get().endTunnelTravel();
-                pauseManual("男中音施工超时：第 " + (faceIndex + 1) + "/" + faces.size() + " 面");
+                retryFace("男中音施工超时");
             }
             return;
         }
         PathManagers.get().endTunnelTravel();
         CorridorGeometry.Face face = faces.get(faceIndex);
-        if (!faceComplete(face)) {
-            pauseManual("男中音施工结束，但第 " + (faceIndex + 1) + "/" + faces.size()
-                + " 面没完成，可能材料不够或被挡住");
+        FaceRetryLogic.Decision decision = FaceRetryLogic.decide(faceComplete(face),
+            buildSettleTicks, faceRetryCount, autoRetries.get());
+        switch (decision) {
+            case COMPLETE -> {
+                buildSettleTicks = 0;
+                completeFace();
+            }
+            case WAIT -> buildSettleTicks++;
+            case RETRY -> retryFace("男中音施工结束但面没完成");
+            case PAUSE -> pauseFace("男中音施工结束但面没完成", face);
+        }
+    }
+
+    /** 当前面自动重试一次；到上限才暂停等人。 */
+    private void retryFace(String reason) {
+        CorridorGeometry.Face face = faces.get(faceIndex);
+        int max = autoRetries.get();
+        if (!FaceRetryLogic.shouldRetry(faceRetryCount, max)) {
+            pauseFace(reason, face);
             return;
         }
-        completeFace();
+        faceRetryCount++;
+        buildSettleTicks = 0;
+        info("第 %d/%d 面自动重试 %d/%d：%s（%s）。", faceIndex + 1, faces.size(),
+            faceRetryCount, max, reason, faceIssue(face));
+        startFace();
+    }
+
+    private void pauseFace(String reason, CorridorGeometry.Face face) {
+        int max = autoRetries.get();
+        String retried = max <= 0 ? "" : "自动重试 " + faceRetryCount + " 次仍未完成，";
+        pauseManual("第 " + (faceIndex + 1) + "/" + faces.size() + " 面" + retried
+            + "（" + reason + "；" + faceIssue(face) + "），处理完点「继续」");
+    }
+
+    /** 报出当前面第一个不满足的格子，方便自动重试失败/暂停时定位。 */
+    private String faceIssue(CorridorGeometry.Face face) {
+        if (mc.world == null) {
+            return "世界不可用";
+        }
+        for (int[] b : CorridorGeometry.faceBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            if (isProtected(pos)) continue;
+            if (!mc.world.getBlockState(pos).isAir()) {
+                return "没挖开 " + pos.toShortString() + " " + blockId(pos);
+            }
+        }
+        for (int[] b : CorridorGeometry.stepHeadroomBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            if (isProtected(pos)) continue;
+            if (!mc.world.getBlockState(pos).isAir()) {
+                return "头顶净空没挖开 " + pos.toShortString() + " " + blockId(pos);
+            }
+        }
+        for (int[] b : CorridorGeometry.floorBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            if (isProtected(pos)) continue;
+            if (!isPlacedFloor(pos)) {
+                return "缺地板 " + pos.toShortString();
+            }
+        }
+        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            if (isProtected(pos)) continue;
+            if (!isPlacedFloor(pos)) {
+                return "缺背排支撑 " + pos.toShortString();
+            }
+        }
+        return "格子已满足但仍判定未完成";
+    }
+
+    private String blockId(BlockPos pos) {
+        if (mc.world == null) {
+            return "?";
+        }
+        return Registries.BLOCK.getId(mc.world.getBlockState(pos).getBlock()).toString();
     }
 
     /** 施工结束后按和自写放置器一样的标准回读校验，避免男中音说做完了其实漏了。 */
