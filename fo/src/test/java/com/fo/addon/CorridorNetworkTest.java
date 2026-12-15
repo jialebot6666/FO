@@ -29,9 +29,58 @@ public class CorridorNetworkTest {
 
     @Test
     void rootIsNearestToPlayer() {
-        assertEquals(0, CorridorNetwork.chooseChainRoot(line(), 0, 0));
-        assertEquals(2, CorridorNetwork.chooseChainRoot(line(), 30, 0));
-        assertEquals(1, CorridorNetwork.chooseChainRoot(line(), 8, 0));
+        assertEquals(0, CorridorNetwork.chooseChainRoot(line(), 0, 64, 0));
+        assertEquals(2, CorridorNetwork.chooseChainRoot(line(), 30, 64, 0));
+        assertEquals(1, CorridorNetwork.chooseChainRoot(line(), 8, 64, 0));
+    }
+
+    @Test
+    void rootUsesVerticalDistanceToo() {
+        List<Node> tall = new ArrayList<>();
+        tall.add(new Node(0, 64, 0));
+        tall.add(new Node(0, 94, 0));
+        assertEquals(0, CorridorNetwork.chooseChainRoot(tall, 0, 64, 0),
+            "同层宝库优先，不能选正上方 30 格的宝库当起点");
+        assertEquals(1, CorridorNetwork.chooseChainRoot(tall, 0, 94, 0));
+    }
+
+    @Test
+    void sameLayerNodesAreConnectedBeforeChangingLayer() {
+        List<Node> nodes = List.of(
+            new Node(0, 64, 0),    // 0 root，中间层
+            new Node(5, 80, 0),    // 1 顶层
+            new Node(5, 50, 0),    // 2 底层
+            new Node(20, 66, 0),   // 3 与 root 同层（高差 2）
+            new Node(25, 65, 0));  // 4 与 root 同层（高差 1）
+        List<Step> steps = CorridorNetwork.chainOrder(nodes, MANHATTAN, 0);
+        List<Integer> order = new ArrayList<>();
+        order.add(0);
+        for (Step s : steps) {
+            order.add(s.to());
+        }
+        // 先把同层 3、4 连完，再下到底层 2，再一次长坡上到顶层 1
+        assertEquals(List.of(0, 3, 4, 2, 1), order);
+    }
+
+    @Test
+    void realChamberChainClimbsOnceInsteadOfDescendingAgain() {
+        // 取日志 05:40 的 6 个宝库坐标：root Y=-34、目标有 -7/-29/-28/-37。
+        // 旧顺序先去 -7 再降回 -37，横穿整个试炼之地；新顺序同层优先，（根层 -37/-34 → -29/-28 → -7）。
+        List<Node> nodes = List.of(
+            new Node(56141, -34, 103492), // 0 root
+            new Node(56116, -7, 103504),  // 1
+            new Node(56151, -7, 103523),  // 2
+            new Node(56167, -37, 103456), // 3 与 root 同层
+            new Node(56179, -29, 103439), // 4
+            new Node(56216, -28, 103485)); // 5
+        List<Step> steps = CorridorNetwork.chainOrder(nodes, MANHATTAN, 0);
+        List<Integer> order = new ArrayList<>();
+        order.add(0);
+        for (Step s : steps) {
+            order.add(s.to());
+        }
+        assertEquals(List.of(0, 3, 4, 5, 2, 1), order,
+            "应该先连同层的 -37，再逐层向上，不再出现从 -7 降回 -37 的大斜坡");
     }
 
     @Test
@@ -89,6 +138,6 @@ public class CorridorNetworkTest {
     void emptyNetworkProducesNoSteps() {
         assertTrue(CorridorNetwork.chainOrder(List.of(), MANHATTAN, 0).isEmpty());
         assertTrue(CorridorNetwork.chainOrder(line(), MANHATTAN, -1).isEmpty());
-        assertEquals(-1, CorridorNetwork.chooseChainRoot(List.of(), 0, 0));
+        assertEquals(-1, CorridorNetwork.chooseChainRoot(List.of(), 0, 64, 0));
     }
 }

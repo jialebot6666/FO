@@ -981,7 +981,7 @@ public class FOVaultCorridor extends Module {
         }
 
         rootIndex = CorridorNetwork.chooseChainRoot(nodes,
-            mc.player.getBlockX(), mc.player.getBlockZ());
+            mc.player.getBlockX(), mc.player.getBlockY(), mc.player.getBlockZ());
         if (rootIndex < 0) {
             info("组网失败：没有可用起点。");
             stage = Stage.DONE;
