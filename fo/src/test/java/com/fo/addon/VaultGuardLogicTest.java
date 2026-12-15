@@ -50,6 +50,18 @@ public class VaultGuardLogicTest {
     }
 
     @Test
+    void forbiddenNamesCoverBaritoneAvoidList() {
+        var names = VaultGuardLogic.forbiddenBlockNames();
+        assertTrue(names.contains("vault"));
+        assertTrue(names.contains("trial_spawner"));
+        assertTrue(names.contains("chest"));
+        assertTrue(names.contains("bedrock"));
+        for (String name : names) {
+            assertTrue(VaultGuardLogic.isForbiddenBlock(name), "列表里的每个名字都能被判定认出：" + name);
+        }
+    }
+
+    @Test
     void ordinaryBlocksAllowed() {
         assertFalse(VaultGuardLogic.isForbiddenBlock("minecraft:stone"));
         assertFalse(VaultGuardLogic.isForbiddenBlock("minecraft:deepslate"));

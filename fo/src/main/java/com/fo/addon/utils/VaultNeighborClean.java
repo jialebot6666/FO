@@ -35,9 +35,11 @@ public final class VaultNeighborClean {
      * 清理场景：这一格要不要挖掉。
      *
      * <p>只用于「挖成空气」的判定，不用于铺地板（地板格即使是空气也得放方块）。
-     * 宝库本体、禁行块、已经是空气的格都不挖。
+     * 宝库本体、禁行块、已经是空气的格、以及走廊自己铺的地板都不挖：
+     * 宝库旁边 26 邻格里正好包含终点面铺的海晶灯和下一段起点脚下的支撑，
+     * 清边时把它们挖掉会在通道里留坑。
      */
-    public static boolean shouldDig(boolean isVault, boolean forbidden, boolean isAir) {
-        return !isVault && !forbidden && !isAir;
+    public static boolean shouldDig(boolean isVault, boolean forbidden, boolean isAir, boolean corridorFloor) {
+        return !isVault && !forbidden && !isAir && !corridorFloor;
     }
 }

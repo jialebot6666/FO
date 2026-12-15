@@ -407,12 +407,18 @@ public final class CorridorGeometry {
     }
 
     /**
-     * 上台阶要多挖的头顶方块：台阶前后各把中间那层再抬高一格，给跳跃留 3 格净空。
-     * 下台阶不需要（人往下掉）。
+     * 台阶过渡要多挖的头顶方块。
+     *
+     * <p>上台阶：跳跃时头会顶到两层高天花板，所以台阶前后各把中间那层再抬高一格
+     * （面处 {@code footY+2}、站处 {@code standY+2}），给跳跃留 3 格净空。
+     *
+     * <p>下台阶：人先保持旧高度横向迈入新面，再往下掉；旧高度那层
+     * （{@code footY+2}，也就是新面顶上那一格）必须也是空气，否则头会被挡住。
+     * 站处本来就是 2 高通道，不需要额外处理。
      */
     public static List<int[]> stepHeadroomBlocks(Face face) {
         List<int[]> out = new ArrayList<>();
-        if (face.footY() <= face.standY()) {
+        if (face.footY() == face.standY()) {
             return out;
         }
         for (int col : face.columns()) {
@@ -420,11 +426,34 @@ public final class CorridorGeometry {
             int z = face.axis() == Axis.X ? col : face.plane();
             out.add(new int[]{x, face.footY() + 2, z});
         }
-        int standPlane = face.plane() - face.dir();
-        for (int col : face.columns()) {
-            int x = face.axis() == Axis.X ? standPlane : col;
-            int z = face.axis() == Axis.X ? col : standPlane;
-            out.add(new int[]{x, face.standY() + 2, z});
+        if (face.footY() > face.standY()) {
+            int standPlane = face.plane() - face.dir();
+            for (int col : face.columns()) {
+                int x = face.axis() == Axis.X ? standPlane : col;
+                int z = face.axis() == Axis.X ? col : standPlane;
+                out.add(new int[]{x, face.standY() + 2, z});
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 本面脚底后方那一排 3 格地板（给新地板当侧向支撑）。
+     *
+     * <p>上台阶时 {@code footY-1 == standY}，中列那格正好是玩家当前站位：
+     * 玩家不离开就放不上方块，所以跳过中列，只保留两侧两格。
+     * 平地/下台阶的背排都在玩家脚底以下，三格全部保留。
+     */
+    public static List<int[]> backRowBlocks(Face face) {
+        List<int[]> out = new ArrayList<>(3);
+        int back = face.plane() - face.dir();
+        for (int column : face.columns()) {
+            if (face.footY() > face.standY() && column == face.center()) {
+                continue;
+            }
+            int x = face.axis() == Axis.X ? back : column;
+            int z = face.axis() == Axis.X ? column : back;
+            out.add(new int[]{x, face.footY() - 1, z});
         }
         return out;
     }
@@ -438,16 +467,17 @@ public final class CorridorGeometry {
     }
 
     /**
-     * 一面挖完后的实际落点：沿轴退一格，横向中列，脚在新的地板层。
+     * 一面挖完后的实际落点：站进新面那一格（沿轴 = {@code plane}），横向中列，脚在新地板层
+     * {@code footY}。
      *
-     * <p>和 {@link #standPos(Face)} 的区别只在 y：上台阶要跳进去、下台阶会掉进去，
-     * 玩家最后都站在新地板 {@code footY} 上，不是开挖前的 {@code standY}。
-     * 下一段从这里起算，预演和施工才对得上。
+     * <p>自写回退的 {@code tickAdvance} 会走到 {@code plane}、{@code footY} 才判定这一面完成；
+     * 男中音 Builder 模式未必把玩家挪进来，下一段开头会用同一个坐标把玩家带过来。
+     * 以前沿轴退一格（{@code plane - dir}）在下降段会指到上一面的地板块里，导致下一段锚点悬空/嵌墙，
+     * 所以改用新面这一格。
      */
     public static int[] exitStand(Face face) {
-        int along = face.plane() - face.dir();
-        int x = face.axis() == Axis.X ? along : face.center();
-        int z = face.axis() == Axis.X ? face.center() : along;
+        int x = face.axis() == Axis.X ? face.plane() : face.center();
+        int z = face.axis() == Axis.X ? face.center() : face.plane();
         return new int[]{x, face.footY(), z};
     }
 

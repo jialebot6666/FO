@@ -1547,11 +1547,8 @@ public class FOVaultCorridor extends Module {
             if (isProtected(pos)) continue;
             if (!isPlacedFloor(pos)) return false;
         }
-        int back = face.plane() - face.dir();
-        for (int column : face.columns()) {
-            BlockPos pos = face.axis() == CorridorGeometry.Axis.X
-                ? new BlockPos(back, face.footY() - 1, column)
-                : new BlockPos(column, face.footY() - 1, back);
+        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (isProtected(pos)) continue;
             if (!isPlacedFloor(pos)) return false;
         }
@@ -1574,7 +1571,8 @@ public class FOVaultCorridor extends Module {
         if (targetNode != null) {
             markConnected(targetNode);
             if (cleanAround.get() && !cleanedEdge
-                && PathManagers.get().buildCleanupAround(targetNode.x(), targetNode.y(), targetNode.z())) {
+                && PathManagers.get().buildCleanupAround(targetNode.x(), targetNode.y(), targetNode.z(),
+                    options().floorBlockId())) {
                 // 宝库旁边还挂着蜡烛、花盆、铜格栅，先把 26 邻格清干净再走。
                 cleanedEdge = true;
                 cleanTicks = 0;
@@ -1607,6 +1605,13 @@ public class FOVaultCorridor extends Module {
         if (cleanTicks <= 2) {
             return;
         }
+        if (PathManagers.get().isBuildPaused()) {
+            PathManagers.get().stopBuilding();
+            info("清理宝库周围被男中音暂停（材料或空间不够），先继续挖下一段。");
+            cleanedEdge = false;
+            advanceEdge();
+            return;
+        }
         if (PathManagers.get().isBuilding()) {
             if (cleanTicks > 20 * 90) {
                 PathManagers.get().stopBuilding();
@@ -1614,13 +1619,6 @@ public class FOVaultCorridor extends Module {
                 cleanedEdge = false;
                 advanceEdge();
             }
-            return;
-        }
-        if (PathManagers.get().isBuildPaused()) {
-            PathManagers.get().stopBuilding();
-            info("清理宝库周围被男中音暂停（材料或空间不够），先继续挖下一段。");
-            cleanedEdge = false;
-            advanceEdge();
             return;
         }
         cleanedEdge = false;

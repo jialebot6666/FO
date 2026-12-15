@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 预演画格必须等于男中音 Builder 的施工格，一格不多一格不少。 */
@@ -36,16 +37,26 @@ public class VaultPreviewMatchesBuildTest {
         CorridorGeometry.Face face = new CorridorGeometry.Face(
             CorridorGeometry.Axis.X, 1, 10, 5, 65, 64);
         assertFaceMatches(face);
-        // 上台阶：通道 6 + 地板 3 + 支撑 3 + 天花板 6
-        assertEquals(18, BaritoneBuildPlan.faceCells(face).size());
+        // 上台阶：通道 6 + 地板 3 + 侧向支撑 2（中列是玩家站位，跳过）+ 头顶净空 6
+        assertEquals(17, BaritoneBuildPlan.faceCells(face).size());
     }
 
     @Test
-    void descendingFaceDrawsNoExtraCeiling() {
+    void descendingFaceIncludesTopClearance() {
         CorridorGeometry.Face face = new CorridorGeometry.Face(
             CorridorGeometry.Axis.Z, 1, 30, -2, 63, 64);
         assertFaceMatches(face);
-        assertEquals(12, BaritoneBuildPlan.faceCells(face).size());
+        // 下台阶：通道 6 + 地板 3 + 背排 3 + 新面顶上净空 3
+        assertEquals(15, BaritoneBuildPlan.faceCells(face).size());
+    }
+
+    @Test
+    void climbingFaceDoesNotTargetPlayerStandCell() {
+        CorridorGeometry.Face face = new CorridorGeometry.Face(
+            CorridorGeometry.Axis.X, 1, 10, 5, 65, 64);
+        boolean targetsPlayerCell = BaritoneBuildPlan.faceCells(face).stream()
+            .anyMatch(c -> c.x() == 9 && c.y() == 64 && c.z() == 5);
+        assertFalse(targetsPlayerCell, "上台阶背排中列是玩家站位，不能给 Builder/回退挖放目标");
     }
 
     @Test

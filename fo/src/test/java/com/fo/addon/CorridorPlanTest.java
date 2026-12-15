@@ -51,11 +51,15 @@ public class CorridorPlanTest {
     void exitStandUsesNewFootHeightAfterStep() {
         CorridorGeometry.Face up = new CorridorGeometry.Face(
             CorridorGeometry.Axis.X, 1, 5, 4, 66, 65);
-        assertArrayEquals(new int[]{4, 66, 4}, CorridorGeometry.exitStand(up),
-            "上台阶后玩家站在新地板 footY 上");
+        assertArrayEquals(new int[]{5, 66, 4}, CorridorGeometry.exitStand(up),
+            "上台阶后玩家站进新面、脚在新地板 footY 上");
         CorridorGeometry.Face flat = new CorridorGeometry.Face(
             CorridorGeometry.Axis.X, 1, 5, 4, 64, 64);
-        assertArrayEquals(new int[]{4, 64, 4}, CorridorGeometry.exitStand(flat));
+        assertArrayEquals(new int[]{5, 64, 4}, CorridorGeometry.exitStand(flat));
+        CorridorGeometry.Face down = new CorridorGeometry.Face(
+            CorridorGeometry.Axis.Z, 1, 7, 3, 63, 64);
+        assertArrayEquals(new int[]{3, 63, 7}, CorridorGeometry.exitStand(down),
+            "下台阶落点在新面里，不能指到上一面的地板块");
     }
 
     @Test

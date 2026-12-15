@@ -290,6 +290,13 @@ public class BaritonePathManager implements IPathManager {
                 if (!blocks.contains(net.minecraft.block.Blocks.VAULT)) {
                     blocks.add(net.minecraft.block.Blocks.VAULT);
                 }
+                // 容器、刷怪笼、基岩、屏障等也不能让男中音顺路挖掉（不只是宝库）。
+                for (String name : VaultGuardLogic.forbiddenBlockNames()) {
+                    Block forbidden = Registries.BLOCK.get(Identifier.of("minecraft", name));
+                    if (forbidden != Blocks.AIR && !blocks.contains(forbidden)) {
+                        blocks.add(forbidden);
+                    }
+                }
                 vf.set(disallow, blocks);
             }
         } catch (Exception e) {
@@ -524,7 +531,7 @@ public class BaritonePathManager implements IPathManager {
      * 宝库本体、容器、刷怪笼、基岩、屏障照旧不动。
      */
     @Override
-    public boolean buildCleanupAround(int vaultX, int vaultY, int vaultZ) {
+    public boolean buildCleanupAround(int vaultX, int vaultY, int vaultZ, String floorBlockId) {
         if (builderProcess == null || builderBuildM == null || schematicClass == null) {
             return false;
         }
@@ -535,6 +542,8 @@ public class BaritonePathManager implements IPathManager {
         Map<Long, BlockState> targets = new LinkedHashMap<>();
         int[] bounds = newBounds();
         BlockState air = Blocks.AIR.getDefaultState();
+        Identifier floorIdentifier = Identifier.tryParse(floorBlockId);
+        String floorName = floorIdentifier == null ? null : floorIdentifier.toString();
         for (int[] o : com.fo.addon.utils.VaultNeighborClean.offsets()) {
             BlockPos pos = new BlockPos(vaultX + o[0], vaultY + o[1], vaultZ + o[2]);
             BlockState current = world.getBlockState(pos);
@@ -542,7 +551,8 @@ public class BaritonePathManager implements IPathManager {
             if (!com.fo.addon.utils.VaultNeighborClean.shouldDig(
                 current.getBlock() instanceof VaultBlock,
                 VaultGuardLogic.isForbiddenBlock(id),
-                current.isAir())) {
+                current.isAir(),
+                floorName != null && floorName.equals(id))) {
                 continue;
             }
             targets.put(pos.asLong(), air);

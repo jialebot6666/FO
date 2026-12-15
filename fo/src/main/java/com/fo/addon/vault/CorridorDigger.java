@@ -395,13 +395,10 @@ public final class CorridorDigger {
         BlockPos nextPlaceTarget = null;
         java.util.List<BlockPos> placeCandidates = new java.util.ArrayList<>(6);
 
-        // 先把脚底这一排（面后方一格、和新地板同高）纳入铺设。
-        // 下台阶/开放空间里，新面地板没有直接支撑时，这一排就是它的侧向支撑。
-        int backAlong = face.plane() - face.dir();
-        for (int col : face.columns()) {
-            BlockPos pos = face.axis() == Axis.X
-                ? new BlockPos(backAlong, face.footY() - 1, col)
-                : new BlockPos(col, face.footY() - 1, backAlong);
+        // 先把脚底后方这一排纳入铺设；下台阶/开放空间里，新面地板没有直接支撑时，
+        // 这一排就是它的侧向支撑。上台阶时中列是玩家站位，backRowBlocks 会跳过它。
+        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (!allowed(pos) || !isFloorCandidate(w, pos)) {
                 continue;
             }
@@ -608,6 +605,15 @@ public final class CorridorDigger {
             }
         }
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
+            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            if (!allowed(pos)) {
+                continue;
+            }
+            if (!isFloorBlock(w.getBlockState(pos))) {
+                return false;
+            }
+        }
+        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (!allowed(pos)) {
                 continue;

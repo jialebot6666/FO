@@ -135,6 +135,9 @@ public final class TrialChamberVaultPredictor {
                 CPos start = StructurePlacementPure.getInRegion(seed, rx, rz, PLACEMENT);
                 // 起点在扫描半径内，就把整座试炼之地算出的宝库全部收下；
                 // 不能再按玩家到宝库的距离过滤，否则同一座结构里较远的宝库会被丢掉。
+                if (!startWithinRadius(start.getX(), start.getZ(), centerX, centerZ, radius)) {
+                    continue;
+                }
                 for (PredictedVault vault : predictAllAt(seed, start.getX(), start.getZ(),
                     structureSource, poolSource)) {
                     if (seen.add(vault.key())) out.add(vault);
@@ -142,6 +145,18 @@ public final class TrialChamberVaultPredictor {
             }
         }
         return out;
+    }
+
+    /**
+     * 试炼之地起点区块是否落在以 (centerX, centerZ) 为圆心、radius 为半径的扫描范围内。
+     * 口径与区块扫描一致：按区块中心判断，而不是按宝库方块距离判断
+     * （后者会把同一座结构里较远的宝库丢掉）。
+     */
+    public static boolean startWithinRadius(int startChunkX, int startChunkZ,
+                                            int centerX, int centerZ, int radius) {
+        long dx = ((long) startChunkX << 4) + 8 - centerX;
+        long dz = ((long) startChunkZ << 4) + 8 - centerZ;
+        return dx * dx + dz * dz <= (long) radius * radius;
     }
 
     /** 推某一个结构起点区块里的全部不详宝库；模拟失败返回空列表。 */

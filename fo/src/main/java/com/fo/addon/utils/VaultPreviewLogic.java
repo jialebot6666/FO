@@ -38,12 +38,10 @@ public final class VaultPreviewLogic {
         }
         out.add(new Box(x1, face.footY() - 1, z1, x2, face.footY(), z2, true));
         out.add(new Box(x1, face.footY(), z1, x2, face.footY() + 2, z2, false));
-        // 脚底这一排也画出来：下台阶/开放空间靠它给新地板当侧向支撑。
-        int back = face.plane() - face.dir();
-        if (face.axis() == CorridorGeometry.Axis.X) {
-            out.add(new Box(back, face.footY() - 1, z1, back + 1, face.footY(), z2, true));
-        } else {
-            out.add(new Box(x1, face.footY() - 1, back, x2, face.footY(), back + 1, true));
+        // 脚底后方这一排也画出来：下台阶/开放空间靠它给新地板当侧向支撑；
+        // 上台阶时中列是玩家站位，施工不放，所以预览也不画（与 backRowBlocks 一致）。
+        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
+            out.add(new Box(b[0], b[1], b[2], b[0] + 1, b[1] + 1, b[2] + 1, true));
         }
         // 上台阶时 Builder 会多挖头顶一格，预演必须一起画，否则蓝框比实挖少。
         for (int[] b : CorridorGeometry.stepHeadroomBlocks(face)) {

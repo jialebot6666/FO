@@ -87,6 +87,11 @@ public final class VaultGuardLogic {
         return FORBIDDEN_NAMES.contains(name);
     }
 
+    /** 永不挖的方块名字集合（不带命名空间、不可修改），供男中音避让列表复用。 */
+    public static Set<String> forbiddenBlockNames() {
+        return FORBIDDEN_NAMES;
+    }
+
     /**
      * 该格是否落在宝库保护区（切比雪夫距离 ≤ 保护距离）。
      *

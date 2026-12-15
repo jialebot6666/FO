@@ -26,13 +26,9 @@ public final class BaritoneBuildPlan {
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             out.add(new Cell(b[0], b[1], b[2], true));
         }
-        int back = face.plane() - face.dir();
-        for (int column : face.columns()) {
-            if (face.axis() == CorridorGeometry.Axis.X) {
-                out.add(new Cell(back, face.footY() - 1, column, true));
-            } else {
-                out.add(new Cell(column, face.footY() - 1, back, true));
-            }
+        // 背排中列在上台阶时正好是玩家站位，放不上方块，所以由 backRowBlocks 统一跳过。
+        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
+            out.add(new Cell(b[0], b[1], b[2], true));
         }
         return out;
     }

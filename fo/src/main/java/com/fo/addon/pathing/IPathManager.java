@@ -116,9 +116,10 @@ public interface IPathManager {
 
     /**
      * 清理宝库周围 26 邻格里能挖的方块（蜡烛、花盆、灯笼、铜格栅等）。
-     * 宝库本体、容器、刷怪笼、基岩、屏障仍然不挖。返回 true 表示已提交施工。
+     * 宝库本体、容器、刷怪笼、基岩、屏障、以及走廊自己铺的地板（floorBlockId）仍然不挖。
+     * 返回 true 表示已提交施工。
      */
-    default boolean buildCleanupAround(int vaultX, int vaultY, int vaultZ) {
+    default boolean buildCleanupAround(int vaultX, int vaultY, int vaultZ, String floorBlockId) {
         return false;
     }
 

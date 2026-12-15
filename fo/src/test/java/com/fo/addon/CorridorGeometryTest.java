@@ -6,7 +6,9 @@ import com.fo.addon.vault.CorridorGeometry.Face;
 import com.fo.addon.vault.CorridorGeometry.Route;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -164,6 +166,61 @@ public class CorridorGeometryTest {
         Face flat = CorridorGeometry.planRoute(0, 64, 0, 10, 64, 5).lastFace();
         assertEquals(flat.footY(), flat.standY());
         assertEquals(0, CorridorGeometry.stepHeadroomBlocks(flat).size());
+    }
+
+    @Test
+    void downStepNeedsTopClearance() {
+        // 下台阶：旧高度那层（footY+2=65）不挖掉，人迈进新面时会被顶上的方块挡住头
+        CorridorGeometry.Face down = new CorridorGeometry.Face(
+            CorridorGeometry.Axis.X, 1, 10, 5, 63, 64);
+        List<int[]> head = CorridorGeometry.stepHeadroomBlocks(down);
+        assertEquals(3, head.size(), "下台阶只需要新面上方那一层的 3 格");
+        Set<String> keys = new HashSet<>();
+        for (int[] b : head) {
+            keys.add(b[0] + "," + b[1] + "," + b[2]);
+            assertEquals(10, b[0]);
+            assertEquals(65, b[1], "必须是 footY+2 那一层");
+            assertTrue(b[2] >= 4 && b[2] <= 6, "三列都要清");
+        }
+        assertEquals(3, keys.size());
+    }
+
+    @Test
+    void descendingRouteLastFaceGetsDownStepHeadroom() {
+        Route route = CorridorGeometry.planRoute(0, 64, 0, 10, 60, 5);
+        assertNotNull(route);
+        boolean sawDown = false;
+        for (Face face : route.faces()) {
+            if (face.footY() < face.standY()) {
+                sawDown = true;
+                assertEquals(3, CorridorGeometry.stepHeadroomBlocks(face).size(),
+                    "每个下台阶面都要补头上那层净空");
+            }
+        }
+        assertTrue(sawDown, "净下降路线必然会出现下台阶面");
+    }
+
+    @Test
+    void backRowSkipsPlayerCellOnlyOnUpStep() {
+        CorridorGeometry.Face up = new CorridorGeometry.Face(
+            CorridorGeometry.Axis.X, 1, 10, 5, 65, 64);
+        List<int[]> upBack = CorridorGeometry.backRowBlocks(up);
+        assertEquals(2, upBack.size(), "上台阶背排中列是玩家站位，必须跳过");
+        Set<String> upKeys = new HashSet<>();
+        for (int[] b : upBack) {
+            upKeys.add(b[0] + "," + b[1] + "," + b[2]);
+            assertEquals(9, b[0]);
+            assertEquals(64, b[1], "背排在新地板同一层（footY-1）");
+        }
+        assertFalse(upKeys.contains("9,64,5"), "玩家站位那一格不能当地板目标");
+        assertTrue(upKeys.contains("9,64,4") && upKeys.contains("9,64,6"), "两侧两格保留当侧向支撑");
+
+        CorridorGeometry.Face flat = new CorridorGeometry.Face(
+            CorridorGeometry.Axis.X, 1, 10, 5, 64, 64);
+        assertEquals(3, CorridorGeometry.backRowBlocks(flat).size(), "平地三格都要");
+        CorridorGeometry.Face down = new CorridorGeometry.Face(
+            CorridorGeometry.Axis.X, 1, 10, 5, 63, 64);
+        assertEquals(3, CorridorGeometry.backRowBlocks(down).size(), "下台阶不在玩家脚底，三格都要");
     }
 
     @Test

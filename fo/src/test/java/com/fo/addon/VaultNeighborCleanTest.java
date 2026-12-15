@@ -32,23 +32,29 @@ public class VaultNeighborCleanTest {
 
     @Test
     void candleAndDecorationsAreCleaned() {
-        assertTrue(VaultNeighborClean.shouldDig(false, false, false), "蜡烛要挖");
+        assertTrue(VaultNeighborClean.shouldDig(false, false, false, false), "蜡烛要挖");
     }
 
     @Test
     void vaultItselfIsNeverDug() {
-        assertFalse(VaultNeighborClean.shouldDig(true, false, false));
+        assertFalse(VaultNeighborClean.shouldDig(true, false, false, false));
         // 就算是宝库本体又刚好在禁行名单里，也不能挖
-        assertFalse(VaultNeighborClean.shouldDig(true, true, false));
+        assertFalse(VaultNeighborClean.shouldDig(true, true, false, false));
     }
 
     @Test
     void containersAndBedrockAreKept() {
-        assertFalse(VaultNeighborClean.shouldDig(false, true, false), "箱子/刷怪笼/基岩不动");
+        assertFalse(VaultNeighborClean.shouldDig(false, true, false, false), "箱子/刷怪笼/基岩不动");
     }
 
     @Test
     void airIsSkipped() {
-        assertFalse(VaultNeighborClean.shouldDig(false, false, true));
+        assertFalse(VaultNeighborClean.shouldDig(false, false, true, false));
+    }
+
+    @Test
+    void corridorFloorIsKept() {
+        assertFalse(VaultNeighborClean.shouldDig(false, false, false, true),
+            "走廊自己铺的海晶灯不能当装饰清掉");
     }
 }

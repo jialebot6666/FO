@@ -56,4 +56,34 @@ class TrialChamberVaultPredictorTest {
             && v.y() == single.y() && v.z() == single.z()),
             "全量模拟必须包含单点推演的起点宝库 " + single);
     }
+
+    @Test
+    void startWithinRadiusUsesChunkCenter() {
+        assertTrue(TrialChamberVaultPredictor.startWithinRadius(0, 0, 8, 8, 1),
+            "起点区块中心 (8,8) 与圆心重合，属于范围内");
+        assertFalse(TrialChamberVaultPredictor.startWithinRadius(1, 0, 8, 8, 1),
+            "相邻区块中心 (24,8) 超出半径 1");
+        assertTrue(TrialChamberVaultPredictor.startWithinRadius(0, 0, 0, 0, 16),
+            "中心到 (8,8) 约 11.3 格，半径 16 内");
+        assertFalse(TrialChamberVaultPredictor.startWithinRadius(1, 0, 0, 0, 16),
+            "中心到 (24,8) 约 25.3 格，半径 16 外");
+    }
+
+    @Test
+    void predictAllRespectsScanRadius() {
+        // 玩家在 (224,-512)：起点区块 (14,-32) 中心离这里约 11 格；
+        // 相邻区域 (0,-2) 的起点 (18,-59) 中心离这里约 430 格，不能因为区域重叠就算进来。
+        long seed = -7346913998703726680L;
+        int centerX = 224;
+        int centerZ = -512;
+        int radius = 128;
+        List<TrialChamberVaultPredictor.PredictedVault> all =
+            TrialChamberVaultPredictor.predictAll(seed, centerX, centerZ, radius);
+        assertFalse(all.isEmpty(), "起点在半径内的试炼之地应该能推演出来");
+        for (TrialChamberVaultPredictor.PredictedVault v : all) {
+            assertTrue(TrialChamberVaultPredictor.startWithinRadius(
+                    v.startChunkX(), v.startChunkZ(), centerX, centerZ, radius),
+                "结果里的结构起点必须在扫描半径内：" + v);
+        }
+    }
 }
