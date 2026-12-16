@@ -66,7 +66,7 @@ public class FOAutoBrewer extends FOAutoBrewerDeposit {
 
 public FOAutoBrewer() {
     super(AddonTemplate.CATEGORY, "FO 炼药大管家",
-        "可管理多个酿造台，酿造神龟和力量的大部分款式。");
+        "可管理多个酿造台，酿造神龟、力量和抗火的大部分款式。");
 }
 
 // ---------- 生命周期 ----------
