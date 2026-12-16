@@ -22,8 +22,10 @@ import com.fo.addon.utils.FoSectionSetting;
 import com.fo.addon.utils.StashStats;
 import com.fo.addon.utils.StashStatsSetting;
 import com.fo.addon.utils.StealStatsSetting;
+import com.fo.addon.utils.TrialChamberListSetting;
 import com.fo.addon.utils.VaultOpenedSetting;
 import com.fo.addon.utils.StringMapSetting;
+import com.fo.addon.vault.TrialChamberStore;
 import com.mojang.logging.LogUtils;
 import meteordevelopment.meteorclient.addons.GithubRepo;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
@@ -41,6 +43,9 @@ import com.fo.addon.modules.FOChorusFarmPrinter;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import net.minecraft.client.MinecraftClient;
 import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class AddonTemplate extends MeteorAddon {
     public static final Logger LOG = LogUtils.getLogger();
@@ -105,6 +110,54 @@ public class AddonTemplate extends MeteorAddon {
                 s.clearRecords();
                 label.set(s.statusText());
             };
+        });
+
+        // 8.2p1：手动选择试炼之地 —— 1~10 号列表 + 记录/删除/清空按钮。
+        SettingsWidgetFactory.registerCustomFactory(TrialChamberListSetting.class, theme -> (table, setting) -> {
+            TrialChamberListSetting s = (TrialChamberListSetting) setting;
+            String tooltip = table.getRow(table.rowI()).get(0).widget().tooltip;
+            table.removeRow(table.rowI());
+            // removeRow 会把行游标减一，删完必须补一次 row() 把游标移回来（6.31 崩溃教训）。
+            table.row();
+
+            WTable grid = table.add(theme.table()).expandCellX().marginTop(6).widget();
+            WLabel header = grid.add(theme.label(s.headerText())).expandCellX().widget();
+            header.tooltip = tooltip;
+            grid.row();
+            WLabel footer = grid.add(theme.label(s.footerText())).expandCellX().widget();
+            grid.row();
+            List<WLabel> rowLabels = new ArrayList<>();
+            for (int i = 0; i < TrialChamberStore.MAX_CHAMBERS; i++) {
+                WLabel line = grid.add(theme.label("")).expandCellX().widget();
+                rowLabels.add(line);
+                grid.row();
+            }
+            WButton confirm = grid.add(theme.button("确定当前位置（记录下一号）")).widget();
+            WButton remove = grid.add(theme.button("删除最后一号")).widget();
+            WButton clear = grid.add(theme.button("清空列表")).widget();
+            grid.row();
+
+            Runnable refresh = () -> {
+                header.set(s.headerText());
+                footer.set(s.footerText());
+                List<String> lines = s.rowLines();
+                for (int i = 0; i < rowLabels.size(); i++) {
+                    rowLabels.get(i).set(i < lines.size() ? lines.get(i) : "");
+                }
+            };
+            confirm.action = () -> {
+                s.confirmCurrent();
+                refresh.run();
+            };
+            remove.action = () -> {
+                s.removeLast();
+                refresh.run();
+            };
+            clear.action = () -> {
+                s.clearAll();
+                refresh.run();
+            };
+            refresh.run();
         });
 
         // V6.7：珍珠点映射设置（miku 珍珠大管家同款表格：用户名 | 坐标 | 删除；底部 重置 | 加号）

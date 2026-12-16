@@ -6,6 +6,7 @@ import com.fo.addon.ancient.core.AncientSeedStore;
 import com.fo.addon.pathing.IPathManager;
 import com.fo.addon.pathing.PathManagers;
 import com.fo.addon.utils.FoStopKey;
+import com.fo.addon.utils.TrialChamberListSetting;
 import com.fo.addon.utils.VaultEspLogic;
 import com.fo.addon.utils.VaultPreviewLogic;
 import com.fo.addon.vault.CorridorDigger;
@@ -13,6 +14,9 @@ import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
 import com.fo.addon.vault.FaceRetryLogic;
+import com.fo.addon.vault.TrialChainPlan;
+import com.fo.addon.vault.TrialChamberRecord;
+import com.fo.addon.vault.TrialChamberStore;
 import com.fo.addon.vault.TrialChamberVaultPredictor;
 import com.fo.addon.vault.VaultCorridorStore;
 import com.fo.addon.vault.VaultGuardLogic;
@@ -70,10 +74,11 @@ import java.util.concurrent.CompletableFuture;
 public class FOVaultCorridor extends Module {
 
     private enum Stage {
-        SCANNING, READY, TRAVEL, POSITION, DIG, BUILD, CLEAN, PAUSED, DONE
+        RECORDING, READY, TRAVEL, POSITION, DIG, BUILD, CLEAN, PAUSED, DONE
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
+    private final SettingGroup sgTrials = settings.createGroup("试炼之地");
     private final SettingGroup sgDig = settings.createGroup("挖掘");
     private final SettingGroup sgSeed = settings.createGroup("种子");
     private final SettingGroup sgRender = settings.createGroup("渲染");
@@ -84,6 +89,7 @@ public class FOVaultCorridor extends Module {
         .defaultValue(128)
         .range(32, 500)
         .sliderRange(32, 500)
+        .visible(() -> false)
         .build());
 
     private final Setting<Double> rescanInterval = sgGeneral.add(new DoubleSetting.Builder()
@@ -94,6 +100,7 @@ public class FOVaultCorridor extends Module {
         .max(10.0)
         .sliderMin(0.5)
         .sliderMax(10.0)
+        .visible(() -> false)
         .build());
 
     private final Setting<Boolean> preview = sgGeneral.add(new BoolSetting.Builder()
@@ -122,13 +129,13 @@ public class FOVaultCorridor extends Module {
 
     private final Setting<Boolean> clearAbandoned = sgGeneral.add(new BoolSetting.Builder()
         .name("清空放弃记录")
-        .description("清掉当前服务器记下的放弃宝库，重新扫描组网；会自动复位。")
+        .description("清掉当前服务器记下的放弃宝库，重新预演；会自动复位。")
         .defaultValue(false)
         .build());
 
     private final Setting<Boolean> clearConnected = sgGeneral.add(new BoolSetting.Builder()
         .name("清空已连")
-        .description("清掉当前服务器记下的已连宝库，重新扫描组网；会自动复位。")
+        .description("清掉当前服务器记下的已连宝库，重新预演；会自动复位。")
         .defaultValue(false)
         .build());
 
@@ -220,6 +227,7 @@ public class FOVaultCorridor extends Module {
         .name("种子推演")
         .description("用种子推算未加载区块里整座试炼之地的不详宝库。")
         .defaultValue(true)
+        .visible(() -> false)
         .build());
 
     private final Setting<SettingColor> vaultColor = sgRender.add(new ColorSetting.Builder()
@@ -232,6 +240,7 @@ public class FOVaultCorridor extends Module {
         .name("预测颜色")
         .description("全量种子推演出来、还没实地确认的宝库颜色。")
         .defaultValue(new SettingColor(255, 240, 120, 180))
+        .visible(() -> false)
         .build());
 
     private final Setting<SettingColor> targetColor = sgRender.add(new ColorSetting.Builder()
@@ -334,11 +343,15 @@ public class FOVaultCorridor extends Module {
 
     private final CorridorDigger digger = new CorridorDigger();
     private VaultCorridorStore store = new VaultCorridorStore();
+    private TrialChamberStore chamberStore = new TrialChamberStore();
+    private final TrialChamberListSetting trialList;
 
-    private Stage stage = Stage.SCANNING;
+    private Stage stage = Stage.RECORDING;
     private List<CorridorNetwork.Node> nodes = new ArrayList<>();
     private List<CorridorNetwork.Step> steps = new ArrayList<>();
     private int rootIndex = -1;
+    /** 当前全局图纸里实际参与的试炼之地座数（已连完/放弃的空号会跳过）。 */
+    private int planChambers;
     private int stepIndex;
     private int currentNode = -1;
 
@@ -364,6 +377,7 @@ public class FOVaultCorridor extends Module {
     private int buildTicks;
     private int faceRetryCount;
     private int buildSettleTicks;
+    private int plannedFloorCount;
     private boolean repositionForFace;
     private boolean cleanedEdge;
     private int cleanTicks;
@@ -382,7 +396,20 @@ public class FOVaultCorridor extends Module {
 
     public FOVaultCorridor() {
         super(AddonTemplate.CATEGORY, "FO 不详宝库盾构机",
-            "3 宽 2 高通道串起所有不详宝库，宝库在右列、路过不停，地板铺海晶灯。");
+            "手动记录 1~10 座试炼之地，3 宽 2 高通道把不详宝库串成一条链，地板铺海晶灯。");
+
+        store = VaultCorridorStore.load();
+        chamberStore = TrialChamberStore.load();
+        trialList = sgTrials.add(new TrialChamberListSetting.Builder()
+            .name("试炼之地列表")
+            .description("依次到 1~10 号试炼之地加载区块后点「确定当前位置」；每记录一座自动预演。")
+            .headerText(this::trialHeader)
+            .rowLines(this::trialLines)
+            .footerText(this::trialFooter)
+            .confirmAction(this::recordCurrentChamber)
+            .removeLastAction(this::removeLastChamber)
+            .clearAction(this::clearChamberList)
+            .build());
 
         FoStopKey.install(this);
     }
@@ -390,10 +417,16 @@ public class FOVaultCorridor extends Module {
     @Override
     public void onActivate() {
         store = VaultCorridorStore.load();
+        chamberStore = TrialChamberStore.load();
         loadSeed();
         resetAll();
         lastDimension = mc.world == null ? null : mc.world.getRegistryKey();
-        info("开始扫描半径 %d 格内的不详宝库；渲染完成后点「开始」出发。", scanRadius.get());
+        if (mc.world != null && !chamberStore.chambers(currentScope()).isEmpty()) {
+            rebuildManualPlan();
+        } else {
+            stage = Stage.RECORDING;
+            info("手动选择试炼之地：请到 1 号试炼之地并加载区块，打开设置页「试炼之地」点「确定当前位置（记录下一号）」。");
+        }
     }
 
     @Override
@@ -408,7 +441,8 @@ public class FOVaultCorridor extends Module {
         predictToken++;
         predictFuture = null;
         store.saveIfDirty();
-        stage = Stage.SCANNING;
+        chamberStore.saveIfDirty();
+        stage = Stage.RECORDING;
     }
 
     private boolean canResume() {
@@ -453,7 +487,7 @@ public class FOVaultCorridor extends Module {
         lastDimension = null;
         resetPrediction();
         resetNetwork();
-        stage = Stage.SCANNING;
+        stage = Stage.RECORDING;
         pendingDisable = false;
         lastPauseNoticeMs = 0;
         manualReason = "";
@@ -505,6 +539,8 @@ public class FOVaultCorridor extends Module {
         buildTicks = 0;
         faceRetryCount = 0;
         buildSettleTicks = 0;
+        plannedFloorCount = 0;
+        planChambers = 0;
         digger.stop();
         PathManagers.get().stopBuilding();
     }
@@ -521,26 +557,16 @@ public class FOVaultCorridor extends Module {
         Object dimension = mc.world.getRegistryKey();
         if (!Objects.equals(dimension, lastDimension)) {
             lastDimension = dimension;
-            resetScan();
-            resetNetwork();
             predicted.clear();
-            stage = Stage.SCANNING;
-            info("维度变了，重新扫描。");
+            resetNetwork();
+            stage = Stage.RECORDING;
+            info("维度变了，已切换到该维度的试炼之地列表。");
+            rebuildManualPlan();
         }
 
-        scanTick();
-        predictTick();
-
         switch (stage) {
-            case SCANNING -> {
-                // 等后台全量推演把未加载宝库补进来，再组网，避免只连到身边 3 个。
-                if (predict.get() && currentSeed() != null
-                    && predictFuture != null && predictionAppliedToken != predictToken) {
-                    return;
-                }
-                if (passCompleteOnce) {
-                    buildNetwork();
-                }
+            case RECORDING -> {
+                // 等玩家点「确定当前位置」记录下一座试炼之地。
             }
             case READY -> {
                 // 只等「开始」；预先渲染开关不再负责出发，避免关掉渲染就自动开挖。
@@ -575,37 +601,53 @@ public class FOVaultCorridor extends Module {
                 manualSeed = null;
                 seedStore.setSeed(null);
                 seedStore.save();
-                predicted.clear();
                 info("已清除种子。");
             } else {
                 try {
                     manualSeed = AncientSearchLogic.parseSeedInput(text);
                     seedStore.setSeed(manualSeed);
                     boolean saved = seedStore.save();
-                    resetPrediction();
-                    resetScan();
-                    resetNetwork();
-                    stage = Stage.SCANNING;
                     info("已应用种子 %s%s。", text, saved ? "" : "（保存失败，本次有效）");
                 } catch (RuntimeException e) {
                     info("种子解析失败：%s", e.getMessage());
                 }
             }
+            predicted.clear();
+            resetNetwork();
+            stage = Stage.RECORDING;
+            rebuildManualPlan();
         }
         if (start.get()) {
             start.set(false);
             if (stage == Stage.READY && renderReady && !startedOnce) {
-                if (gateOk()) {
-                    startTravel();
+                if (planChambers > 1) {
+                    info("8.2p1 目前只开放手动记录与全局预演；跨试炼之地实际施工将在 8.2p2 开放（先看图纸）。");
+                } else if (planAnchor == null
+                    || mc.player.getBlockPos().getSquaredDistance(planAnchor) > 32.0 * 32.0) {
+                    info("请回到 1 号试炼之地起点 (%d,%d,%d) 附近再点「开始」。",
+                        planAnchor == null ? 0 : planAnchor.getX(),
+                        planAnchor == null ? 0 : planAnchor.getY(),
+                        planAnchor == null ? 0 : planAnchor.getZ());
+                } else if (!planFrozen) {
+                    info("当前图纸还有段没规划成功，检查预演后再点「开始」。");
                 } else {
-                    pauseManual(gateReason());
+                    int haveFloor = countFloor();
+                    if (plannedFloorCount > 0 && haveFloor < plannedFloorCount) {
+                        info("提示：预演预计需要约 %d 个地板方块，背包目前只有 %d 个；不够时男中音会暂停。",
+                            plannedFloorCount, haveFloor);
+                    }
+                    if (gateOk()) {
+                        startTravel();
+                    } else {
+                        pauseManual(gateReason());
+                    }
                 }
             } else if (stage == Stage.PAUSED) {
                 info("暂停中只认「继续」，点「开始」不会重新出发。");
             } else if (startedOnce) {
                 info("已经出发过了；暂停后请点「继续」。");
             } else {
-                info("还没渲染完成，等组网/预先渲染完成后再点「开始」。");
+                info("还没有可施工的图纸：先记录至少 1 座试炼之地并等预演完成，再点「开始」。");
             }
         }
         if (pause.get()) {
@@ -631,22 +673,21 @@ public class FOVaultCorridor extends Module {
             clearAbandoned.set(false);
             int removed = store.clearAbandoned(currentScope());
             store.saveIfDirty();
-            resetPrediction();
-            resetScan();
+            predicted.clear();
             resetNetwork();
-            stage = Stage.SCANNING;
-            info("已清空 %d 条放弃记录，重新扫描。", removed);
+            stage = Stage.RECORDING;
+            rebuildManualPlan();
+            info("已清空 %d 条放弃记录，已重新预演。", removed);
         }
         if (clearConnected.get()) {
             clearConnected.set(false);
             int removed = store.clearConnected(currentScope());
             boolean saved = store.saveIfDirty();
-            resetPrediction();
-            resetScan();
+            predicted.clear();
             resetNetwork();
-            PathManagers.get().stop();
-            stage = Stage.SCANNING;
-            info("已清空 %d 条已连记录%s，重新扫描组网。", removed, saved ? "" : "（保存失败，本次有效）");
+            stage = Stage.RECORDING;
+            rebuildManualPlan();
+            info("已清空 %d 条已连记录%s，已重新预演。", removed, saved ? "" : "（保存失败，本次有效）");
         }
     }
 
@@ -697,8 +738,8 @@ public class FOVaultCorridor extends Module {
         }
         resetScan();
         resetNetwork();
-        stage = Stage.SCANNING;
-        info("没有可续的进度，重新扫描。");
+        stage = Stage.RECORDING;
+        info("没有可续的进度，已回到试炼之地记录模式。");
     }
 
     private void resumeCurrentFace() {
@@ -955,6 +996,374 @@ public class FOVaultCorridor extends Module {
         });
     }
 
+    // ==================== 手动试炼之地（8.2p1） ====================
+
+    private String trialHeader() {
+        String scope = currentScope();
+        int count = scope == null ? 0 : chamberStore.count(scope);
+        return "已记录 " + count + " / " + TrialChamberStore.MAX_CHAMBERS + " 座试炼之地";
+    }
+
+    private List<String> trialLines() {
+        String scope = currentScope();
+        if (scope == null) {
+            return List.of();
+        }
+        List<TrialChamberRecord> records = chamberStore.chambers(scope);
+        List<String> lines = new ArrayList<>();
+        for (int i = 0; i < records.size(); i++) {
+            TrialChamberRecord r = records.get(i);
+            int available = 0;
+            for (TrialChamberRecord.Vault v : r.vaults()) {
+                if (!store.isConnected(scope, v.x(), v.y(), v.z())
+                    && !store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+                    available++;
+                }
+            }
+            lines.add((i + 1) + " 号｜起点区块 (" + r.startChunkX() + "," + r.startChunkZ()
+                + ")｜不祥宝库 " + r.vaultCount() + " 个｜现场验证 " + r.verifiedCount()
+                + " 个｜可用 " + available + " 个");
+        }
+        return lines;
+    }
+
+    private String trialFooter() {
+        String scope = currentScope();
+        if (scope == null) {
+            return "";
+        }
+        List<TrialChamberRecord> records = chamberStore.chambers(scope);
+        if (startedOnce) {
+            return "正在施工，列表已锁定。";
+        }
+        if (records.isEmpty()) {
+            return "到 1 号试炼之地加载区块后点「确定当前位置（记录下一号）」。";
+        }
+        Long seed = currentSeed();
+        Long stored = chamberStore.seed(scope);
+        if (seed == null) {
+            return "先填写「种子」并点「应用种子」。";
+        }
+        if (stored != null && stored.longValue() != seed.longValue()) {
+            return "当前种子与已记录列表不一致：恢复原种子或清空列表重新记录。";
+        }
+        if (records.size() >= TrialChamberStore.MAX_CHAMBERS) {
+            return "已满 10 号；可看全局预演，或清空列表重新选。";
+        }
+        if (records.size() > 1) {
+            return "请前往 " + (records.size() + 1) + " 号试炼之地并加载区块；到了再点「确定当前位置」（8.2p1 跨号隧道只预演）。";
+        }
+        return "请前往 " + (records.size() + 1) + " 号试炼之地并加载区块；到了再点「确定当前位置」。";
+    }
+
+    private boolean canEditTrialList() {
+        return !startedOnce && (stage == Stage.RECORDING || stage == Stage.READY);
+    }
+
+    private void recordCurrentChamber() {
+        if (!isActive()) {
+            info("请先开启模块再记录试炼之地。");
+            return;
+        }
+        if (mc.player == null || mc.world == null) {
+            return;
+        }
+        if (!canEditTrialList()) {
+            info("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
+            return;
+        }
+        String scope = currentScope();
+        if (scope == null) {
+            return;
+        }
+        Long seed = currentSeed();
+        if (seed == null) {
+            info("当前没有可用的世界种子；先在「种子」里填好并点「应用种子」。");
+            return;
+        }
+        int recordNumber = chamberStore.count(scope) + 1;
+        if (recordNumber > TrialChamberStore.MAX_CHAMBERS) {
+            info("最多记录 10 座试炼之地；要重选请点「清空列表」。");
+            return;
+        }
+        Long storedSeed = chamberStore.seed(scope);
+        if (recordNumber > 1 && (storedSeed == null || storedSeed.longValue() != seed.longValue())) {
+            info("当前种子与已记录列表不一致；请恢复原种子或清空列表重新记录。");
+            return;
+        }
+
+        BlockPos playerPos = mc.player.getBlockPos();
+        TrialChamberVaultPredictor.Chamber chamber = TrialChamberVaultPredictor.findChamberAt(
+            seed, playerPos.getX(), playerPos.getY(), playerPos.getZ(), 64.0);
+        if (chamber == null) {
+            info("附近没有找到试炼之地；请站到试炼之地里面并加载区块后再点「确定当前位置」。");
+            return;
+        }
+        List<TrialChamberRecord> existing = chamberStore.chambers(scope);
+        for (int i = 0; i < existing.size(); i++) {
+            if (existing.get(i).isSameStructure(chamber.startChunkX(), chamber.startChunkZ())) {
+                info("这座已经是 %d 号试炼之地，不用重复记录。", i + 1);
+                return;
+            }
+        }
+
+        int loaded = 0;
+        int matched = 0;
+        for (TrialChamberVaultPredictor.PredictedVault v : chamber.vaults()) {
+            if (!mc.world.getChunkManager().isChunkLoaded(v.x() >> 4, v.z() >> 4)) {
+                continue;
+            }
+            loaded++;
+            if (isOminous(mc.world.getBlockState(new BlockPos(v.x(), v.y(), v.z())))) {
+                matched++;
+            }
+        }
+        if (loaded == 0) {
+            info("这座试炼之地的区块还没加载完；等一会儿再点「确定当前位置」。");
+            return;
+        }
+        if (matched == 0) {
+            info("种子推演和现场对不上（种子/版本可能不对），没有记录。");
+            return;
+        }
+
+        List<TrialChamberRecord.Vault> available = new ArrayList<>();
+        for (TrialChamberVaultPredictor.PredictedVault v : chamber.vaults()) {
+            if (store.isConnected(scope, v.x(), v.y(), v.z())
+                || store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+                continue;
+            }
+            available.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
+        }
+        if (available.isEmpty()) {
+            info("这座试炼之地的宝库都已经连完或放弃了，不需要再记录。");
+            return;
+        }
+        TrialChamberRecord.Vault entry = nearestVault(available, playerPos.getX(), playerPos.getY(), playerPos.getZ());
+        BlockPos entryPos = new BlockPos(entry.x(), entry.y(), entry.z());
+        BlockPos anchor = safeStandNear(entryPos);
+        if (anchor == null || anchor.equals(entryPos)) {
+            anchor = playerPos;
+        }
+
+        List<TrialChamberRecord.Vault> vaults = new ArrayList<>();
+        for (TrialChamberVaultPredictor.PredictedVault v : chamber.vaults()) {
+            vaults.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
+        }
+        TrialChamberRecord record = new TrialChamberRecord(
+            chamber.startChunkX(), chamber.startChunkZ(),
+            chamber.minX(), chamber.minY(), chamber.minZ(), chamber.maxX(), chamber.maxY(), chamber.maxZ(),
+            playerPos.getX(), playerPos.getY(), playerPos.getZ(),
+            entry.x(), entry.y(), entry.z(),
+            anchor.getX(), anchor.getY(), anchor.getZ(),
+            matched, loaded, vaults);
+
+        TrialChamberStore.AddResult result = chamberStore.add(scope, seed, record);
+        if (result != TrialChamberStore.AddResult.ADDED) {
+            switch (result) {
+                case DUPLICATE -> info("这座试炼之地已经记录过了。");
+                case FULL -> info("最多记录 10 座试炼之地。");
+                case SEED_MISMATCH -> info("当前种子与已记录列表不一致，没有记录。");
+                default -> { }
+            }
+            return;
+        }
+        boolean saved = chamberStore.saveIfDirty();
+        info("已记录 %d 号试炼之地：起点区块 (%d,%d)，不祥宝库 %d 个，现场验证 %d/%d 个%s。",
+            recordNumber, chamber.startChunkX(), chamber.startChunkZ(), vaults.size(),
+            matched, loaded, saved ? "" : "（保存失败，本次有效）");
+        rebuildManualPlan();
+        if (recordNumber >= TrialChamberStore.MAX_CHAMBERS) {
+            info("已满 10 号；可以看全局预演（跨号实际施工在 8.2p2 开放）。");
+        } else {
+            info("请前往 %d 号试炼之地并加载区块；到了之后再点「确定当前位置」。", recordNumber + 1);
+        }
+    }
+
+    private static TrialChamberRecord.Vault nearestVault(List<TrialChamberRecord.Vault> vaults,
+                                                         int x, int y, int z) {
+        TrialChamberRecord.Vault best = vaults.get(0);
+        double bestDist = Double.MAX_VALUE;
+        for (TrialChamberRecord.Vault v : vaults) {
+            double dx = v.x() - x;
+            double dy = v.y() - y;
+            double dz = v.z() - z;
+            double d = dx * dx + dy * dy + dz * dz;
+            if (d < bestDist) {
+                bestDist = d;
+                best = v;
+            }
+        }
+        return best;
+    }
+
+    private void removeLastChamber() {
+        if (!isActive()) {
+            info("请先开启模块再修改试炼之地列表。");
+            return;
+        }
+        if (!canEditTrialList()) {
+            info("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
+            return;
+        }
+        String scope = currentScope();
+        TrialChamberRecord removed = chamberStore.removeLast(scope);
+        if (removed == null) {
+            info("列表是空的，没有可删除的试炼之地。");
+            return;
+        }
+        boolean saved = chamberStore.saveIfDirty();
+        info("已删除最后一号试炼之地：起点区块 (%d,%d)%s。",
+            removed.startChunkX(), removed.startChunkZ(), saved ? "" : "（保存失败，本次有效）");
+        rebuildManualPlan();
+    }
+
+    private void clearChamberList() {
+        if (!isActive()) {
+            info("请先开启模块再修改试炼之地列表。");
+            return;
+        }
+        if (!canEditTrialList()) {
+            info("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
+            return;
+        }
+        String scope = currentScope();
+        int removed = chamberStore.clear(scope);
+        boolean saved = chamberStore.saveIfDirty();
+        predicted.clear();
+        resetNetwork();
+        stage = Stage.RECORDING;
+        info("已清空 %d 座试炼之地列表%s；请到 1 号试炼之地重新记录。",
+            removed, saved ? "" : "（保存失败，本次有效）");
+    }
+
+    /**
+     * 用手动记录列表重建全局图纸与预演：每座内部同层优先，跨号隧道接到下一号入口。
+     * 8.2p1 里跨号隧道只预演不施工；单座试炼之地仍可按原流程实际开挖。
+     */
+    private void rebuildManualPlan() {
+        if (mc.world == null) {
+            return;
+        }
+        resetNetwork();
+        stage = Stage.RECORDING;
+        planChambers = 0;
+        String scope = currentScope();
+        if (scope == null) {
+            return;
+        }
+        List<TrialChamberRecord> records = chamberStore.chambers(scope);
+        if (records.isEmpty()) {
+            return;
+        }
+        Long seed = currentSeed();
+        if (seed == null) {
+            info("没有可用的世界种子；请先在「种子」里填好并点「应用种子」。");
+            return;
+        }
+        Long storedSeed = chamberStore.seed(scope);
+        if (storedSeed == null || storedSeed.longValue() != seed.longValue()) {
+            info("当前种子与已记录的试炼之地列表不一致；请恢复原种子或点「清空列表」重新记录。");
+            return;
+        }
+
+        List<TrialChainPlan.ChamberInput> inputs = new ArrayList<>();
+        for (int i = 0; i < records.size(); i++) {
+            TrialChamberRecord r = records.get(i);
+            List<CorridorNetwork.Node> available = new ArrayList<>();
+            for (TrialChamberRecord.Vault v : r.vaults()) {
+                if (store.isConnected(scope, v.x(), v.y(), v.z())
+                    || store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+                    continue;
+                }
+                available.add(v.node());
+            }
+            if (available.isEmpty()) {
+                continue;
+            }
+            CorridorNetwork.Node preferred = null;
+            CorridorNetwork.Node recordEntry = new CorridorNetwork.Node(r.entryX(), r.entryY(), r.entryZ());
+            if (available.contains(recordEntry)) {
+                preferred = recordEntry;
+            }
+            inputs.add(new TrialChainPlan.ChamberInput(i + 1, available,
+                r.confirmX(), r.confirmY(), r.confirmZ(), preferred,
+                r.anchorX(), r.anchorY(), r.anchorZ()));
+        }
+        if (inputs.isEmpty()) {
+            info("已记录的试炼之地里没有可连的宝库（可能都已经连完或放弃）。");
+            return;
+        }
+        TrialChainPlan.Plan plan = TrialChainPlan.build(inputs);
+        if (plan.isEmpty()) {
+            info("全局链为空，无法预演。");
+            return;
+        }
+        nodes = new ArrayList<>(plan.nodes());
+        steps = new ArrayList<>(plan.steps());
+        rootIndex = plan.rootIndex();
+        planChambers = plan.chamberCount();
+        rootMarked = false;
+        startedOnce = false;
+        renderReady = false;
+        planAnchor = new BlockPos(plan.anchorX(), plan.anchorY(), plan.anchorZ());
+        if (steps.isEmpty()) {
+            planFrozen = true;
+            stage = Stage.READY;
+            renderReady = true;
+            info("全局链只有 1 个可连宝库，没有需要开挖的通道。");
+            return;
+        }
+        buildManualPreview(planAnchor);
+        if (!planFrozen) {
+            info("全局预演有段没规划成功，请检查列表/种子/站位。");
+            return;
+        }
+        stage = Stage.READY;
+        renderReady = true;
+        info("全局预演：%d 座试炼之地、%d 个宝库、%d 段；起点 (%d,%d,%d)。",
+            planChambers, nodes.size(), steps.size(),
+            planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
+    }
+
+    /** 用给定的起点锚点算全局图纸并画预演（不再依赖当前区块是否加载）。 */
+    private void buildManualPreview(BlockPos anchor) {
+        previewFloors.clear();
+        previewTunnels.clear();
+        previewKeys.clear();
+        plannedRoutes.clear();
+        planFrozen = false;
+        if (anchor == null || rootIndex < 0 || rootIndex >= nodes.size()) {
+            return;
+        }
+        planAnchor = anchor;
+        CorridorPlan.Plan plan = CorridorPlan.plan(nodes, steps, rootIndex,
+            anchor.getX(), anchor.getY(), anchor.getZ());
+        plannedRoutes.addAll(plan.routes());
+        planFrozen = plan.frozen();
+        int totalFaces = plan.faceCount();
+        int skipped = plan.skipped();
+        for (CorridorGeometry.Route r : plan.routes()) {
+            if (r == null) {
+                continue;
+            }
+            for (CorridorGeometry.Face face : r.faces()) {
+                addFaceBoxes(face);
+            }
+        }
+        if (totalFaces > 0) {
+            int floorCount = totalFaces * 3;
+            int digCount = totalFaces * 6;
+            plannedFloorCount = floorCount;
+            info("预先渲染：宝库 %d｜通道 %d 面｜约挖 %d 块｜海晶灯 %d 个｜预计 %d 分钟%s",
+                nodes.size(), totalFaces, digCount, floorCount, Math.max(1, digCount / 120),
+                skipped > 0 ? "｜" + skipped + " 段极端同点垂差暂未画" : "");
+        } else {
+            plannedFloorCount = 0;
+            info("预先渲染：没有可画的通道。");
+        }
+    }
+
     // ==================== 组网 ====================
 
     private void buildNetwork() {
@@ -1195,9 +1604,8 @@ public class FOVaultCorridor extends Module {
             return;
         }
         CorridorNetwork.Node root = nodes.get(rootIndex);
-        if (!planFrozen) {
-            // 起点区块可能这会儿才加载好：按同一套规则重算一次图纸（预演格和施工格一起换）。
-            buildPreview();
+        if (!planFrozen && planAnchor != null) {
+            buildManualPreview(planAnchor);
         }
         // 走预演定死的同一个锚点，不再每次重新挑落脚点，否则第一段就从别处起算。
         travelGoal = planAnchor != null ? planAnchor
@@ -1328,13 +1736,13 @@ public class FOVaultCorridor extends Module {
     }
 
     private void beginEdge() {
-        if (stepIndex >= steps.size()) {
-            finishAll();
-            return;
-        }
         if (!rootMarked && rootIndex >= 0 && rootIndex < nodes.size()) {
             markConnected(nodes.get(rootIndex));
             rootMarked = true;
+        }
+        if (stepIndex >= steps.size()) {
+            finishAll();
+            return;
         }
         CorridorNetwork.Step step = steps.get(stepIndex);
         CorridorNetwork.Node target = nodes.get(step.to());
@@ -1747,25 +2155,12 @@ public class FOVaultCorridor extends Module {
     }
 
     private void finishAll() {
-        if (hasUnconnectedHits()) {
-            info("这一轮挖完，扫描又发现新宝库，重新组网继续。");
-            resetNetwork();
-            stage = Stage.SCANNING;
-            return;
-        }
         String scope = currentScope();
-        int left = 0;
-        for (TrialChamberVaultPredictor.PredictedVault v : predicted.values()) {
-            if (!store.isConnected(scope, v.x(), v.y(), v.z())) {
-                left++;
-            }
-        }
         String back = planAnchor != null
             ? "；通道是通的，可原路走回起点 (" + planAnchor.getX() + "," + planAnchor.getY() + "," + planAnchor.getZ() + ")"
             : "";
-        info("收工：已连 %d 个宝库，放弃 %d 个%s%s。",
-            store.connectedCount(scope), store.abandonedCount(scope),
-            left > 0 ? "；还有 " + left + " 个预测宝库在未加载区块，走近后重开可继续" : "", back);
+        info("收工：已连 %d 个宝库，放弃 %d 个%s。",
+            store.connectedCount(scope), store.abandonedCount(scope), back);
         stage = Stage.DONE;
         pendingDisable = true;
         digger.stop();
@@ -1779,11 +2174,13 @@ public class FOVaultCorridor extends Module {
 
     private Set<Long> vaultKeys() {
         Set<Long> keys = new HashSet<>();
-        for (VaultEspLogic.Hit hit : hits.values()) {
-            keys.add(BlockPos.asLong(hit.x(), hit.y(), hit.z()));
-        }
-        for (TrialChamberVaultPredictor.PredictedVault v : predicted.values()) {
-            keys.add(v.key());
+        String scope = currentScope();
+        if (scope != null) {
+            for (TrialChamberRecord record : chamberStore.chambers(scope)) {
+                for (TrialChamberRecord.Vault v : record.vaults()) {
+                    keys.add(BlockPos.asLong(v.x(), v.y(), v.z()));
+                }
+            }
         }
         for (CorridorNetwork.Node node : nodes) {
             keys.add(BlockPos.asLong(node.x(), node.y(), node.z()));
@@ -1827,33 +2224,34 @@ public class FOVaultCorridor extends Module {
         if (!renderVault.get()) {
             return;
         }
-        for (VaultEspLogic.Hit hit : hits.values()) {
-            BlockPos pos = new BlockPos(hit.x(), hit.y(), hit.z());
-            SettingColor color;
-            if (store.isConnected(scope, hit.x(), hit.y(), hit.z())) {
-                color = connectedColor.get();
-            } else if (store.isAbandoned(scope, hit.x(), hit.y(), hit.z())) {
-                color = abandonedColor.get();
-            } else if (targetNode != null
-                && targetNode.x() == hit.x() && targetNode.y() == hit.y() && targetNode.z() == hit.z()) {
-                color = targetColor.get();
-            } else if (rootIndex >= 0 && rootIndex < nodes.size()
-                && nodes.get(rootIndex).x() == hit.x()
-                && nodes.get(rootIndex).y() == hit.y()
-                && nodes.get(rootIndex).z() == hit.z()) {
-                color = startColor.get();
-            } else {
-                color = vaultColor.get();
+        Set<Long> drawn = new HashSet<>();
+        if (scope != null) {
+            for (TrialChamberRecord record : chamberStore.chambers(scope)) {
+                for (TrialChamberRecord.Vault v : record.vaults()) {
+                    long key = BlockPos.asLong(v.x(), v.y(), v.z());
+                    if (!drawn.add(key)) {
+                        continue;
+                    }
+                    BlockPos pos = new BlockPos(v.x(), v.y(), v.z());
+                    SettingColor color;
+                    if (store.isConnected(scope, v.x(), v.y(), v.z())) {
+                        color = connectedColor.get();
+                    } else if (store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+                        color = abandonedColor.get();
+                    } else if (targetNode != null
+                        && targetNode.x() == v.x() && targetNode.y() == v.y() && targetNode.z() == v.z()) {
+                        color = targetColor.get();
+                    } else if (rootIndex >= 0 && rootIndex < nodes.size()
+                        && nodes.get(rootIndex).x() == v.x()
+                        && nodes.get(rootIndex).y() == v.y()
+                        && nodes.get(rootIndex).z() == v.z()) {
+                        color = startColor.get();
+                    } else {
+                        color = vaultColor.get();
+                    }
+                    event.renderer.box(pos, color, color, ShapeMode.Sides, 0);
+                }
             }
-            event.renderer.box(pos, color, color, ShapeMode.Sides, 0);
-        }
-
-        for (TrialChamberVaultPredictor.PredictedVault v : predicted.values()) {
-            BlockPos pos = new BlockPos(v.x(), v.y(), v.z());
-            boolean isTarget = targetNode != null
-                && targetNode.x() == v.x() && targetNode.y() == v.y() && targetNode.z() == v.z();
-            SettingColor color = isTarget ? targetColor.get() : predictedColor.get();
-            event.renderer.box(pos, color, color, ShapeMode.Sides, 0);
         }
 
         if (rootIndex >= 0 && rootIndex < nodes.size()) {
@@ -1933,11 +2331,17 @@ public class FOVaultCorridor extends Module {
         if (mc.world == null) {
             return false;
         }
+        if (!mc.world.getChunkManager().isChunkLoaded(pos.getX() >> 4, pos.getZ() >> 4)) {
+            return false;
+        }
         String actual = Registries.BLOCK.getId(mc.world.getBlockState(pos).getBlock()).toString();
         return VaultPreviewLogic.hidePlacedFloor(options().floorBlockId(), actual);
     }
 
     private boolean isAirAt(int x, int y, int z) {
-        return mc.world != null && mc.world.getBlockState(new BlockPos(x, y, z)).isAir();
+        if (mc.world == null || !mc.world.getChunkManager().isChunkLoaded(x >> 4, z >> 4)) {
+            return false;
+        }
+        return mc.world.getBlockState(new BlockPos(x, y, z)).isAir();
     }
 }

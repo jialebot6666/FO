@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -85,5 +86,30 @@ class TrialChamberVaultPredictorTest {
                     v.startChunkX(), v.startChunkZ(), centerX, centerZ, radius),
                 "结果里的结构起点必须在扫描半径内：" + v);
         }
+    }
+
+    @Test
+    void chambersAroundExposeBoundsAndVaults() {
+        long seed = -7346913998703726680L;
+        List<TrialChamberVaultPredictor.Chamber> chambers =
+            TrialChamberVaultPredictor.chambersAround(seed, 56150, 103490, 128);
+        TrialChamberVaultPredictor.Chamber chamber = chambers.stream()
+            .filter(c -> c.startChunkX() == 3511 && c.startChunkZ() == 6467)
+            .findFirst().orElse(null);
+        assertNotNull(chamber, "附近应能算出起点区块 (3511,6467) 的试炼之地");
+        assertEquals(6, chamber.vaults().size());
+        assertTrue(chamber.contains(56141, -34, 103492), "包围盒应包含日志里的宝库位置");
+        assertEquals(0.0, chamber.distanceSq(56141, -34, 103492));
+    }
+
+    @Test
+    void findChamberAtFindsChamberContainingPlayer() {
+        long seed = -7346913998703726680L;
+        TrialChamberVaultPredictor.Chamber chamber =
+            TrialChamberVaultPredictor.findChamberAt(seed, 56150, -20, 103490, 64);
+        assertNotNull(chamber);
+        assertEquals(3511, chamber.startChunkX());
+        assertEquals(6467, chamber.startChunkZ());
+        assertTrue(chamber.contains(56150, -20, 103490));
     }
 }
