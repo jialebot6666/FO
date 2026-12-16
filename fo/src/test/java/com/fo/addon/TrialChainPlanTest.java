@@ -2,6 +2,8 @@ package com.fo.addon;
 
 import com.fo.addon.vault.CorridorNetwork.Node;
 import com.fo.addon.vault.CorridorNetwork.Step;
+import com.fo.addon.vault.CorridorGeometry;
+import com.fo.addon.vault.CorridorPlan;
 import com.fo.addon.vault.TrialChainPlan;
 import com.fo.addon.vault.TrialChainPlan.ChamberInput;
 import com.fo.addon.vault.TrialChainPlan.Entry;
@@ -33,11 +35,11 @@ public class TrialChainPlanTest {
     }
 
     @Test
-    void buildsChamberEntriesAndSameLayerInternalOrder() {
+    void buildsChamberEntriesByShortestTotalRoute() {
         Plan plan = TrialChainPlan.build(List.of(first(), second()));
 
-        assertEquals(List.of(B, A, C, E, D, F), plan.nodes(),
-            "1号从首选入口B起同层先连A再换层到C；2号入口选离C最近的E，再同层D/F");
+        assertEquals(List.of(B, A, C, D, F, E), plan.nodes(),
+            "1号从首选入口B起按实际最短路线连A再上C；2号入口选总路线最短的D，再F、E");
         assertEquals(2, plan.chamberCount());
         assertEquals(0, plan.rootIndex());
         assertEquals(-1, plan.anchorX());
@@ -52,7 +54,7 @@ public class TrialChainPlanTest {
 
         Entry two = plan.entries().get(1);
         assertEquals(2, two.chamberNumber());
-        assertEquals(E, two.entry());
+        assertEquals(D, two.entry());
         assertEquals(3, two.nodeIndex());
         assertEquals(3, two.vaultCount());
     }
@@ -106,5 +108,39 @@ public class TrialChainPlanTest {
         assertTrue(TrialChainPlan.build(List.of(new ChamberInput(1, List.of(), 0, 0, 0, null, 0, 0, 0)))
             .isEmpty());
         assertFalse(TrialChainPlan.build(List.of(first())).isEmpty());
+    }
+
+    @Test
+    void descendingMultiChamberChainIsRealizableWithoutStacking() {
+        // 1号在高处，2号下降，3号再下降：旧版下降坡铺得太长，2号路线会压在3号路线正上方
+        Node oneA = new Node(0, 96, 0);
+        Node oneB = new Node(10, 96, 5);
+        Node oneC = new Node(0, 96, 10);
+        Node twoA = new Node(10, 64, 0);
+        Node twoB = new Node(20, 64, 5);
+        Node twoC = new Node(30, 64, 10);
+        Node threeA = new Node(10, 32, 0);
+        Node threeB = new Node(20, 32, 5);
+        ChamberInput first = new ChamberInput(1, List.of(oneA, oneB, oneC),
+            0, 96, 0, oneA, 1, 96, 1);
+        ChamberInput second = new ChamberInput(2, List.of(twoA, twoB, twoC),
+            20, 64, 5, twoA, 20, 64, 5);
+        ChamberInput third = new ChamberInput(3, List.of(threeA, threeB),
+            15, 32, 2, threeA, 15, 32, 2);
+        Plan chain = TrialChainPlan.build(List.of(first, second, third));
+        CorridorPlan.Plan plan = CorridorPlan.plan(chain.nodes(), chain.steps(),
+            chain.rootIndex(), chain.anchorX(), chain.anchorY(), chain.anchorZ());
+        assertTrue(plan.frozen(), "多号递减链的每一段都必须能规划");
+        List<CorridorGeometry.Footprint> footprints = new java.util.ArrayList<>();
+        for (CorridorGeometry.Route route : plan.routes()) {
+            assertTrue(route != null, "每段路线都不该为空");
+            footprints.add(CorridorGeometry.footprint(route));
+        }
+        for (int i = 0; i < footprints.size(); i++) {
+            for (int j = i + 1; j < footprints.size(); j++) {
+                assertFalse(footprints.get(i).conflicts(footprints.get(j)),
+                    "第 " + (i + 1) + " 段与第 " + (j + 1) + " 段不能叠在一起");
+            }
+        }
     }
 }

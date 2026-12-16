@@ -7,9 +7,9 @@ import java.util.List;
  * 多座试炼之地的手动全局链规划（纯逻辑，可单测）：
  *
  * <pre>
- * 1 号入口 → 1 号内部其余宝库（同层优先）
- *   → 1→2 跨号隧道（目标 = 2 号入口，2 号里离 1 号出口最近的宝库）
- *   → 2 号内部其余宝库（同层优先，从 2 号入口起算）
+ * 1 号入口 → 1 号内部其余宝库（按实际路线最短）
+ *   → 1→2 跨号隧道（目标 = 2 号入口，2 号里让「跨号隧道 + 2 号内部」总长最短的宝库）
+ *   → 2 号内部其余宝库（按实际路线最短）
  *   → …
  * </pre>
  *
@@ -71,63 +71,58 @@ public final class TrialChainPlan {
         if (inputs == null || inputs.isEmpty()) {
             return Plan.empty();
         }
-        List<CorridorNetwork.Node> allVaults = new ArrayList<>();
-        for (ChamberInput input : inputs) {
-            if (input != null) {
-                allVaults.addAll(input.vaults());
-            }
-        }
         List<CorridorNetwork.Node> visit = new ArrayList<>();
         List<Entry> entries = new ArrayList<>();
-        CorridorNetwork.Node previousExit = null;
         int anchorX = 0;
         int anchorY = 0;
         int anchorZ = 0;
+        int[] currentAnchor = null;
         boolean first = true;
+        List<CorridorGeometry.Footprint> previous = new ArrayList<>();
 
         for (ChamberInput input : inputs) {
             if (input == null || input.vaults().isEmpty()) {
                 continue;
             }
             List<CorridorNetwork.Node> vaults = input.vaults();
-            CorridorNetwork.Node entry;
             if (first) {
-                entry = chooseFirstEntry(input);
+                CorridorNetwork.Node entry = chooseFirstEntry(input);
                 anchorX = input.anchorX();
                 anchorY = input.anchorY();
                 anchorZ = input.anchorZ();
-            } else {
-                entry = nearest(vaults, previousExit);
-            }
-            int localRoot = vaults.indexOf(entry);
-            if (localRoot < 0) {
-                entry = vaults.get(0);
-                localRoot = 0;
-            }
-            CorridorNetwork.Weigher weigher = (a, b) -> edgeWeight(a, b, allVaults);
-            List<CorridorNetwork.Step> internal = CorridorNetwork.chainOrder(vaults, weigher, localRoot);
+                currentAnchor = new int[]{anchorX, anchorY, anchorZ};
+                entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
+                visit.add(entry);
 
-            int entryNodeIndex = visit.size();
-            visit.add(entry);
-            entries.add(new Entry(input.number(), entry, entryNodeIndex, vaults.size()));
-            int localCurrent = localRoot;
-            for (CorridorNetwork.Step step : internal) {
-                if (step.from() != localCurrent) {
-                    continue;
+                List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
+                remaining.remove(entry);
+                Order order = greedyOrder(currentAnchor, remaining, previous);
+                if (order != null) {
+                    visit.addAll(order.nodes());
+                    currentAnchor = order.finalAnchor();
+                    previous.addAll(order.added());
+                } else {
+                    // 极端规划失败时仍按原顺序补齐，至少让调用方看到完整列表。
+                    visit.addAll(remaining);
                 }
-                visit.add(vaults.get(step.to()));
-                localCurrent = step.to();
-            }
-            // 防御：极端情况下 chainOrder 没覆盖全部（不应发生），按原顺序补齐，保证不漏。
-            for (int i = 0; i < vaults.size(); i++) {
-                if (i == localRoot) continue;
-                CorridorNetwork.Node n = vaults.get(i);
-                if (!visit.subList(entryNodeIndex, visit.size()).contains(n)) {
-                    visit.add(n);
+                first = false;
+            } else {
+                ChamberOrder chosen = shortestChamber(vaults, currentAnchor, previous);
+                if (chosen == null) {
+                    CorridorNetwork.Node entry = nearest(vaults, node(currentAnchor));
+                    entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
+                    visit.add(entry);
+                    List<CorridorNetwork.Node> rest = new ArrayList<>(vaults);
+                    rest.remove(entry);
+                    visit.addAll(rest);
+                } else {
+                    entries.add(new Entry(input.number(), chosen.entry(), visit.size(), vaults.size()));
+                    visit.add(chosen.entry());
+                    visit.addAll(chosen.order());
+                    currentAnchor = chosen.finalAnchor();
+                    previous.addAll(chosen.added());
                 }
             }
-            previousExit = visit.get(visit.size() - 1);
-            first = false;
         }
 
         if (visit.isEmpty()) {
@@ -138,6 +133,98 @@ public final class TrialChainPlan {
             steps.add(new CorridorNetwork.Step(i, i + 1, -1));
         }
         return new Plan(visit, steps, 0, anchorX, anchorY, anchorZ, entries);
+    }
+
+    private record Order(List<CorridorNetwork.Node> nodes, int[] finalAnchor, long cost,
+                         List<CorridorGeometry.Footprint> added) {
+    }
+
+    private record ChamberOrder(CorridorNetwork.Node entry, List<CorridorNetwork.Node> order,
+                                int[] finalAnchor, long cost, List<CorridorGeometry.Footprint> added) {
+    }
+
+    /**
+     * 从 currentAnchor 出发，每次选「实际路线最短」的下一座宝库（不再按同层优先），
+     * 并把上一段实际出口落点作为下一段起点。先看真实规划的 face 数，避免直线距离骗人。
+     */
+    private static Order greedyOrder(int[] startAnchor, List<CorridorNetwork.Node> remaining,
+                                     List<CorridorGeometry.Footprint> previous) {
+        List<CorridorNetwork.Node> left = new ArrayList<>(remaining);
+        List<CorridorNetwork.Node> order = new ArrayList<>();
+        List<CorridorGeometry.Footprint> added = new ArrayList<>();
+        List<CorridorGeometry.Footprint> trial = new ArrayList<>(previous);
+        int[] current = startAnchor.clone();
+        long cost = 0;
+        while (!left.isEmpty()) {
+            CorridorNetwork.Node bestNode = null;
+            CorridorGeometry.Route bestRoute = null;
+            int bestIndex = -1;
+            int bestLength = Integer.MAX_VALUE;
+            for (int i = 0; i < left.size(); i++) {
+                CorridorNetwork.Node candidate = left.get(i);
+                CorridorGeometry.Route route = route(current, candidate, trial);
+                if (route == null || route.faces().isEmpty()) {
+                    continue;
+                }
+                int length = route.faces().size();
+                if (length < bestLength) {
+                    bestLength = length;
+                    bestNode = candidate;
+                    bestRoute = route;
+                    bestIndex = i;
+                }
+            }
+            if (bestNode == null) {
+                return null;
+            }
+            order.add(bestNode);
+            cost += bestLength;
+            CorridorGeometry.Footprint footprint = CorridorGeometry.footprint(bestRoute);
+            trial.add(footprint);
+            added.add(footprint);
+            current = bestRoute.exitStand();
+            left.remove(bestIndex);
+        }
+        return new Order(order, current, cost, added);
+    }
+
+    /** 2 号起：枚举本座入口候选，挑「跨号隧道 + 本座内部最短总和」最小的入口和顺序。 */
+    private static ChamberOrder shortestChamber(List<CorridorNetwork.Node> vaults, int[] startAnchor,
+                                                List<CorridorGeometry.Footprint> previous) {
+        ChamberOrder best = null;
+        for (CorridorNetwork.Node entry : vaults) {
+            CorridorGeometry.Route first = route(startAnchor, entry, previous);
+            if (first == null || first.faces().isEmpty()) {
+                continue;
+            }
+            List<CorridorGeometry.Footprint> trial = new ArrayList<>(previous);
+            CorridorGeometry.Footprint firstFootprint = CorridorGeometry.footprint(first);
+            trial.add(firstFootprint);
+            List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
+            remaining.remove(entry);
+            Order internal = greedyOrder(first.exitStand(), remaining, trial);
+            if (internal == null) {
+                continue;
+            }
+            long total = first.faces().size() + internal.cost();
+            if (best == null || total < best.cost()) {
+                List<CorridorGeometry.Footprint> added = new ArrayList<>(1 + internal.added().size());
+                added.add(firstFootprint);
+                added.addAll(internal.added());
+                best = new ChamberOrder(entry, internal.nodes(), internal.finalAnchor(), total, added);
+            }
+        }
+        return best;
+    }
+
+    private static CorridorGeometry.Route route(int[] anchor, CorridorNetwork.Node target,
+                                                List<CorridorGeometry.Footprint> previous) {
+        return CorridorGeometry.planRoute(anchor[0], anchor[1], anchor[2],
+            target.x(), target.y(), target.z(), previous);
+    }
+
+    private static CorridorNetwork.Node node(int[] anchor) {
+        return new CorridorNetwork.Node(anchor[0], anchor[1], anchor[2]);
     }
 
     private static CorridorNetwork.Node chooseFirstEntry(ChamberInput input) {

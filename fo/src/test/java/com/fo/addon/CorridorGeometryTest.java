@@ -110,14 +110,14 @@ public class CorridorGeometryTest {
 
     @Test
     void rampLegsAreRightAnglesAndDoNotBacktrack() {
-        Route route = CorridorGeometry.planRoute(0, 64, 0, 10, 164, 5);
+        // 水平足够摊开高差：直达 L 形 + 起点侧连续台阶，没有长距离绕行/180° 折返
+        Route route = CorridorGeometry.planRoute(0, 64, 0, 30, 90, 7);
         assertNotNull(route);
+        assertEquals(2, route.legs().size(), "直达路线只应有两段 L 形");
         for (int i = 1; i < route.legs().size(); i++) {
             var prev = route.legs().get(i - 1);
             var cur = route.legs().get(i);
             assertTrue(prev.axis() != cur.axis(), "相邻两段必须是 90 度转弯");
-            assertFalse(prev.axis() == cur.axis() && prev.fixed() == cur.fixed()
-                && prev.dir() == -cur.dir(), "不允许沿同一条中心线原路折返");
         }
         for (int i = 1; i < route.faces().size(); i++) {
             Face prev = route.faces().get(i - 1);
@@ -159,10 +159,20 @@ public class CorridorGeometryTest {
     void upStepStandIsOneBelowFootAndNeedsHeadroom() {
         Route route = CorridorGeometry.planRoute(0, 64, 0, 10, 70, 5);
         assertNotNull(route);
+        Face up = null;
+        for (Face face : route.faces()) {
+            if (face.footY() > face.standY()) {
+                up = face;
+                break;
+            }
+        }
+        assertNotNull(up, "应有连续上台阶面");
+        assertEquals(65, up.footY());
+        assertEquals(64, up.standY());
+        assertEquals(6, CorridorGeometry.stepHeadroomBlocks(up).size());
         Face last = route.lastFace();
         assertEquals(70, last.footY());
-        assertEquals(69, last.standY());
-        assertEquals(6, CorridorGeometry.stepHeadroomBlocks(last).size());
+        assertEquals(70, last.standY(), "高差已在起点侧爬完，最后一面应是平段");
         Face flat = CorridorGeometry.planRoute(0, 64, 0, 10, 64, 5).lastFace();
         assertEquals(flat.footY(), flat.standY());
         assertEquals(0, CorridorGeometry.stepHeadroomBlocks(flat).size());
@@ -236,5 +246,46 @@ public class CorridorGeometryTest {
             assertTrue(b[1] == 64 || b[1] == 65);
         }
         assertEquals(3, CorridorGeometry.floorBlocks(last).size());
+    }
+
+    @Test
+    void everyFaceIsThreeWideTwoHighWithWalkableCenterAndFloor() {
+        int[][] cases = {
+            {0, 64, 0, 10, 64, 5},
+            {0, 64, 0, 12, 70, 5},
+            {0, 64, 0, 30, 88, 2},
+            {0, 64, 0, 6, 88, 2},
+            {0, 120, 0, 8, 70, 3},
+            {10, 64, 10, 10, 96, 10},
+        };
+        for (int[] c : cases) {
+            Route route = CorridorGeometry.planRoute(c[0], c[1], c[2], c[3], c[4], c[5]);
+            assertNotNull(route, java.util.Arrays.toString(c));
+            int previousFoot = c[1];
+            for (Face face : route.faces()) {
+                assertEquals(previousFoot, face.standY(),
+                    "连续行走时下一面的站高必须等于上一面脚高：" + face);
+                assertTrue(Math.abs(face.footY() - face.standY()) <= 1);
+                List<int[]> air = CorridorGeometry.faceBlocks(face);
+                assertEquals(6, air.size(), "每面必须 3 宽 2 高");
+                // 中列两格都是要挖开的空气（宝库右列除外），保证玩家能过
+                boolean centerLow = false;
+                boolean centerHigh = false;
+                for (int[] b : air) {
+                    int lateral = face.axis() == Axis.X ? b[2] : b[0];
+                    if (lateral == face.center() && b[1] == face.footY()) centerLow = true;
+                    if (lateral == face.center() && b[1] == face.footY() + 1) centerHigh = true;
+                }
+                assertTrue(centerLow && centerHigh, "中列两格都必须在通道里");
+                assertEquals(3, CorridorGeometry.floorBlocks(face).size(), "每面必须有 3 格地板");
+                if (face.footY() != face.standY()) {
+                    assertFalse(CorridorGeometry.stepHeadroomBlocks(face).isEmpty(),
+                        "上下台阶面必须补头顶净空");
+                }
+                previousFoot = face.footY();
+            }
+            assertEquals(c[4], previousFoot, "最后脚高必须到达宝库层");
+            assertTrue(route.lastFace().hasVaultOnRight(c[3], c[5]));
+        }
     }
 }

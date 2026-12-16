@@ -67,6 +67,7 @@ public final class CorridorPlan {
 
         Map<Integer, int[]> anchors = new HashMap<>();
         anchors.put(rootIndex, new int[]{startX, startY, startZ});
+        List<CorridorGeometry.Footprint> previous = new ArrayList<>();
 
         for (CorridorNetwork.Step step : steps) {
             int[] from = anchors.get(step.from());
@@ -77,13 +78,14 @@ public final class CorridorPlan {
             CorridorNetwork.Node target = nodes.get(step.to());
             CorridorGeometry.Route route = from == null ? null
                 : CorridorGeometry.planRoute(from[0], from[1], from[2],
-                    target.x(), target.y(), target.z());
+                    target.x(), target.y(), target.z(), previous);
             if (route == null || route.faces().isEmpty()) {
                 routes.add(null);
                 continue;
             }
             routes.add(route);
             anchors.put(step.to(), route.exitStand());
+            previous.add(CorridorGeometry.footprint(route));
         }
         return new Plan(routes, startX, startY, startZ);
     }

@@ -1,7 +1,9 @@
 package com.fo.addon.vault;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 宝库连廊的几何规划（纯逻辑，不依赖 Minecraft 运行时，可单测）。
@@ -109,54 +111,242 @@ public final class CorridorGeometry {
     }
 
     /**
-     * 规划一条从起点到宝库的路线。高度差不再有上限，也不再因为水平长度不够而拒绝。
+     * 规划一条从起点到宝库的路线（8.2p2 新规则，纯逻辑可单测）：
      *
-     * <p>优先用基础 L 形（1 个 90° 弯，最后一段是长直线）。只有 L 形长度不够摊开高差时，
-     * 才在前面接一次 U 形绕行：一条长直线往反方向退出去、90° 侧移 4 格、再一条长直线
-     * 往宝库方向走回来。整条路线最多 4 段、3 个 90° 弯，没有 180° 掉头，
-     * 也不是每 4 格折一次的蛇形或一圈圈的螺旋。
+     * <ul>
+     *   <li>每段只走最短的直达 L 形（最多一个 90° 弯），不再为了摊高差向远处绕行；</li>
+     *   <li>水平长度够摊高差（H ≥ |ΔY|）：所有台阶集中成<b>靠起点一侧</b>的一段连续楼梯，
+     *       其余部分平直；不再把高差平均撒到每个面；</li>
+     *   <li>水平长度不够（H &lt; |ΔY|）：在起点附近建一个<b>3 宽折返楼梯塔</b>
+     *       （两条平行 3 宽梯段 + 3 格平台 180° 折返），把全部高差在起点解决；
+     *       出塔后走平直的 L 形尾巴到宝库。不再用长距离 U 形绕行凑长度。</li>
+     * </ul>
      *
-     * <p>两条候选：最后一段沿 X，或最后一段沿 Z。两条都能把宝库放到右列，
-     * 取总长度更短的那条；总长一样时优先最后一段更长的那条（长直线更稳）。
+     * <p>给出已有路线 footprint 时，会尽量避开与既有通道冲突的候选；全冲突返回 null。
      */
     public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz) {
-        int need = Math.abs(vy - sy);
-        if (sx == vx && sz == vz) {
-            if (need == 0) {
-                return new Route(List.of(), List.of(), sx, sz, sy, vx, vy, vz);
-            }
-            // 水平重合、只有垂差：没有水平通道可以摊台阶，只能绕一个扁 U 上来。
-            return build(sideLoop(sx, sz, need), sx, sy, sz, vx, vy, vz);
-        }
-
-        Option finalX = optionFinalX(sx, sz, vx, vz);
-        Option finalZ = optionFinalZ(sx, sz, vx, vz);
-        Option chosen = choose(finalX, finalZ);
-        if (chosen == null) {
-            return null;
-        }
-
-        List<Leg> raw = chosen.legs();
-        if (totalLength(raw) < need) {
-            raw = uTurn(sx, sz, vx, vz, need);
-            if (raw == null || totalLength(raw) < need) {
-                return null;
-            }
-        }
-        return build(raw, sx, sy, sz, vx, vy, vz);
+        return planRoute(sx, sy, sz, vx, vy, vz, List.of());
     }
 
-    /** 摊高差 + 生成每一面。段数、拐弯数由 raw 决定，这里只负责按长度比例分配升降。 */
+    public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
+                                  List<Footprint> previous) {
+        List<Footprint> blocked = previous == null ? List.of() : previous;
+        int need = Math.abs(vy - sy);
+        if (sx == vx && sz == vz && need == 0) {
+            return new Route(List.of(), List.of(), sx, sz, sy, vx, vy, vz);
+        }
+
+        List<Option> direct = new ArrayList<>(2);
+        Option fx = optionFinalX(sx, sz, vx, vz);
+        Option fz = optionFinalZ(sx, sz, vx, vz);
+        if (fx != null) direct.add(fx);
+        if (fz != null) direct.add(fz);
+        direct.sort((a, b) -> Integer.compare(a.totalLength(), b.totalLength()));
+
+        Route best = null;
+        for (Option option : direct) {
+            List<Leg> raw = option.legs();
+            int horizontal = totalLength(raw);
+            if (horizontal < need) {
+                continue;
+            }
+            // 离开上一段/根锚点先平走至多 2 格，避免第一级台阶的背排/地板压在上一段通道上；
+            // 高差仍全部集中在靠起点一侧。
+            int lead = Math.min(2, horizontal - need);
+            Route candidate = buildDirect(raw, sx, sy, sz, vx, vy, vz, lead);
+            if (!validRoute(candidate, sx, sy, sz, vx, vy, vz) || collides(candidate, blocked)) {
+                continue;
+            }
+            if (best == null || candidate.faces().size() < best.faces().size()) {
+                best = candidate;
+            }
+        }
+        if (best == null && need > 0) {
+            for (Route candidate : towerCandidates(sx, sy, sz, vx, vy, vz)) {
+                if (!validRoute(candidate, sx, sy, sz, vx, vy, vz) || collides(candidate, blocked)) {
+                    continue;
+                }
+                if (best == null || candidate.faces().size() < best.faces().size()) {
+                    best = candidate;
+                }
+            }
+        }
+        return best;
+    }
+
+    /**
+     * 直达路线：前 lead 面平直（离开上一段用），接着 D 面连续台阶（靠起点一侧），其余平直。
+     * 不再把高差按比例摊到整段；Leg 列表仅用于调试/测试参考，实际以 faces 为准。
+     */
+    private static Route buildDirect(List<Leg> raw, int sx, int sy, int sz,
+                                     int vx, int vy, int vz, int lead) {
+        int need = Math.abs(vy - sy);
+        int sign = Integer.signum(vy - sy);
+        List<Face> faces = new ArrayList<>();
+        int index = 0;
+        for (Leg leg : raw) {
+            for (int d = 1; d <= leg.length(); d++) {
+                int plane = leg.from() + leg.dir() * d;
+                int foot;
+                int stand;
+                if (index < lead) {
+                    foot = sy;
+                    stand = sy;
+                } else if (index < lead + need) {
+                    int climbed = index - lead;
+                    foot = sy + sign * (climbed + 1);
+                    stand = sy + sign * climbed;
+                } else {
+                    foot = vy;
+                    stand = vy;
+                }
+                faces.add(new Face(leg.axis(), leg.dir(), plane, leg.fixed(), foot, stand));
+                index++;
+            }
+        }
+        List<Leg> legs = new ArrayList<>(raw.size());
+        for (Leg leg : raw) {
+            legs.add(new Leg(leg.axis(), leg.dir(), leg.fixed(), leg.from(), leg.to(), sy, vy));
+        }
+        return new Route(List.copyOf(legs), List.copyOf(faces), sx, sz, sy, vx, vy, vz);
+    }
+
+    /**
+     * 把高差按「靠起点一侧连续台阶」分配：优先把第一段路的前面全部做成台阶，
+     * 用完高差后其余段平直。水平长度不足时调用方不会用这个入口（会走楼梯塔）。
+     */
+    private static List<Leg> withStairsFirst(List<Leg> raw, int startY, int endY) {
+        int steps = Math.abs(endY - startY);
+        int sign = Integer.signum(endY - startY);
+        List<Leg> out = new ArrayList<>(raw.size());
+        int foot = startY;
+        for (Leg leg : raw) {
+            int take = Math.min(steps, leg.length());
+            int endFoot = foot + sign * take;
+            out.add(new Leg(leg.axis(), leg.dir(), leg.fixed(), leg.from(), leg.to(), foot, endFoot));
+            foot = endFoot;
+            steps -= take;
+        }
+        return out;
+    }
+
+    /** 用给定高差的段生成路线（段内台阶集中在段首，见 appendFaces）。 */
     private static Route build(List<Leg> raw, int sx, int sy, int sz, int vx, int vy, int vz) {
         if (raw == null || raw.isEmpty()) {
             return null;
         }
-        List<Leg> legs = withHeights(raw, sy, vy, totalLength(raw));
+        List<Leg> legs = withStairsFirst(raw, sy, vy);
+        return routeFromLegs(legs, sx, sy, sz, vx, vy, vz);
+    }
+
+    private static Route routeFromLegs(List<Leg> legs, int sx, int sy, int sz,
+                                       int vx, int vy, int vz) {
         List<Face> faces = new ArrayList<>();
         for (Leg leg : legs) {
             appendFaces(faces, leg);
         }
         return new Route(List.copyOf(legs), List.copyOf(faces), sx, sz, sy, vx, vy, vz);
+    }
+
+    /** 检查路线高差连续（每面最多 1 格、前后站/脚衔接）且终点宝库在右列。 */
+    private static boolean validRoute(Route route, int sx, int sy, int sz,
+                                      int vx, int vy, int vz) {
+        if (route == null) {
+            return false;
+        }
+        if (route.faces().isEmpty()) {
+            return sx == vx && sy == vy && sz == vz;
+        }
+        int previousFoot = sy;
+        for (Face face : route.faces()) {
+            if (face.standY() != previousFoot) {
+                return false;
+            }
+            int delta = face.footY() - face.standY();
+            if (delta < -1 || delta > 1) {
+                return false;
+            }
+            previousFoot = face.footY();
+        }
+        Face last = route.lastFace();
+        return previousFoot == vy && last.footY() == vy && last.hasVaultOnRight(vx, vz);
+    }
+
+    /**
+     * 起点/终点高差大、水平不够摊时的 3 宽折返楼梯塔：
+     * 从起点沿某轴直上/直下 L 级 → 3 格平台 180° 折返 → 沿平行 3 宽梯段再上下 → 塔顶出。
+     */
+    private static List<Route> towerCandidates(int sx, int sy, int sz, int vx, int vy, int vz) {
+        int need = Math.abs(vy - sy);
+        if (need == 0) {
+            return List.of();
+        }
+        List<Route> out = new ArrayList<>();
+        for (Axis axis : Axis.values()) {
+            for (int dir = -1; dir <= 1; dir += 2) {
+                for (int side = -1; side <= 1; side += 2) {
+                    // 塔前先平走 2 格，离开上一段通道/宝库，再从起点一侧开始上下楼梯。
+                    int lead = 2;
+                    int ax = sx + (axis == Axis.X ? dir * lead : 0);
+                    int az = sz + (axis == Axis.Z ? dir * lead : 0);
+                    List<Leg> tower = towerLegs(ax, sy, az, vy, axis, dir, side);
+                    int qx = axis == Axis.X ? ax : ax + side * RAMP_SIDE;
+                    int qz = axis == Axis.X ? az + side * RAMP_SIDE : az;
+                    Leg leadLeg = axis == Axis.X
+                        ? new Leg(Axis.X, dir, sz, sx, ax, sy, sy)
+                        : new Leg(Axis.Z, dir, sx, sz, az, sy, sy);
+                    List<Option> tails = new ArrayList<>(2);
+                    Option tx = optionFinalX(qx, qz, vx, vz);
+                    Option tz = optionFinalZ(qx, qz, vx, vz);
+                    if (tx != null) tails.add(tx);
+                    if (tz != null) tails.add(tz);
+                    for (Option tail : tails) {
+                        List<Leg> all = new ArrayList<>(1 + tower.size() + tail.legs().size());
+                        all.add(leadLeg);
+                        all.addAll(tower);
+                        for (Leg leg : tail.legs()) {
+                            all.add(new Leg(leg.axis(), leg.dir(), leg.fixed(), leg.from(), leg.to(), vy, vy));
+                        }
+                        Route candidate = routeFromLegs(all, sx, sy, sz, vx, vy, vz);
+                        if (validRoute(candidate, sx, sy, sz, vx, vy, vz)) {
+                            out.add(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static List<Leg> towerLegs(int sx, int sy, int sz, int vy, Axis axis, int dir, int side) {
+        int need = Math.abs(vy - sy);
+        int sign = Integer.signum(vy - sy);
+        int length = (need + 1) / 2;
+        int firstSteps = length;
+        int secondSteps = need - firstSteps;
+        int middleY = sy + sign * firstSteps;
+        List<Leg> legs = new ArrayList<>(3);
+        if (axis == Axis.X) {
+            int xEnd = sx + dir * length;
+            legs.add(new Leg(Axis.X, dir, sz, sx, xEnd, sy, middleY));
+            legs.add(new Leg(Axis.Z, side, xEnd, sz, sz + side * RAMP_SIDE, middleY, middleY));
+            legs.add(new Leg(Axis.X, -dir, sz + side * RAMP_SIDE, xEnd, sx, middleY, vy));
+            if (secondSteps < 0) {
+                return List.of();
+            }
+        } else {
+            int zEnd = sz + dir * length;
+            legs.add(new Leg(Axis.Z, dir, sx, sz, zEnd, sy, middleY));
+            legs.add(new Leg(Axis.X, side, zEnd, sx, sx + side * RAMP_SIDE, middleY, middleY));
+            legs.add(new Leg(Axis.Z, -dir, sx + side * RAMP_SIDE, zEnd, sz, middleY, vy));
+        }
+        // 第二段爬 secondSteps 级（偶数时与第一段相同；奇数时少 1 级），第一段已用完 firstSteps 级。
+        // withStairsFirst 会按段内 step 数在段首做台阶，所以这里直接返回带高差的 legs。
+        Leg last = legs.get(2);
+        if (Math.abs(last.endFootY() - last.footY()) != secondSteps) {
+            return List.of();
+        }
+        return legs;
     }
 
     /**
@@ -376,10 +566,89 @@ public final class CorridorGeometry {
         int sign = Integer.signum(leg.endFootY() - leg.footY());
         for (int d = 1; d <= len; d++) {
             int plane = leg.from() + leg.dir() * d;
-            int foot = leg.footY() + sign * (int) ((long) d * steps / len);
-            int stand = leg.footY() + sign * (int) ((long) (d - 1) * steps / len);
+            // 台阶集中在段首：前 steps 面逐级上下，后面的面平直。
+            int foot = leg.footY() + sign * Math.min(steps, d);
+            int stand = leg.footY() + sign * Math.min(steps, d - 1);
             out.add(new Face(leg.axis(), leg.dir(), plane, leg.fixed(), foot, stand));
         }
+    }
+
+    // ==================== 路线占用（防两段通道叠层冲突） ====================
+
+    /**
+     * 一条路线会改动哪些格子：
+     * air = 要挖空的通道/台阶头顶净空；solid = 要铺的地板/背排支撑。
+     *
+     * <p>两段路线冲突的判定：新路线要挖空的格子压在旧路线的实心格（地板）上，
+     * 或新路线要铺的实心格压在旧路线的空气格上。空气压空气=共用/拐角，实心压实心=同一地板，均允许。
+     */
+    public static final class Footprint {
+        private final Set<Long> air = new HashSet<>();
+        private final Set<Long> solid = new HashSet<>();
+
+        public boolean conflicts(Footprint other) {
+            if (other == null) {
+                return false;
+            }
+            for (long key : air) {
+                if (other.solid.contains(key)) {
+                    return true;
+                }
+            }
+            for (long key : solid) {
+                if (other.air.contains(key)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public int airCount() {
+            return air.size();
+        }
+
+        public int solidCount() {
+            return solid.size();
+        }
+    }
+
+    public static Footprint footprint(Route route) {
+        Footprint footprint = new Footprint();
+        if (route == null) {
+            return footprint;
+        }
+        for (Face face : route.faces()) {
+            for (int[] b : faceBlocks(face)) {
+                footprint.air.add(pack(b[0], b[1], b[2]));
+            }
+            for (int[] b : stepHeadroomBlocks(face)) {
+                footprint.air.add(pack(b[0], b[1], b[2]));
+            }
+            for (int[] b : floorBlocks(face)) {
+                footprint.solid.add(pack(b[0], b[1], b[2]));
+            }
+            for (int[] b : backRowBlocks(face)) {
+                footprint.solid.add(pack(b[0], b[1], b[2]));
+            }
+        }
+        return footprint;
+    }
+
+    private static boolean collides(Route candidate, List<Footprint> previous) {
+        if (previous == null || previous.isEmpty()) {
+            return false;
+        }
+        Footprint footprint = footprint(candidate);
+        for (Footprint other : previous) {
+            if (footprint.conflicts(other)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static long pack(int x, int y, int z) {
+        return ((long) (x & 0x1FFFFF) << 42) | ((long) (y & 0x1FFFFF) << 21) | (z & 0x1FFFFF);
     }
 
     /** 面里 6 个待挖方块的坐标（x,y,z 三元组），顺序：上排三块、下排三块。 */

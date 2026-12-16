@@ -109,4 +109,31 @@ public class CorridorPlanTest {
             assertArrayEquals(exits.get(i - 1), new int[]{next.startX(), next.startY(), next.startZ()});
         }
     }
+
+    @Test
+    void heightChangesUseFeasibleRoutesWithoutStacking() {
+        List<CorridorNetwork.Node> nodes = List.of(
+            new CorridorNetwork.Node(0, 64, 0),
+            new CorridorNetwork.Node(10, 88, 5),
+            new CorridorNetwork.Node(20, 64, 8),
+            new CorridorNetwork.Node(30, 40, 2));
+        List<CorridorNetwork.Step> steps = List.of(
+            new CorridorNetwork.Step(0, 1, 0),
+            new CorridorNetwork.Step(1, 2, 1),
+            new CorridorNetwork.Step(2, 3, 2));
+        CorridorPlan.Plan plan = CorridorPlan.plan(nodes, steps, 0, 0, 64, 0);
+        assertTrue(plan.frozen(), "有高差的多段链也应全部规划成功");
+        List<CorridorGeometry.Footprint> footprints = new ArrayList<>();
+        for (int i = 0; i < plan.routes().size(); i++) {
+            CorridorGeometry.Route route = plan.route(i);
+            assertNotNull(route, "第 " + (i + 1) + " 段不该为空");
+            footprints.add(CorridorGeometry.footprint(route));
+        }
+        for (int i = 0; i < footprints.size(); i++) {
+            for (int j = i + 1; j < footprints.size(); j++) {
+                assertFalse(footprints.get(i).conflicts(footprints.get(j)),
+                    "第 " + (i + 1) + " 段与第 " + (j + 1) + " 段通道叠层冲突");
+            }
+        }
+    }
 }

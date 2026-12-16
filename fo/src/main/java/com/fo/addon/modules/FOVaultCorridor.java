@@ -74,7 +74,7 @@ import java.util.concurrent.CompletableFuture;
 public class FOVaultCorridor extends Module {
 
     private enum Stage {
-        RECORDING, READY, TRAVEL, POSITION, DIG, BUILD, CLEAN, PAUSED, DONE
+        RECORDING, READY, TRAVEL, POSITION, DIG, BUILD, CLEAN, WAIT_CHUNK, PAUSED, DONE
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -275,8 +275,8 @@ public class FOVaultCorridor extends Module {
 
     private final Setting<Boolean> renderRoute = sgRender.add(new BoolSetting.Builder()
         .name("渲染路线")
-        .description("画 3 宽 2 高通道轮廓。默认关，免得整片看花眼。")
-        .defaultValue(false)
+        .description("画 3 宽 2 高通道轮廓；8.2p2 起每个面只画一个整框，不再逐格小方块。")
+        .defaultValue(true)
         .build());
 
     private final Setting<SettingColor> routeColor = sgRender.add(new ColorSetting.Builder()
@@ -378,6 +378,7 @@ public class FOVaultCorridor extends Module {
     private int faceRetryCount;
     private int buildSettleTicks;
     private int plannedFloorCount;
+    private int chunkWaitTicks;
     private boolean repositionForFace;
     private boolean cleanedEdge;
     private int cleanTicks;
@@ -539,6 +540,7 @@ public class FOVaultCorridor extends Module {
         buildTicks = 0;
         faceRetryCount = 0;
         buildSettleTicks = 0;
+        chunkWaitTicks = 0;
         plannedFloorCount = 0;
         planChambers = 0;
         digger.stop();
@@ -576,6 +578,7 @@ public class FOVaultCorridor extends Module {
             case DIG -> tickDig();
             case BUILD -> tickBuild();
             case CLEAN -> tickClean();
+            case WAIT_CHUNK -> tickWaitChunk();
             case PAUSED -> {
                 if (System.currentTimeMillis() - lastPauseNoticeMs > 5000) {
                     lastPauseNoticeMs = System.currentTimeMillis();
@@ -620,9 +623,7 @@ public class FOVaultCorridor extends Module {
         if (start.get()) {
             start.set(false);
             if (stage == Stage.READY && renderReady && !startedOnce) {
-                if (planChambers > 1) {
-                    info("8.2p1 目前只开放手动记录与全局预演；跨试炼之地实际施工将在 8.2p2 开放（先看图纸）。");
-                } else if (planAnchor == null
+                if (planAnchor == null
                     || mc.player.getBlockPos().getSquaredDistance(planAnchor) > 32.0 * 32.0) {
                     info("请回到 1 号试炼之地起点 (%d,%d,%d) 附近再点「开始」。",
                         planAnchor == null ? 0 : planAnchor.getX(),
@@ -1050,9 +1051,6 @@ public class FOVaultCorridor extends Module {
         if (records.size() >= TrialChamberStore.MAX_CHAMBERS) {
             return "已满 10 号；可看全局预演，或清空列表重新选。";
         }
-        if (records.size() > 1) {
-            return "请前往 " + (records.size() + 1) + " 号试炼之地并加载区块；到了再点「确定当前位置」（8.2p1 跨号隧道只预演）。";
-        }
         return "请前往 " + (records.size() + 1) + " 号试炼之地并加载区块；到了再点「确定当前位置」。";
     }
 
@@ -1174,7 +1172,7 @@ public class FOVaultCorridor extends Module {
             matched, loaded, saved ? "" : "（保存失败，本次有效）");
         rebuildManualPlan();
         if (recordNumber >= TrialChamberStore.MAX_CHAMBERS) {
-            info("已满 10 号；可以看全局预演（跨号实际施工在 8.2p2 开放）。");
+            info("已满 10 号；点「开始」会按 1→10 顺序把内部链和跨号隧道一次施工完。");
         } else {
             info("请前往 %d 号试炼之地并加载区块；到了之后再点「确定当前位置」。", recordNumber + 1);
         }
@@ -1238,8 +1236,8 @@ public class FOVaultCorridor extends Module {
     }
 
     /**
-     * 用手动记录列表重建全局图纸与预演：每座内部同层优先，跨号隧道接到下一号入口。
-     * 8.2p1 里跨号隧道只预演不施工；单座试炼之地仍可按原流程实际开挖。
+     * 用手动记录列表重建全局图纸与预演：每座内部按实际最短路线，跨号隧道接到下一号入口。
+     * 8.2p2 起记录 1~10 座中任意数量都能从 1 号开始，内部链和跨号隧道按顺序实际施工。
      */
     private void rebuildManualPlan() {
         if (mc.world == null) {
@@ -1850,6 +1848,11 @@ public class FOVaultCorridor extends Module {
             if (!travelWalk(goal)) return;
             return;
         }
+        if (!faceAreaLoaded(face)) {
+            chunkWaitTicks = 0;
+            stage = Stage.WAIT_CHUNK;
+            return;
+        }
         if (useBaritone.get()) {
             PathManagers.get().beginTunnelTravel();
             IPathManager.BuildOutcome outcome =
@@ -1872,12 +1875,47 @@ public class FOVaultCorridor extends Module {
         stage = Stage.DIG;
     }
 
+    /** 长隧道跨界时：目标面所在区块没加载就先等，不能把未加载当空气跳过。 */
+    private void tickWaitChunk() {
+        if (faceIndex >= faces.size()) {
+            endEdge();
+            return;
+        }
+        CorridorGeometry.Face face = faces.get(faceIndex);
+        if (faceAreaLoaded(face)) {
+            chunkWaitTicks = 0;
+            startFace();
+            return;
+        }
+        chunkWaitTicks++;
+        if (chunkWaitTicks == 1) {
+            info("等区块加载：第 %d/%d 面 (%d,%d,%d)。",
+                faceIndex + 1, faces.size(), face.plane(), face.footY(), face.center());
+        }
+        if (chunkWaitTicks > 20 * 20) {
+            pauseManual("目标面区块 20 秒还没加载，往前走近一点后点「继续」");
+        }
+    }
+
+    private boolean faceAreaLoaded(CorridorGeometry.Face face) {
+        if (mc.world == null) {
+            return false;
+        }
+        List<int[]> cells = new ArrayList<>(16);
+        cells.addAll(CorridorGeometry.faceBlocks(face));
+        cells.addAll(CorridorGeometry.stepHeadroomBlocks(face));
+        cells.addAll(CorridorGeometry.floorBlocks(face));
+        cells.addAll(CorridorGeometry.backRowBlocks(face));
+        for (int[] b : cells) {
+            if (!mc.world.getChunkManager().isChunkLoaded(b[0] >> 4, b[2] >> 4)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** 当前面收工：到站就标记宝库已连，然后推进到下一面或下一段。 */
     private void completeFace() {
-        CorridorGeometry.Face face = faces.get(faceIndex);
-        if (targetNode != null && face.hasVaultOnRight(targetNode.x(), targetNode.z())) {
-            markConnected(targetNode);
-        }
         faceRetryCount = 0;
         buildSettleTicks = 0;
         faceIndex++;
@@ -1988,28 +2026,48 @@ public class FOVaultCorridor extends Module {
         }
         for (int[] b : CorridorGeometry.faceBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) continue;
+            if (isProtected(pos)) {
+                if (!allowedTargetCell(face, pos)) {
+                    return "被保护方块挡住 " + pos.toShortString() + " " + blockId(pos);
+                }
+                continue;
+            }
             if (!mc.world.getBlockState(pos).isAir()) {
                 return "没挖开 " + pos.toShortString() + " " + blockId(pos);
             }
         }
         for (int[] b : CorridorGeometry.stepHeadroomBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) continue;
+            if (isProtected(pos)) {
+                if (!allowedTargetCell(face, pos)) {
+                    return "头顶净空被保护方块挡住 " + pos.toShortString() + " " + blockId(pos);
+                }
+                continue;
+            }
             if (!mc.world.getBlockState(pos).isAir()) {
                 return "头顶净空没挖开 " + pos.toShortString() + " " + blockId(pos);
             }
         }
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) continue;
+            if (isProtected(pos)) {
+                if (!allowedTargetCell(face, pos)) {
+                    return "地板位置被保护方块挡住 " + pos.toShortString() + " " + blockId(pos);
+                }
+                continue;
+            }
             if (!isPlacedFloor(pos)) {
                 return "缺地板 " + pos.toShortString();
             }
         }
         for (int[] b : CorridorGeometry.backRowBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) continue;
+            if (isProtected(pos)) {
+                if (!allowedTargetCell(face, pos)) {
+                    return "背排支撑被保护方块挡住 " + pos.toShortString() + " " + blockId(pos);
+                }
+                continue;
+            }
             if (!isPlacedFloor(pos)) {
                 return "缺背排支撑 " + pos.toShortString();
             }
@@ -2031,25 +2089,44 @@ public class FOVaultCorridor extends Module {
         }
         for (int[] b : CorridorGeometry.faceBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) continue;
+            if (isProtected(pos)) {
+                if (!allowedTargetCell(face, pos)) return false;
+                continue;
+            }
             if (!mc.world.getBlockState(pos).isAir()) return false;
         }
         for (int[] b : CorridorGeometry.stepHeadroomBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) continue;
+            if (isProtected(pos)) {
+                if (!allowedTargetCell(face, pos)) return false;
+                continue;
+            }
             if (!mc.world.getBlockState(pos).isAir()) return false;
         }
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) continue;
+            if (isProtected(pos)) {
+                if (!allowedTargetCell(face, pos)) return false;
+                continue;
+            }
             if (!isPlacedFloor(pos)) return false;
         }
         for (int[] b : CorridorGeometry.backRowBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) continue;
+            if (isProtected(pos)) {
+                if (!allowedTargetCell(face, pos)) return false;
+                continue;
+            }
             if (!isPlacedFloor(pos)) return false;
         }
         return true;
+    }
+
+    /** 只有当前目标的宝库本体允许占着右列格不被挖；其他保护方块出现在通道里都要暂停。 */
+    private boolean allowedTargetCell(CorridorGeometry.Face face, BlockPos pos) {
+        return targetNode != null
+            && pos.getX() == targetNode.x() && pos.getY() == targetNode.y() && pos.getZ() == targetNode.z()
+            && face.hasVaultOnRight(targetNode.x(), targetNode.z());
     }
 
     private boolean isProtected(BlockPos pos) {
@@ -2066,6 +2143,15 @@ public class FOVaultCorridor extends Module {
 
     private void endEdge() {
         if (targetNode != null) {
+            if (mc.world != null
+                && mc.world.getChunkManager().isChunkLoaded(targetNode.x() >> 4, targetNode.z() >> 4)
+                && !(mc.world.getBlockState(new BlockPos(targetNode.x(), targetNode.y(), targetNode.z()))
+                    .getBlock() instanceof VaultBlock)) {
+                abandon(targetNode, "目标宝库已不存在（被破坏或挖掉），跳过");
+                cleanedEdge = false;
+                advanceEdge();
+                return;
+            }
             markConnected(targetNode);
             if (cleanAround.get() && !cleanedEdge
                 && PathManagers.get().buildCleanupAround(targetNode.x(), targetNode.y(), targetNode.z(),
@@ -2276,7 +2362,6 @@ public class FOVaultCorridor extends Module {
     }
 
     private void renderPreviewFloors(Render3DEvent event) {
-        Set<Long> drawnFloors = new HashSet<>();
         for (double[] box : previewFloors) {
             int x1 = (int) Math.floor(box[0]);
             int y1 = (int) Math.floor(box[1]);
@@ -2284,23 +2369,16 @@ public class FOVaultCorridor extends Module {
             int x2 = (int) Math.ceil(box[3]);
             int y2 = (int) Math.ceil(box[4]);
             int z2 = (int) Math.ceil(box[5]);
-            for (int x = x1; x < x2; x++) {
-                for (int y = y1; y < y2; y++) {
-                    for (int z = z1; z < z2; z++) {
-                        BlockPos pos = new BlockPos(x, y, z);
-                        if (isPlacedFloor(pos) || !drawnFloors.add(pos.asLong())) {
-                            continue;
-                        }
-                        event.renderer.box(x, y, z, x + 1, y + 1, z + 1,
-                            floorColor.get(), floorColor.get(), ShapeMode.Lines, 0);
-                    }
-                }
+            if (allBoxFloor(x1, y1, z1, x2, y2, z2)) {
+                continue;
             }
+            // 每个 3x1x3 地板条只画一个整体线框（不再逐格堆小方块）。
+            event.renderer.box(x1, y1, z1, x2, y2, z2,
+                floorColor.get(), floorColor.get(), ShapeMode.Lines, 0);
         }
     }
 
     private void renderPreviewTunnels(Render3DEvent event) {
-        Set<Long> drawnTunnel = new HashSet<>();
         for (double[] box : previewTunnels) {
             int x1 = (int) Math.floor(box[0]);
             int y1 = (int) Math.floor(box[1]);
@@ -2308,23 +2386,39 @@ public class FOVaultCorridor extends Module {
             int x2 = (int) Math.ceil(box[3]);
             int y2 = (int) Math.ceil(box[4]);
             int z2 = (int) Math.ceil(box[5]);
-            for (int x = x1; x < x2; x++) {
+            if (allBoxAir(x1, y1, z1, x2, y2, z2)) {
+                continue;
+            }
+            // 3x2 面画一个整体线框，台阶头顶净空等 1 格盒照画；不再拆成 6 个小方块。
+            event.renderer.box(x1, y1, z1, x2, y2, z2,
+                routeColor.get(), routeColor.get(), ShapeMode.Lines, 0);
+        }
+    }
+
+    private boolean allBoxFloor(int x1, int y1, int z1, int x2, int y2, int z2) {
+        for (int x = x1; x < x2; x++) {
+            for (int y = y1; y < y2; y++) {
                 for (int z = z1; z < z2; z++) {
-                    // 2 格高都已经是空气，说明这一柱通道已经挖通，整柱不画。
-                    if (VaultPreviewLogic.hideFinishedColumn(isAirAt(x, y1, z), isAirAt(x, y1 + 1, z))) {
-                        continue;
-                    }
-                    for (int y = y1; y < y2; y++) {
-                        BlockPos pos = new BlockPos(x, y, z);
-                        if (isAirAt(x, y, z) || !drawnTunnel.add(pos.asLong())) {
-                            continue;
-                        }
-                        event.renderer.box(x, y, z, x + 1, y + 1, z + 1,
-                            routeColor.get(), routeColor.get(), ShapeMode.Lines, 0);
+                    if (!isPlacedFloor(new BlockPos(x, y, z))) {
+                        return false;
                     }
                 }
             }
         }
+        return true;
+    }
+
+    private boolean allBoxAir(int x1, int y1, int z1, int x2, int y2, int z2) {
+        for (int x = x1; x < x2; x++) {
+            for (int y = y1; y < y2; y++) {
+                for (int z = z1; z < z2; z++) {
+                    if (!isAirAt(x, y, z)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
     }
 
     private boolean isPlacedFloor(BlockPos pos) {

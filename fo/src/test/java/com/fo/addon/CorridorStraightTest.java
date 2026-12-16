@@ -13,8 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 路线走向测试：尽量走直线、可 90° 拐弯，不允许 180° 掉头、蛇形折返和螺旋。
- * 段数上限 4、拐弯上限 3。
+ * 8.2p2 路线走向测试：
+ * 平地/高差不超过水平长度的路只走直达 L 形，台阶集中在起点侧；
+ * 高差超过水平长度时在起点附近用 3 宽折返楼梯塔，不再向远处绕行。
  */
 public class CorridorStraightTest {
 
@@ -27,49 +28,59 @@ public class CorridorStraightTest {
     }
 
     @Test
-    void longClimbStaysOnTwoLongStraights() {
-        // 水平只有 6 格、高差 24 格：以前会每 4 格折一次绕成螺旋
-        Route route = CorridorGeometry.planRoute(0, 64, 0, 6, 88, 2);
+    void directClimbPutsStairsAtTheStartThenFlat() {
+        // 水平 31 >= 高差 24：直达 L 形；离开起点平走 2 格后连续 24 级台阶，其余平直
+        Route route = CorridorGeometry.planRoute(0, 64, 0, 30, 88, 2);
         assertNotNull(route);
-        assertTrue(route.legs().size() <= 4, "最多 4 段，不是每 4 格折一次");
+        assertEquals(2, route.legs().size(), "直达路线只应有两段 L 形");
         assertNoUTurn(route.legs());
         assertStepAtMostOne(route);
-        assertEquals(24, route.lastFace().footY() - route.faces().get(0).standY());
-    }
-
-    @Test
-    void climbUsesLongStraightsNotSpiral() {
-        Route route = CorridorGeometry.planRoute(0, 64, 0, 4, 94, 0);
-        assertNotNull(route);
-        assertTrue(route.legs().size() <= 4);
-        // 爬升必须集中在长度 >= 8 的长直段上，不能每 4 格折一次
-        int climbOnLongLegs = 0;
-        for (Leg leg : route.legs()) {
-            if (leg.length() >= 8) {
-                climbOnLongLegs += Math.abs(leg.endFootY() - leg.footY());
+        assertEquals(88, route.lastFace().footY());
+        assertEquals(88, route.lastFace().standY(), "高差在起点侧爬完，终点前是平段");
+        int upSteps = 0;
+        for (Face face : route.faces()) {
+            if (face.footY() > face.standY()) {
+                upSteps++;
             }
         }
-        assertTrue(climbOnLongLegs >= 20, "主要爬升应该在长直道上，实际 " + climbOnLongLegs);
+        assertEquals(24, upSteps, "全部 24 级台阶都必须是连续上台阶");
+        // 前两面平直（离开上一段），之后紧接台阶
+        assertEquals(route.faces().get(0).footY(), route.faces().get(0).standY());
+        assertEquals(route.faces().get(1).footY(), route.faces().get(1).standY());
+        assertTrue(route.faces().get(2).footY() > route.faces().get(2).standY());
     }
 
     @Test
-    void verticalOnlyRouteIsFlatU() {
+    void steepClimbUsesSwitchbackTowerAtTheStart() {
+        // 水平 7 < 高差 24：起点附近 3 宽折返楼梯塔，不再拉 24 格水平长绕行
+        Route route = CorridorGeometry.planRoute(0, 64, 0, 6, 88, 2);
+        assertNotNull(route);
+        assertStepAtMostOne(route);
+        assertEquals(88, route.lastFace().footY());
+        assertTrue(route.lastFace().hasVaultOnRight(6, 2), "塔后宝库仍在右列");
+        assertEquals(route.lastFace().footY(), route.lastFace().standY(), "塔把高差吃完，最后一面是平段");
+        assertTrue(route.legs().size() >= 5, "应有起点平走 + 两段梯段 + 折返平台 + 尾巴");
+        assertHasParallelOppositeFlights(route.legs());
+    }
+
+    @Test
+    void verticalOnlyRouteUsesSwitchbackTowerInsteadOfLongLoop() {
         Route route = CorridorGeometry.planRoute(10, 64, 10, 10, 96, 10);
         assertNotNull(route);
-        assertTrue(route.legs().size() <= 4, "同点垂差也只用 4 段扁 U，不是绕圈");
-        assertNoUTurn(route.legs());
         assertStepAtMostOne(route);
-        assertEquals(32, route.lastFace().footY() - route.faces().get(0).standY());
+        assertEquals(96, route.lastFace().footY());
+        assertTrue(route.lastFace().hasVaultOnRight(10, 10));
+        assertHasParallelOppositeFlights(route.legs());
     }
 
     @Test
-    void deepDescentAlsoStaysStraight() {
+    void deepDescentUsesTowerAndEndsAtTargetHeight() {
         Route route = CorridorGeometry.planRoute(0, 120, 0, 8, 70, 3);
         assertNotNull(route);
-        assertTrue(route.legs().size() <= 4);
-        assertNoUTurn(route.legs());
         assertStepAtMostOne(route);
         assertEquals(70, route.lastFace().footY());
+        assertTrue(route.lastFace().hasVaultOnRight(8, 3));
+        assertHasParallelOppositeFlights(route.legs());
     }
 
     @Test
@@ -99,7 +110,6 @@ public class CorridorStraightTest {
             Face last = route.lastFace();
             assertTrue(last != null && last.hasVaultOnRight(c[3], c[5]),
                 "宝库必须落在右列：" + java.util.Arrays.toString(c));
-            assertNoUTurn(route.legs());
             assertStepAtMostOne(route);
         }
     }
@@ -125,5 +135,20 @@ public class CorridorStraightTest {
                 && prev.dir() == -next.dir();
             assertTrue(!uturn, "第 " + i + " 段是 180° 掉头");
         }
+    }
+
+    /** 楼梯塔必须包含两条平行的 3 宽梯段：同轴、反向、横向错开 4 格（中间 1 格墙）。 */
+    private void assertHasParallelOppositeFlights(List<Leg> legs) {
+        boolean found = false;
+        for (Leg a : legs) {
+            for (Leg b : legs) {
+                if (a == b) continue;
+                if (a.axis() == b.axis() && a.dir() == -b.dir()
+                    && Math.abs(a.fixed() - b.fixed()) == 4) {
+                    found = true;
+                }
+            }
+        }
+        assertTrue(found, "必须有两条 3 宽平行梯段 + 4 格折返平台");
     }
 }
