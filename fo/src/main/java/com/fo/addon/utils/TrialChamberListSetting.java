@@ -5,6 +5,7 @@ import meteordevelopment.meteorclient.settings.Setting;
 import net.minecraft.nbt.NbtCompound;
 
 import java.util.List;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 
 /**
@@ -12,7 +13,8 @@ import java.util.function.Supplier;
  *
  * <p>和 {@link VaultOpenedSetting} 类似：本身不承载配置，只是给
  * {@code SettingsWidgetFactory} 一个挂载点——设置页里显示 1~10 号列表、
- * 「确定当前位置（记录下一号）」「删除最后一号」「清空列表」三个按钮。
+ * 每一号右侧单独的「删除」按钮（任意号可删）、「确定当前位置（记录下一号）」
+ * 「删除最后一号」「清空列表」按钮。
  * save/load 全空，不往配置里写任何键。
  */
 public class TrialChamberListSetting extends Setting<Boolean> {
@@ -21,6 +23,7 @@ public class TrialChamberListSetting extends Setting<Boolean> {
     private final Supplier<List<String>> rowLines;
     private final Supplier<String> footerText;
     private final Runnable confirmAction;
+    private final IntConsumer removeAtAction;
     private final Runnable removeLastAction;
     private final Runnable clearAction;
 
@@ -29,6 +32,7 @@ public class TrialChamberListSetting extends Setting<Boolean> {
                                    Supplier<List<String>> rowLines,
                                    Supplier<String> footerText,
                                    Runnable confirmAction,
+                                   IntConsumer removeAtAction,
                                    Runnable removeLastAction,
                                    Runnable clearAction,
                                    IVisible visible) {
@@ -37,6 +41,7 @@ public class TrialChamberListSetting extends Setting<Boolean> {
         this.rowLines = rowLines;
         this.footerText = footerText;
         this.confirmAction = confirmAction;
+        this.removeAtAction = removeAtAction;
         this.removeLastAction = removeLastAction;
         this.clearAction = clearAction;
     }
@@ -59,6 +64,11 @@ public class TrialChamberListSetting extends Setting<Boolean> {
 
     public void removeLast() {
         removeLastAction.run();
+    }
+
+    /** 删除指定编号（0 基）的试炼之地。 */
+    public void removeAt(int index) {
+        removeAtAction.accept(index);
     }
 
     public void clearAll() {
@@ -95,6 +105,7 @@ public class TrialChamberListSetting extends Setting<Boolean> {
         private Supplier<List<String>> rowLines = List::of;
         private Supplier<String> footerText = () -> "";
         private Runnable confirmAction = () -> { };
+        private IntConsumer removeAtAction = index -> { };
         private Runnable removeLastAction = () -> { };
         private Runnable clearAction = () -> { };
 
@@ -122,6 +133,11 @@ public class TrialChamberListSetting extends Setting<Boolean> {
             return this;
         }
 
+        public Builder removeAtAction(IntConsumer removeAtAction) {
+            this.removeAtAction = removeAtAction;
+            return this;
+        }
+
         public Builder removeLastAction(Runnable removeLastAction) {
             this.removeLastAction = removeLastAction;
             return this;
@@ -135,7 +151,7 @@ public class TrialChamberListSetting extends Setting<Boolean> {
         @Override
         public TrialChamberListSetting build() {
             return new TrialChamberListSetting(name, description, headerText, rowLines, footerText,
-                confirmAction, removeLastAction, clearAction, visible);
+                confirmAction, removeAtAction, removeLastAction, clearAction, visible);
         }
     }
 }

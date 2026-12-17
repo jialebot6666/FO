@@ -86,4 +86,45 @@ public class TrialChamberStoreTest {
             .chambers("x").isEmpty(), "缺字段的记录直接丢掉");
         assertTrue(TrialChamberStore.fromJson("").chambers(SCOPE).isEmpty());
     }
+
+    @Test
+    void removeAtCanDeleteAnyNumberAndKeepsRemainingOrder() {
+        TrialChamberStore store = new TrialChamberStore();
+        store.add(SCOPE, 123L, record(1, 1));
+        store.add(SCOPE, 123L, record(2, 2));
+        store.add(SCOPE, 123L, record(3, 3));
+        store.add(SCOPE, 123L, record(4, 4));
+        store.add("other|overworld", 123L, record(9, 9));
+
+        TrialChamberRecord removed = store.removeAt(SCOPE, 1);
+        assertNotNull(removed);
+        assertEquals(2, removed.startChunkX(), "删的是原 2 号，而不是只能删最后一号");
+        assertEquals(List.of(1, 3, 4), store.chambers(SCOPE).stream().map(TrialChamberRecord::startChunkX).toList(),
+            "剩余试炼之地保持原顺序，自动前移成新的1/2/3号");
+        assertEquals(3, store.count(SCOPE));
+        assertEquals(123L, store.seed(SCOPE), "没删空时种子保留");
+        assertEquals(1, store.count("other|overworld"), "其他作用域不受影响");
+        assertTrue(store.isDirty());
+
+        // 中间删号后，新记录仍然追加在末尾，不会填回被删的旧位置。
+        assertEquals(TrialChamberStore.AddResult.ADDED, store.add(SCOPE, 123L, record(5, 5)));
+        assertEquals(List.of(1, 3, 4, 5), store.chambers(SCOPE).stream().map(TrialChamberRecord::startChunkX).toList());
+    }
+
+    @Test
+    void removeAtRejectsOutOfRangeAndEmptyingClearsSeed() {
+        TrialChamberStore store = new TrialChamberStore();
+        store.add(SCOPE, 456L, record(1, 1));
+        store.add(SCOPE, 456L, record(2, 2));
+        assertNull(store.removeAt(SCOPE, -1));
+        assertNull(store.removeAt(SCOPE, 2));
+        assertNull(store.removeAt("missing", 0));
+        assertEquals(2, store.count(SCOPE), "越界不能改列表");
+
+        assertEquals(2, store.removeAt(SCOPE, 1).startChunkX());
+        assertEquals(1, store.removeAt(SCOPE, 0).startChunkX(), "只剩一座时也能删掉任意（当前唯一的）号");
+        assertEquals(0, store.count(SCOPE));
+        assertNull(store.seed(SCOPE), "删空后同步清掉该作用域种子");
+        assertNull(store.chambers(SCOPE).stream().findFirst().orElse(null));
+    }
 }

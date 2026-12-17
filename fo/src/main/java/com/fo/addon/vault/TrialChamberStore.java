@@ -85,10 +85,19 @@ public final class TrialChamberStore {
     /** 删除最后记录的一座；没有返回 null。删空后同步清掉该作用域的种子。 */
     public TrialChamberRecord removeLast(String scope) {
         Scope s = scope == null ? null : scopes.get(scope);
-        if (s == null || s.chambers.isEmpty()) {
+        return s == null || s.chambers.isEmpty() ? null : removeAt(scope, s.chambers.size() - 1);
+    }
+
+    /**
+     * 删除指定编号（0 基下标）的一座，任意位置都行；返回被删记录，越界返回 null。
+     * 列表保持记录顺序，后面的号自然前移一位；删空后同步清掉该作用域的种子。
+     */
+    public TrialChamberRecord removeAt(String scope, int index) {
+        Scope s = scope == null ? null : scopes.get(scope);
+        if (s == null || index < 0 || index >= s.chambers.size()) {
             return null;
         }
-        TrialChamberRecord removed = s.chambers.remove(s.chambers.size() - 1);
+        TrialChamberRecord removed = s.chambers.remove(index);
         if (s.chambers.isEmpty()) {
             scopes.remove(scope);
         }

@@ -408,11 +408,12 @@ public class FOVaultCorridor extends Module {
         chamberStore = TrialChamberStore.load();
         trialList = sgTrials.add(new TrialChamberListSetting.Builder()
             .name("试炼之地列表")
-            .description("依次到 1~10 号试炼之地加载区块后点「确定当前位置」；每记录一座自动预演。")
+            .description("依次到 1~10 号试炼之地加载区块后点「确定当前位置」；每记录一座自动预演，每行右侧的「删除」可删任意号。")
             .headerText(this::trialHeader)
             .rowLines(this::trialLines)
             .footerText(this::trialFooter)
             .confirmAction(this::recordCurrentChamber)
+            .removeAtAction(this::removeChamberAt)
             .removeLastAction(this::removeLastChamber)
             .clearAction(this::clearChamberList)
             .build());
@@ -1062,7 +1063,7 @@ public class FOVaultCorridor extends Module {
         }
         List<TrialChamberRecord> records = chamberStore.chambers(scope);
         if (startedOnce) {
-            return "正在施工，列表已锁定。";
+            return "施工中/断点已恢复：每行右侧「删除」仍可用，会先停止当前施工并按新列表重排；记录与清空请先停模块。";
         }
         if (records.isEmpty()) {
             return "到 1 号试炼之地加载区块后点「确定当前位置（记录下一号）」。";
@@ -1244,23 +1245,47 @@ public class FOVaultCorridor extends Module {
     }
 
     private void removeLastChamber() {
+        int count = chamberStore.count(currentScope());
+        if (count == 0) {
+            if (!isActive()) {
+                info("请先开启模块再修改试炼之地列表。");
+            } else if (!canEditTrialList()) {
+                info("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
+            } else {
+                info("列表是空的，没有可删除的试炼之地。");
+            }
+            return;
+        }
+        removeChamberAt(count - 1);
+    }
+
+    /** 删除任意编号（界面1基编号）的试炼之地；剩余按原记录顺序自动前移重排，并丢弃旧冻结图纸重算预演。 */
+    private void removeChamberAt(int index) {
         if (!isActive()) {
             info("请先开启模块再修改试炼之地列表。");
             return;
         }
-        if (!canEditTrialList()) {
-            info("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
-            return;
-        }
+        // 任意号删除随时可用：若正在施工/断点暂停，先停当前机器与旧图纸，再按剩余列表重排。
+        // （记录新号与清空列表仍受施工锁保护，避免误触；删除是显式选择要移除的目标。）
+        boolean interrupted = startedOnce || stage == Stage.TRAVEL || stage == Stage.POSITION
+            || stage == Stage.DIG || stage == Stage.BUILD || stage == Stage.CLEAN || stage == Stage.WAIT_CHUNK;
         String scope = currentScope();
-        TrialChamberRecord removed = chamberStore.removeLast(scope);
+        TrialChamberRecord removed = chamberStore.removeAt(scope, index);
         if (removed == null) {
-            info("列表是空的，没有可删除的试炼之地。");
+            info("列表里没有第 %d 号试炼之地，无法删除。", index + 1);
             return;
         }
         boolean saved = chamberStore.saveIfDirty();
-        info("已删除最后一号试炼之地：起点区块 (%d,%d)%s。",
-            removed.startChunkX(), removed.startChunkZ(), saved ? "" : "（保存失败，本次有效）");
+        int remaining = chamberStore.count(scope);
+        if (remaining > 0) {
+            info("%s已删除第 %d 号试炼之地：起点区块 (%d,%d)%s；其余 %d 座已按原顺序重新编号，正在按新列表重排预演。",
+                interrupted ? "已停止当前施工并丢弃旧冻结图纸；" : "",
+                index + 1, removed.startChunkX(), removed.startChunkZ(), saved ? "" : "（保存失败，本次有效）", remaining);
+        } else {
+            info("%s已删除第 %d 号试炼之地：起点区块 (%d,%d)%s；列表已空，旧冻结图纸已作废。",
+                interrupted ? "已停止当前施工并丢弃旧冻结图纸；" : "",
+                index + 1, removed.startChunkX(), removed.startChunkZ(), saved ? "" : "（保存失败，本次有效）");
+        }
         rebuildManualPlan();
     }
 

@@ -121,43 +121,49 @@ public class AddonTemplate extends MeteorAddon {
             table.row();
 
             WTable grid = table.add(theme.table()).expandCellX().marginTop(6).widget();
-            WLabel header = grid.add(theme.label(s.headerText())).expandCellX().widget();
-            header.tooltip = tooltip;
-            grid.row();
-            WLabel footer = grid.add(theme.label(s.footerText())).expandCellX().widget();
-            grid.row();
-            List<WLabel> rowLabels = new ArrayList<>();
-            for (int i = 0; i < TrialChamberStore.MAX_CHAMBERS; i++) {
-                WLabel line = grid.add(theme.label("")).expandCellX().widget();
-                rowLabels.add(line);
+            // 8.2p8：每一号单独带「删除」按钮，任意中间号都能删；删后重新编号并重画整张表。
+            Runnable[] refresh = new Runnable[1];
+            refresh[0] = () -> {
+                grid.clear();
+                WLabel header = grid.add(theme.label(s.headerText())).expandCellX().widget();
+                header.tooltip = tooltip;
                 grid.row();
-            }
-            WButton confirm = grid.add(theme.button("确定当前位置（记录下一号）")).widget();
-            WButton remove = grid.add(theme.button("删除最后一号")).widget();
-            WButton clear = grid.add(theme.button("清空列表")).widget();
-            grid.row();
 
-            Runnable refresh = () -> {
-                header.set(s.headerText());
-                footer.set(s.footerText());
                 List<String> lines = s.rowLines();
-                for (int i = 0; i < rowLabels.size(); i++) {
-                    rowLabels.get(i).set(i < lines.size() ? lines.get(i) : "");
+                for (int i = 0; i < lines.size(); i++) {
+                    grid.add(theme.label(lines.get(i))).expandCellX().widget();
+                    WButton delete = grid.add(theme.button("删除")).widget();
+                    int index = i;
+                    delete.action = () -> {
+                        s.removeAt(index);
+                        refresh[0].run();
+                    };
+                    grid.row();
                 }
+
+                WLabel footer = grid.add(theme.label(s.footerText())).expandCellX().widget();
+                footer.tooltip = tooltip;
+                grid.row();
+
+                WButton confirm = grid.add(theme.button("确定当前位置（记录下一号）")).widget();
+                WButton removeLast = grid.add(theme.button("删除最后一号")).widget();
+                WButton clear = grid.add(theme.button("清空列表")).widget();
+                grid.row();
+
+                confirm.action = () -> {
+                    s.confirmCurrent();
+                    refresh[0].run();
+                };
+                removeLast.action = () -> {
+                    s.removeLast();
+                    refresh[0].run();
+                };
+                clear.action = () -> {
+                    s.clearAll();
+                    refresh[0].run();
+                };
             };
-            confirm.action = () -> {
-                s.confirmCurrent();
-                refresh.run();
-            };
-            remove.action = () -> {
-                s.removeLast();
-                refresh.run();
-            };
-            clear.action = () -> {
-                s.clearAll();
-                refresh.run();
-            };
-            refresh.run();
+            refresh[0].run();
         });
 
         // V6.7：珍珠点映射设置（miku 珍珠大管家同款表格：用户名 | 坐标 | 删除；底部 重置 | 加号）
