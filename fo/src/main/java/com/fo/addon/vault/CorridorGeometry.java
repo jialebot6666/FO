@@ -130,7 +130,23 @@ public final class CorridorGeometry {
 
     public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
                                   List<Footprint> previous) {
+        return planRoute(sx, sy, sz, vx, vy, vz, previous, Set.of());
+    }
+
+    /** 与 {@link #pack(int, int, int)} 同款坐标键，供调用方收集要避让的宝库坐标。 */
+    public static long vaultKey(int x, int y, int z) {
+        return pack(x, y, z);
+    }
+
+    /**
+     * 带宝库实体避让的规划：{@code protectedVaults} 是全部不祥宝库的坐标键。
+     * 目标宝库只允许出现在最后一面的右列脚格（到站交互位），其余任何宝库方块
+     * 都不得落在通道空气、台阶净空或地板/背排里；候选一旦碰到就淘汰。
+     */
+    public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
+                                  List<Footprint> previous, Set<Long> protectedVaults) {
         List<Footprint> blocked = previous == null ? List.of() : previous;
+        Set<Long> vaults = protectedVaults == null ? Set.of() : protectedVaults;
         int need = Math.abs(vy - sy);
         if (sx == vx && sz == vz && need == 0) {
             return new Route(List.of(), List.of(), sx, sz, sy, vx, vy, vz);
@@ -154,7 +170,8 @@ public final class CorridorGeometry {
             // 高差仍全部集中在靠起点一侧。
             int lead = Math.min(2, horizontal - need);
             Route candidate = buildDirect(raw, sx, sy, sz, vx, vy, vz, lead);
-            if (!validRoute(candidate, sx, sy, sz, vx, vy, vz) || collides(candidate, blocked)) {
+            if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
+                || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
                 continue;
             }
             if (best == null || candidate.faces().size() < best.faces().size()) {
@@ -163,7 +180,21 @@ public final class CorridorGeometry {
         }
         if (best == null && need > 0) {
             for (Route candidate : towerCandidates(sx, sy, sz, vx, vy, vz)) {
-                if (!validRoute(candidate, sx, sy, sz, vx, vy, vz) || collides(candidate, blocked)) {
+                if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
+                    || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
+                    continue;
+                }
+                if (best == null || candidate.faces().size() < best.faces().size()) {
+                    best = candidate;
+                }
+            }
+        }
+        if (best == null && need == 0) {
+            // 平层直达 L 形被宝库实体挡住时的让行方案：先换到旁边的平行通道，
+            // 绕过障碍后再回到目标右列对应的中列，最后一面照旧从右列开到宝库。
+            for (Route candidate : flatDetourCandidates(sx, sy, sz, vx, vz)) {
+                if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
+                    || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
                     continue;
                 }
                 if (best == null || candidate.faces().size() < best.faces().size()) {
@@ -172,6 +203,72 @@ public final class CorridorGeometry {
             }
         }
         return best;
+    }
+
+    /** 平层绕障候选：终点右列规则不变，只在前面多走一条平行“让行车道”。 */
+    private static List<Route> flatDetourCandidates(int sx, int sy, int sz, int vx, int vz) {
+        List<Route> out = new ArrayList<>();
+        int[] offsets = {4, -4, 6, -6, 8, -8};
+        for (int f = -1; f <= 1; f += 2) {
+            // 最后一面朝 X：中列为右列让出宝库 z。
+            int centerZ = rightCenter(Axis.X, f, vz);
+            int nearX = vx - f;
+            for (int offset : offsets) {
+                int laneZ = centerZ + offset;
+                List<Leg> legs = new ArrayList<>(4);
+                addLeg(legs, Axis.Z, sz, laneZ, sx, sy);
+                addLeg(legs, Axis.X, sx, nearX, laneZ, sy);
+                addLeg(legs, Axis.Z, laneZ, centerZ, nearX, sy);
+                legs.add(new Leg(Axis.X, f, centerZ, nearX, vx, sy, sy));
+                out.add(routeFromLegs(legs, sx, sy, sz, vx, sy, vz));
+            }
+            // 最后一面朝 Z：中列为右列让出宝库 x。
+            int centerX = rightCenter(Axis.Z, f, vx);
+            int nearZ = vz - f;
+            for (int offset : offsets) {
+                int laneX = centerX + offset;
+                List<Leg> legs = new ArrayList<>(4);
+                addLeg(legs, Axis.X, sx, laneX, sz, sy);
+                addLeg(legs, Axis.Z, sz, nearZ, laneX, sy);
+                addLeg(legs, Axis.X, laneX, centerX, nearZ, sy);
+                legs.add(new Leg(Axis.Z, f, centerX, nearZ, vz, sy, sy));
+                out.add(routeFromLegs(legs, sx, sy, sz, vx, sy, vz));
+            }
+        }
+        return out;
+    }
+
+    private static void addLeg(List<Leg> legs, Axis axis, int from, int to, int fixed, int y) {
+        if (from == to) return;
+        legs.add(new Leg(axis, Integer.compare(to, from), fixed, from, to, y, y));
+    }
+
+    /** 目标宝库只豁免最后一面右列的脚格；其他宝库占任何施工格都说明会挖到/堵住宝库。 */
+    private static boolean avoidsVaults(Route route, Set<Long> vaults) {
+        if (vaults.isEmpty()) {
+            return true;
+        }
+        List<Face> faces = route.faces();
+        int lastIndex = faces.size() - 1;
+        for (int i = 0; i < faces.size(); i++) {
+            Face face = faces.get(i);
+            for (int[] b : faceBlocks(face)) {
+                if (!vaults.contains(pack(b[0], b[1], b[2]))) continue;
+                boolean targetFoot = i == lastIndex && b[1] == route.vaultY()
+                    && face.hasVaultOnRight(route.vaultX(), route.vaultZ());
+                if (!targetFoot) return false;
+            }
+            for (int[] b : stepHeadroomBlocks(face)) {
+                if (vaults.contains(pack(b[0], b[1], b[2]))) return false;
+            }
+            for (int[] b : floorBlocks(face)) {
+                if (vaults.contains(pack(b[0], b[1], b[2]))) return false;
+            }
+            for (int[] b : backRowBlocks(face)) {
+                if (vaults.contains(pack(b[0], b[1], b[2]))) return false;
+            }
+        }
+        return true;
     }
 
     /**

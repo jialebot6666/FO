@@ -57,7 +57,7 @@ public final class CorridorDigger {
     private static final int SWING_INTERVAL = 4;
 
     public record Options(double reach, int pickPercent, int stuckTicks, boolean autoWalk, boolean stepMode,
-                          String floorBlockId, int minFloorBlocks, Set<Long> vaults) {
+                          String floorBlockId, int minFloorBlocks, Set<Long> vaults, CorridorNetwork.Node target) {
     }
 
     public enum Result {
@@ -228,7 +228,11 @@ public final class CorridorDigger {
                 continue;
             }
             if (state.getBlock() instanceof net.minecraft.block.VaultBlock) {
-                continue;
+                if (isTargetVault(pos)) {
+                    continue;
+                }
+                pause("通道里有其他宝库 " + pos.toShortString() + "，不能挖，请手动处理");
+                return Result.PAUSED;
             }
             String blockId = Registries.BLOCK.getId(state.getBlock()).toString();
             if (VaultGuardLogic.isForbiddenBlock(blockId)) {
@@ -260,7 +264,8 @@ public final class CorridorDigger {
                 continue;
             }
             if (state.getBlock() instanceof net.minecraft.block.VaultBlock) {
-                continue;
+                pause("台阶头顶被宝库挡住 " + pos.toShortString() + "，请手动处理");
+                return Result.PAUSED;
             }
             String blockId = Registries.BLOCK.getId(state.getBlock()).toString();
             if (VaultGuardLogic.isForbiddenBlock(blockId)) {
@@ -399,21 +404,38 @@ public final class CorridorDigger {
         // 这一排就是它的侧向支撑。上台阶时中列是玩家站位，backRowBlocks 会跳过它。
         for (int[] b : CorridorGeometry.backRowBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (!allowed(pos) || !isFloorCandidate(w, pos)) {
+            if (!allowed(pos)) {
+                pause("背排支撑位置被保护方块挡住 " + pos.toShortString() + "，请手动处理");
+                return Result.PAUSED;
+            }
+            BlockState state = w.getBlockState(pos);
+            if (isFloorBlock(state)) {
                 continue;
             }
-            if (placeCandidates.add(pos)) {
-                placeable++;
-                if (nextPlaceTarget == null) {
-                    nextPlaceTarget = pos;
+            if (isFloorCandidate(w, pos)) {
+                if (placeCandidates.add(pos)) {
+                    placeable++;
+                    if (nextPlaceTarget == null) {
+                        nextPlaceTarget = pos;
+                    }
                 }
+            } else if (breakable(state, pos)) {
+                // 自然石头/凝灰岩等实心背排也要先挖掉再铺海晶灯；否则完成校验永远判缺背排。
+                if (mineTarget == null) {
+                    mineTarget = pos;
+                }
+                mineable++;
+            } else {
+                pause("背排支撑位置有挖不动的方块 " + pos.toShortString() + "，请手动处理");
+                return Result.PAUSED;
             }
         }
 
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (!allowed(pos)) {
-                continue;
+                pause("地板位置被保护方块挡住 " + pos.toShortString() + "，请手动处理");
+                return Result.PAUSED;
             }
             BlockState state = w.getBlockState(pos);
             if (isFloorBlock(state)) {
@@ -589,6 +611,7 @@ public final class CorridorDigger {
                 continue;
             }
             if (!allowed(pos)) {
+                if (!isTargetVault(pos)) return false;
                 continue;
             }
             if (!w.getBlockState(pos).isAir()) {
@@ -598,6 +621,7 @@ public final class CorridorDigger {
         for (int[] b : CorridorGeometry.stepHeadroomBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (!allowed(pos)) {
+                if (!isTargetVault(pos)) return false;
                 continue;
             }
             if (!w.getBlockState(pos).isAir()) {
@@ -607,7 +631,7 @@ public final class CorridorDigger {
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (!allowed(pos)) {
-                continue;
+                return false;
             }
             if (!isFloorBlock(w.getBlockState(pos))) {
                 return false;
@@ -616,7 +640,7 @@ public final class CorridorDigger {
         for (int[] b : CorridorGeometry.backRowBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (!allowed(pos)) {
-                continue;
+                return false;
             }
             if (!isFloorBlock(w.getBlockState(pos))) {
                 return false;
@@ -663,6 +687,18 @@ public final class CorridorDigger {
         BlockState state = mc.world.getBlockState(pos);
         String id = Registries.BLOCK.getId(state.getBlock()).toString();
         return !VaultGuardLogic.isForbiddenBlock(id);
+    }
+
+    /** 只有当前面右列脚格上的目标不祥宝库允许保留；其他宝库/容器/刷怪笼等挡路都算未完成。 */
+    private boolean isTargetVault(BlockPos pos) {
+        CorridorNetwork.Node target = options.target();
+        if (face == null || target == null) {
+            return false;
+        }
+        if (pos.getX() != target.x() || pos.getY() != target.y() || pos.getZ() != target.z()) {
+            return false;
+        }
+        return face.hasVaultOnRight(target.x(), target.z()) && target.y() == face.footY();
     }
 
     private boolean breakable(BlockState state, BlockPos pos) {

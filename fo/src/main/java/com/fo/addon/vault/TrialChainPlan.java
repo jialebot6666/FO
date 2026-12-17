@@ -1,7 +1,10 @@
 package com.fo.addon.vault;
 
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * 多座试炼之地的手动全局链规划（纯逻辑，可单测）：
@@ -68,8 +71,28 @@ public final class TrialChainPlan {
     }
 
     public static Plan build(List<ChamberInput> inputs) {
+        return build(inputs, List.of());
+    }
+
+    /**
+     * @param physicalVaults 当前作用域里实际存在过的全部宝库（含已连/已放弃等被过滤掉的）；
+     *                       规划时所有候选路线都不得挖到/穿过这些宝库，只有本段目标宝库的右列脚格例外。
+     */
+    public static Plan build(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults) {
         if (inputs == null || inputs.isEmpty()) {
             return Plan.empty();
+        }
+        Set<Long> vaultKeys = new HashSet<>();
+        if (physicalVaults != null) {
+            for (CorridorNetwork.Node v : physicalVaults) {
+                if (v != null) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+            }
+        }
+        for (ChamberInput input : inputs) {
+            if (input == null) continue;
+            for (CorridorNetwork.Node v : input.vaults()) {
+                vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+            }
         }
         List<CorridorNetwork.Node> visit = new ArrayList<>();
         List<Entry> entries = new ArrayList<>();
@@ -87,16 +110,27 @@ public final class TrialChainPlan {
             List<CorridorNetwork.Node> vaults = input.vaults();
             if (first) {
                 CorridorNetwork.Node entry = chooseFirstEntry(input);
-                anchorX = input.anchorX();
-                anchorY = input.anchorY();
-                anchorZ = input.anchorZ();
+                // preferredEntry==null 表示调用方没有指定旧入口，传入的 anchor 就是给选中的根准备的；
+                // 只有“明确指定了首选入口但它已不可用，根因此换成了别的宝箱”时才必须弃用旧锚点。
+                boolean keptPreferred = input.preferredEntry() == null || entry.equals(input.preferredEntry());
+                if (keptPreferred) {
+                    anchorX = input.anchorX();
+                    anchorY = input.anchorY();
+                    anchorZ = input.anchorZ();
+                } else {
+                    // 首选入口已连/已放弃后，根节点会换成别的宝库；旧锚点可能远在另一座宝库旁。
+                    // 这里先给一个紧邻新根节点的安全候选（运行时会结合已加载真实方块再核准）。
+                    anchorX = entry.x() + 1;
+                    anchorY = entry.y();
+                    anchorZ = entry.z();
+                }
                 currentAnchor = new int[]{anchorX, anchorY, anchorZ};
                 entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
                 visit.add(entry);
 
                 List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
                 remaining.remove(entry);
-                Order order = greedyOrder(currentAnchor, remaining, previous);
+                Order order = greedyOrder(currentAnchor, remaining, previous, vaultKeys);
                 if (order != null) {
                     visit.addAll(order.nodes());
                     currentAnchor = order.finalAnchor();
@@ -107,7 +141,7 @@ public final class TrialChainPlan {
                 }
                 first = false;
             } else {
-                ChamberOrder chosen = shortestChamber(vaults, currentAnchor, previous);
+                ChamberOrder chosen = shortestChamber(vaults, currentAnchor, previous, vaultKeys);
                 if (chosen == null) {
                     CorridorNetwork.Node entry = nearest(vaults, node(currentAnchor));
                     entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
@@ -148,7 +182,7 @@ public final class TrialChainPlan {
      * 并把上一段实际出口落点作为下一段起点。先看真实规划的 face 数，避免直线距离骗人。
      */
     private static Order greedyOrder(int[] startAnchor, List<CorridorNetwork.Node> remaining,
-                                     List<CorridorGeometry.Footprint> previous) {
+                                     List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys) {
         List<CorridorNetwork.Node> left = new ArrayList<>(remaining);
         List<CorridorNetwork.Node> order = new ArrayList<>();
         List<CorridorGeometry.Footprint> added = new ArrayList<>();
@@ -162,7 +196,7 @@ public final class TrialChainPlan {
             int bestLength = Integer.MAX_VALUE;
             for (int i = 0; i < left.size(); i++) {
                 CorridorNetwork.Node candidate = left.get(i);
-                CorridorGeometry.Route route = route(current, candidate, trial);
+                CorridorGeometry.Route route = route(current, candidate, trial, vaultKeys);
                 if (route == null || route.faces().isEmpty()) {
                     continue;
                 }
@@ -190,10 +224,10 @@ public final class TrialChainPlan {
 
     /** 2 号起：枚举本座入口候选，挑「跨号隧道 + 本座内部最短总和」最小的入口和顺序。 */
     private static ChamberOrder shortestChamber(List<CorridorNetwork.Node> vaults, int[] startAnchor,
-                                                List<CorridorGeometry.Footprint> previous) {
+                                                List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys) {
         ChamberOrder best = null;
         for (CorridorNetwork.Node entry : vaults) {
-            CorridorGeometry.Route first = route(startAnchor, entry, previous);
+            CorridorGeometry.Route first = route(startAnchor, entry, previous, vaultKeys);
             if (first == null || first.faces().isEmpty()) {
                 continue;
             }
@@ -202,7 +236,7 @@ public final class TrialChainPlan {
             trial.add(firstFootprint);
             List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
             remaining.remove(entry);
-            Order internal = greedyOrder(first.exitStand(), remaining, trial);
+            Order internal = greedyOrder(first.exitStand(), remaining, trial, vaultKeys);
             if (internal == null) {
                 continue;
             }
@@ -218,9 +252,9 @@ public final class TrialChainPlan {
     }
 
     private static CorridorGeometry.Route route(int[] anchor, CorridorNetwork.Node target,
-                                                List<CorridorGeometry.Footprint> previous) {
+                                                List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys) {
         return CorridorGeometry.planRoute(anchor[0], anchor[1], anchor[2],
-            target.x(), target.y(), target.z(), previous);
+            target.x(), target.y(), target.z(), previous, vaultKeys);
     }
 
     private static CorridorNetwork.Node node(int[] anchor) {

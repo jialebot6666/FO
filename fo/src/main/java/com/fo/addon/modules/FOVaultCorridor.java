@@ -1292,10 +1292,45 @@ public class FOVaultCorridor extends Module {
             info("已记录的试炼之地里没有可连的宝库（可能都已经连完或放弃）。");
             return;
         }
-        TrialChainPlan.Plan plan = TrialChainPlan.build(inputs);
+        List<CorridorNetwork.Node> physicalVaults = recordedVaultNodes();
+        TrialChainPlan.Plan plan = TrialChainPlan.build(inputs, physicalVaults);
         if (plan.isEmpty()) {
             info("全局链为空，无法预演。");
             return;
+        }
+        CorridorNetwork.Node plannedRoot = plan.nodes().get(plan.rootIndex());
+        BlockPos plannedAnchor = new BlockPos(plan.anchorX(), plan.anchorY(), plan.anchorZ());
+        int plannedRootX = plannedRoot.x();
+        int plannedRootY = plannedRoot.y();
+        int plannedRootZ = plannedRoot.z();
+        TrialChamberRecord firstRecord = records.stream()
+            .filter(r -> r.entryX() == plannedRootX && r.entryY() == plannedRootY && r.entryZ() == plannedRootZ)
+            .findFirst().orElse(null);
+        // 首选入口还在时沿用记录时的真实站位，保证和成本比较/预演使用同一锚点；
+        // 首选入口已被连完/放弃而换了根节点时，旧锚点不可再用：按新根在真实世界里找落脚点，
+        // 并把“首选入口=新根、锚点=新站位”回填给纯逻辑规划器重新排一次，避免排序与施工图纸起点头不一致。
+        boolean recordedAnchorStillApplies = firstRecord != null
+            && plannedAnchor.getX() == firstRecord.anchorX()
+            && plannedAnchor.getY() == firstRecord.anchorY()
+            && plannedAnchor.getZ() == firstRecord.anchorZ();
+        if (!recordedAnchorStillApplies) {
+            BlockPos rootPos = new BlockPos(plannedRoot.x(), plannedRoot.y(), plannedRoot.z());
+            BlockPos safe = safeStandNear(rootPos);
+            if (safe != null && !safe.equals(rootPos) && !safe.equals(plannedAnchor)) {
+                TrialChainPlan.ChamberInput original = inputs.get(0);
+                TrialChainPlan.ChamberInput pinned = new TrialChainPlan.ChamberInput(
+                    original.number(), original.vaults(),
+                    original.confirmX(), original.confirmY(), original.confirmZ(),
+                    plannedRoot, safe.getX(), safe.getY(), safe.getZ());
+                List<TrialChainPlan.ChamberInput> adjusted = new ArrayList<>(inputs);
+                adjusted.set(0, pinned);
+                TrialChainPlan.Plan replanned = TrialChainPlan.build(adjusted, physicalVaults);
+                if (!replanned.isEmpty()) {
+                    plan = replanned;
+                    plannedRoot = plan.nodes().get(plan.rootIndex());
+                    plannedAnchor = new BlockPos(plan.anchorX(), plan.anchorY(), plan.anchorZ());
+                }
+            }
         }
         nodes = new ArrayList<>(plan.nodes());
         steps = new ArrayList<>(plan.steps());
@@ -1304,7 +1339,7 @@ public class FOVaultCorridor extends Module {
         rootMarked = false;
         startedOnce = false;
         renderReady = false;
-        planAnchor = new BlockPos(plan.anchorX(), plan.anchorY(), plan.anchorZ());
+        planAnchor = plannedAnchor;
         if (steps.isEmpty()) {
             planFrozen = true;
             stage = Stage.READY;
@@ -1336,7 +1371,7 @@ public class FOVaultCorridor extends Module {
         }
         planAnchor = anchor;
         CorridorPlan.Plan plan = CorridorPlan.plan(nodes, steps, rootIndex,
-            anchor.getX(), anchor.getY(), anchor.getZ());
+            anchor.getX(), anchor.getY(), anchor.getZ(), recordedVaultNodes());
         plannedRoutes.addAll(plan.routes());
         planFrozen = plan.frozen();
         int totalFaces = plan.faceCount();
@@ -1471,7 +1506,7 @@ public class FOVaultCorridor extends Module {
         }
 
         CorridorPlan.Plan plan = CorridorPlan.plan(nodes, steps, rootIndex,
-            planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
+            planAnchor.getX(), planAnchor.getY(), planAnchor.getZ(), recordedVaultNodes());
         plannedRoutes.addAll(plan.routes());
         planFrozen = plan.frozen();
         int totalFaces = plan.faceCount();
@@ -1866,8 +1901,13 @@ public class FOVaultCorridor extends Module {
             }
             PathManagers.get().endTunnelTravel();
             if (outcome == IPathManager.BuildOutcome.NOTHING_TO_DO) {
-                // 整面本来就是空气：直接算这面完成，别退回自写挖掘器干耗。
-                completeFace();
+                // Builder 会跳过受保护方块；没有可下发的目标不等于这一面真的合格。
+                // 必须按面完成标准回读：原本就挖好/铺好的才前进，被其他宝库、容器等挡住的走重试并暂停。
+                if (faceComplete(face)) {
+                    completeFace();
+                } else {
+                    retryFace("男中音没有可施工的目标，但这一面被保护方块挡住或尚未完成");
+                }
                 return;
             }
         }
@@ -1950,6 +1990,14 @@ public class FOVaultCorridor extends Module {
             }
             case NEED_BACK -> {
                 CorridorGeometry.Face face = faces.get(faceIndex);
+                int maxRetries = autoRetries.get();
+                if (!FaceRetryLogic.shouldRetry(faceRetryCount, maxRetries)) {
+                    pauseFace("自写回退回读未完成（可能是保护方块挡住或地板/背排未铺好）", face);
+                    return;
+                }
+                faceRetryCount++;
+                info("第 %d/%d 面回读未完成，退回重挖 %d/%d（%s）。", faceIndex + 1, faces.size(),
+                    faceRetryCount, maxRetries, faceIssue(face));
                 int[] stand = CorridorGeometry.standPos(face);
                 repositionForFace = true;
                 positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
@@ -2255,7 +2303,7 @@ public class FOVaultCorridor extends Module {
 
     private CorridorDigger.Options options() {
         return new CorridorDigger.Options(reach.get(), pickPercent.get(), stuckTicks.get(),
-            autoWalk.get(), stepMode.get(), floorBlock.get(), minFloor.get(), vaultKeys());
+            autoWalk.get(), stepMode.get(), floorBlock.get(), minFloor.get(), vaultKeys(), targetNode);
     }
 
     private Set<Long> vaultKeys() {
@@ -2272,6 +2320,21 @@ public class FOVaultCorridor extends Module {
             keys.add(BlockPos.asLong(node.x(), node.y(), node.z()));
         }
         return keys;
+    }
+
+    /** 当前作用域记录过的全部宝库坐标（含已连/已放弃），供规划器当作不可穿越的实体障碍。 */
+    private List<CorridorNetwork.Node> recordedVaultNodes() {
+        List<CorridorNetwork.Node> out = new ArrayList<>();
+        String scope = currentScope();
+        if (scope == null) {
+            return out;
+        }
+        for (TrialChamberRecord record : chamberStore.chambers(scope)) {
+            for (TrialChamberRecord.Vault v : record.vaults()) {
+                out.add(new CorridorNetwork.Node(v.x(), v.y(), v.z()));
+            }
+        }
+        return out;
     }
 
     private String currentScope() {

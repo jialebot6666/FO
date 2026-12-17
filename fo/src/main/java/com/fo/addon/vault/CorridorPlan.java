@@ -1,9 +1,12 @@
 package com.fo.addon.vault;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 整份施工图纸：从根锚点出发，每一段挖完的落脚点直接当下一段的起点，一次算死。
@@ -60,6 +63,13 @@ public final class CorridorPlan {
      */
     public static Plan plan(List<CorridorNetwork.Node> nodes, List<CorridorNetwork.Step> steps,
                             int rootIndex, int startX, int startY, int startZ) {
+        return plan(nodes, steps, rootIndex, startX, startY, startZ, List.of());
+    }
+
+    /** 带宝库实体避让的整份图纸；{@code physicalVaults} 必须与预演/实际施工时使用的全集一致。 */
+    public static Plan plan(List<CorridorNetwork.Node> nodes, List<CorridorNetwork.Step> steps,
+                            int rootIndex, int startX, int startY, int startZ,
+                            Collection<CorridorNetwork.Node> physicalVaults) {
         List<CorridorGeometry.Route> routes = new ArrayList<>(steps.size());
         if (rootIndex < 0 || rootIndex >= nodes.size()) {
             return new Plan(routes, startX, startY, startZ);
@@ -68,6 +78,17 @@ public final class CorridorPlan {
         Map<Integer, int[]> anchors = new HashMap<>();
         anchors.put(rootIndex, new int[]{startX, startY, startZ});
         List<CorridorGeometry.Footprint> previous = new ArrayList<>();
+        Set<Long> vaultKeys = new HashSet<>();
+        if (physicalVaults != null) {
+            for (CorridorNetwork.Node v : physicalVaults) {
+                if (v != null) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+            }
+        }
+        if (nodes != null) {
+            for (CorridorNetwork.Node v : nodes) {
+                if (v != null) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+            }
+        }
 
         for (CorridorNetwork.Step step : steps) {
             int[] from = anchors.get(step.from());
@@ -78,7 +99,7 @@ public final class CorridorPlan {
             CorridorNetwork.Node target = nodes.get(step.to());
             CorridorGeometry.Route route = from == null ? null
                 : CorridorGeometry.planRoute(from[0], from[1], from[2],
-                    target.x(), target.y(), target.z(), previous);
+                    target.x(), target.y(), target.z(), previous, vaultKeys);
             if (route == null || route.faces().isEmpty()) {
                 routes.add(null);
                 continue;

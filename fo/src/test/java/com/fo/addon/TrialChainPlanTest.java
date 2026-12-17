@@ -38,8 +38,8 @@ public class TrialChainPlanTest {
     void buildsChamberEntriesByShortestTotalRoute() {
         Plan plan = TrialChainPlan.build(List.of(first(), second()));
 
-        assertEquals(List.of(B, A, C, D, F, E), plan.nodes(),
-            "1号从首选入口B起按实际最短路线连A再上C；2号入口选总路线最短的D，再F、E");
+        assertEquals(List.of(B, A, C, E, D, F), plan.nodes(),
+            "1号从首选入口B起连A再上C；2号改选不穿过其他宝库且总路线最短的入口E，再按实时规划连D、F");
         assertEquals(2, plan.chamberCount());
         assertEquals(0, plan.rootIndex());
         assertEquals(-1, plan.anchorX());
@@ -54,7 +54,7 @@ public class TrialChainPlanTest {
 
         Entry two = plan.entries().get(1);
         assertEquals(2, two.chamberNumber());
-        assertEquals(D, two.entry());
+        assertEquals(E, two.entry());
         assertEquals(3, two.nodeIndex());
         assertEquals(3, two.vaultCount());
     }
@@ -90,6 +90,70 @@ public class TrialChainPlanTest {
         Plan plan = TrialChainPlan.build(List.of(input));
         assertEquals(B, plan.entries().get(0).entry(), "首选入口不在可用宝库里，按确认位置选最近的B");
         assertEquals(2, plan.nodes().size());
+        assertEquals(11, plan.anchorX(), "换根后锚点必须跟着新根走，不能再用旧宝库旁的站位");
+        assertEquals(64, plan.anchorY());
+        assertEquals(0, plan.anchorZ());
+        CorridorPlan.Plan routes = CorridorPlan.plan(plan.nodes(), plan.steps(),
+            plan.rootIndex(), plan.anchorX(), plan.anchorY(), plan.anchorZ(), plan.nodes());
+        assertTrue(routes.frozen(), "换根后的锚点与可用宝库之间必须真的能规划出路线");
+    }
+
+    @Test
+    void flatRouteDetoursAroundOtherVaultInsteadOfDiggingThroughIt() {
+        ChamberInput input = new ChamberInput(1, List.of(A, B), 0, 64, 0, A, -1, 64, -1);
+        Plan plan = TrialChainPlan.build(List.of(input));
+        assertEquals(List.of(A, B), plan.nodes());
+        CorridorPlan.Plan routes = CorridorPlan.plan(plan.nodes(), plan.steps(),
+            plan.rootIndex(), plan.anchorX(), plan.anchorY(), plan.anchorZ(), plan.nodes());
+        assertTrue(routes.frozen(), "平层 L 形会穿过 A，必须改走让行车道而不是返回空图纸");
+        CorridorGeometry.Route route = routes.routes().get(0);
+        assertTrue(route.length() > 10, "绕障路线必然比直接穿过 A 的 10 面更长");
+        assertEquals(B.x(), route.vaultX());
+        assertEquals(B.y(), route.vaultY());
+        assertEquals(B.z(), route.vaultZ());
+        assertTrue(route.lastFace().hasVaultOnRight(B.x(), B.z()));
+        for (CorridorGeometry.Face face : route.faces()) {
+            for (int[] cell : CorridorGeometry.faceBlocks(face)) {
+                assertFalse(cell[0] == A.x() && cell[1] == A.y() && cell[2] == A.z(),
+                    "已连/未访问的宝库 A 不能被当成通道空气");
+            }
+        }
+        // 目标宝库本身只允许留在最后一面的右列脚格。
+        int targetHits = 0;
+        for (int i = 0; i < route.faces().size(); i++) {
+            CorridorGeometry.Face face = route.faces().get(i);
+            for (List<int[]> cells : List.of(CorridorGeometry.faceBlocks(face),
+                CorridorGeometry.stepHeadroomBlocks(face), CorridorGeometry.floorBlocks(face),
+                CorridorGeometry.backRowBlocks(face))) {
+                for (int[] cell : cells) {
+                    if (cell[0] == B.x() && cell[1] == B.y() && cell[2] == B.z()) {
+                        assertEquals(route.faces().size() - 1, i, "目标宝库只能出现在最后一面");
+                        assertTrue(face.hasVaultOnRight(B.x(), B.z()));
+                        targetHits++;
+                    }
+                }
+            }
+        }
+        assertEquals(1, targetHits, "目标宝库的脚格只在最后一面出现一次");
+    }
+
+    @Test
+    void physicalVaultsFilteredFromInputsAreStillAvoided() {
+        // A 已被记成已连，所以不在可用输入里；但新的隧道仍不能从它身体里穿过去。
+        Node aboveA = new Node(0, 66, 0);
+        ChamberInput input = new ChamberInput(1, List.of(aboveA, B), 0, 66, 0, aboveA, -1, 66, -1);
+        Plan plan = TrialChainPlan.build(List.of(input), List.of(A, aboveA, B));
+        CorridorPlan.Plan routes = CorridorPlan.plan(plan.nodes(), plan.steps(),
+            plan.rootIndex(), plan.anchorX(), plan.anchorY(), plan.anchorZ(), List.of(A, aboveA, B));
+        assertTrue(routes.frozen());
+        for (CorridorGeometry.Route route : routes.routes()) {
+            for (CorridorGeometry.Face face : route.faces()) {
+                for (int[] cell : CorridorGeometry.faceBlocks(face)) {
+                    assertFalse(cell[0] == A.x() && cell[1] == A.y() && cell[2] == A.z(),
+                        "已连宝库 A 也必须当作实体障碍");
+                }
+            }
+        }
     }
 
     @Test
