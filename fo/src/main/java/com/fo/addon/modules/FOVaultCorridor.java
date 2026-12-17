@@ -18,6 +18,7 @@ import com.fo.addon.vault.TrialChainPlan;
 import com.fo.addon.vault.TrialChamberRecord;
 import com.fo.addon.vault.TrialChamberStore;
 import com.fo.addon.vault.TrialChamberVaultPredictor;
+import com.fo.addon.vault.VaultCorridorCheckpointStore;
 import com.fo.addon.vault.VaultConnectionEvidence;
 import com.fo.addon.vault.VaultCorridorStore;
 import com.fo.addon.vault.VaultGuardLogic;
@@ -372,6 +373,7 @@ public class FOVaultCorridor extends Module {
     /** 图纸第一段的起点（预演时定死，施工沿用）。 */
     private BlockPos planAnchor;
     private boolean planFrozen;
+    private String lastCheckpointSignature = "";
 
     private BlockPos travelGoal;
     private int travelTicks;
@@ -425,6 +427,12 @@ public class FOVaultCorridor extends Module {
         loadSeed();
         resetAll();
         lastDimension = mc.world == null ? null : mc.world.getRegistryKey();
+        if (mc.world != null) {
+            VaultCorridorCheckpointStore.Data checkpoint = VaultCorridorCheckpointStore.load();
+            if (checkpoint != null && restoreCheckpoint(checkpoint)) {
+                return;
+            }
+        }
         if (mc.world != null && !chamberStore.chambers(currentScope()).isEmpty()) {
             rebuildManualPlan();
         } else {
@@ -444,6 +452,7 @@ public class FOVaultCorridor extends Module {
         walkOnly = false;
         predictToken++;
         predictFuture = null;
+        saveCheckpoint(true);
         store.saveIfDirty();
         chamberStore.saveIfDirty();
         stage = Stage.RECORDING;
@@ -528,6 +537,7 @@ public class FOVaultCorridor extends Module {
         plannedRoutes.clear();
         planAnchor = null;
         planFrozen = false;
+        lastCheckpointSignature = "";
         networkBuilt = false;
         renderReady = false;
         startedOnce = false;
@@ -598,6 +608,7 @@ public class FOVaultCorridor extends Module {
             default -> {
             }
         }
+        saveCheckpoint(false);
     }
 
     private void handleSettings() {
@@ -1281,6 +1292,7 @@ public class FOVaultCorridor extends Module {
             return;
         }
         resetNetwork();
+        VaultCorridorCheckpointStore.delete();
         stage = Stage.RECORDING;
         planChambers = 0;
         String scope = currentScope();
@@ -1414,6 +1426,153 @@ public class FOVaultCorridor extends Module {
         info("全局预演：%d 座试炼之地、%d 个节点（含接驳点）、%d 段；起点 (%d,%d,%d)。",
             planChambers, nodes.size(), steps.size(),
             planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
+        saveCheckpoint(true);
+    }
+
+    // ==================== 冻结图纸断点快照（8.2p7） ====================
+
+    /** 已记录试炼之地列表的内容指纹：列表/宝库坐标/入口/锚点任何改动都会使旧快照失效。 */
+    private String chamberSignature(String scope, List<TrialChamberRecord> records) {
+        StringBuilder sb = new StringBuilder();
+        for (TrialChamberRecord r : records) {
+            sb.append(r.startChunkX()).append(',').append(r.startChunkZ()).append('|')
+                .append(r.entryX()).append(',').append(r.entryY()).append(',').append(r.entryZ()).append('|')
+                .append(r.anchorX()).append(',').append(r.anchorY()).append(',').append(r.anchorZ()).append('|');
+            for (TrialChamberRecord.Vault v : r.vaults()) {
+                sb.append(v.x()).append(',').append(v.y()).append(',').append(v.z()).append(';');
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 保存当前冻结图纸与施工进度。每 tick 仅在关键字段变化时写盘；关闭模块时强制保存。
+     * 路线只在“建造/用户修改列表”时计算一次，重开模块只恢复本快照，不再按剩余宝库重算。
+     */
+    private void saveCheckpoint(boolean force) {
+        if (mc.world == null || !planFrozen || !renderReady || plannedRoutes.isEmpty()) {
+            return;
+        }
+        if (stage == Stage.DONE || stage == Stage.RECORDING) {
+            return;
+        }
+        String scope = currentScope();
+        Long seed = currentSeed();
+        if (scope == null || seed == null) {
+            return;
+        }
+        List<TrialChamberRecord> records = chamberStore.chambers(scope);
+        if (records.isEmpty()) {
+            return;
+        }
+        String chamberSig = chamberSignature(scope, records);
+        boolean routeActive = route != null && targetNode != null && !faces.isEmpty()
+            && faceIndex >= 0 && faceIndex < faces.size();
+        String stateSig = scope + "|" + seed + "|" + chamberSig + "|" + planAnchor + "|" + rootIndex
+            + "|" + nodes.hashCode() + "|" + plannedRoutes.hashCode() + "|" + dockingStationKeys.hashCode()
+            + "|" + startedOnce + "|" + rootMarked + "|" + stepIndex + "|" + faceIndex
+            + "|" + cleanedEdge + "|" + routeActive;
+        if (!force && stateSig.equals(lastCheckpointSignature)) {
+            return;
+        }
+        VaultCorridorCheckpointStore.Data data = new VaultCorridorCheckpointStore.Data(
+            scope, seed, chamberSig, planAnchor.getX(), planAnchor.getY(), planAnchor.getZ(),
+            rootIndex, planChambers, nodes, steps, plannedRoutes, new ArrayList<>(dockingStationKeys),
+            startedOnce, rootMarked, stepIndex, faceIndex, cleanedEdge, routeActive);
+        if (VaultCorridorCheckpointStore.save(data)) {
+            lastCheckpointSignature = stateSig;
+        }
+    }
+
+    /** 恢复上次冻结的原图纸与工作面；校验失败返回 false，之后才允许重新规划。 */
+    private boolean restoreCheckpoint(VaultCorridorCheckpointStore.Data cp) {
+        String scope = currentScope();
+        Long seed = currentSeed();
+        if (scope == null || seed == null || !scope.equals(cp.scope()) || seed.longValue() != cp.seed()) {
+            return false;
+        }
+        List<TrialChamberRecord> records = chamberStore.chambers(scope);
+        if (records.isEmpty() || !chamberSignature(scope, records).equals(cp.signature())) {
+            return false;
+        }
+        if (cp.steps().size() != cp.routes().size()) {
+            return false;
+        }
+        for (int i = 0; i < cp.steps().size(); i++) {
+            CorridorNetwork.Step st = cp.steps().get(i);
+            if (st.to() < 0 || st.to() >= cp.nodes().size() || cp.routes().get(i) == null) {
+                return false;
+            }
+        }
+        nodes = new ArrayList<>(cp.nodes());
+        steps = new ArrayList<>(cp.steps());
+        plannedRoutes.clear();
+        plannedRoutes.addAll(cp.routes());
+        dockingStationKeys.clear();
+        dockingStationKeys.addAll(cp.dockingKeys());
+        rootIndex = cp.rootIndex();
+        planChambers = cp.planChambers();
+        planAnchor = new BlockPos(cp.anchorX(), cp.anchorY(), cp.anchorZ());
+        planFrozen = true;
+        renderReady = true;
+        previewFloors.clear();
+        previewTunnels.clear();
+        previewKeys.clear();
+        int totalFaces = 0;
+        for (CorridorGeometry.Route r : plannedRoutes) {
+            totalFaces += r.faces().size();
+            for (CorridorGeometry.Face face : r.faces()) {
+                addFaceBoxes(face);
+            }
+        }
+        plannedFloorCount = totalFaces * 3;
+        startedOnce = cp.startedOnce();
+        rootMarked = cp.rootMarked();
+        stepIndex = cp.stepIndex();
+        faceIndex = cp.faceIndex();
+        cleanedEdge = cp.cleanedEdge();
+        route = null;
+        faces = new ArrayList<>();
+        targetNode = null;
+        routeDimension = null;
+        if (!startedOnce) {
+            stage = Stage.READY;
+            lastCheckpointSignature = "";
+            info("已恢复上次冻结的全局图纸：%d 座试炼之地、%d 个节点、%d 段，起点 (%d,%d,%d)；路线不会重新计算，点「开始」继续。",
+                planChambers, nodes.size(), steps.size(),
+                planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
+            return true;
+        }
+        boolean routeActive = cp.routeActive() && stepIndex < steps.size() && stepIndex < plannedRoutes.size();
+        if (routeActive) {
+            CorridorGeometry.Route savedRoute = plannedRoutes.get(stepIndex);
+            if (savedRoute == null || faceIndex < 0 || faceIndex >= savedRoute.faces().size()) {
+                routeActive = false;
+            } else {
+                int to = steps.get(stepIndex).to();
+                route = savedRoute;
+                faces = savedRoute.faces();
+                targetNode = nodes.get(to);
+                routeDimension = mc.world.getRegistryKey();
+            }
+        }
+        if (!routeActive && !cleanedEdge && stepIndex < steps.size()) {
+            targetNode = nodes.get(steps.get(stepIndex).to());
+        }
+        stage = Stage.PAUSED;
+        if (routeActive) {
+            manualReason = "已按上次原图纸恢复施工：第 " + (stepIndex + 1) + "/" + steps.size()
+                + " 段、第 " + (faceIndex + 1) + "/" + faces.size() + " 面，点「继续」沿原路接着挖";
+        } else {
+            manualReason = "已按上次原图纸恢复施工进度：第 " + Math.min(stepIndex + 1, steps.size()) + "/" + steps.size()
+                + " 段，点「继续」从保存的工作面接着挖";
+        }
+        lastCheckpointSignature = "";
+        info("已按上次冻结的原图纸恢复：%d 座、%d 段，当前进度第 %d/%d 段%s。路线不再重算；点「继续」接着挖。",
+            planChambers, steps.size(), Math.min(stepIndex + 1, steps.size()), steps.size(),
+            routeActive ? "、第 " + (faceIndex + 1) + "/" + faces.size() + " 面" : "");
+        return true;
     }
 
     /** 用给定的起点锚点算全局图纸并画预演（不再依赖当前区块是否加载）。 */
@@ -2354,6 +2513,8 @@ public class FOVaultCorridor extends Module {
     }
 
     private void finishAll() {
+        VaultCorridorCheckpointStore.delete();
+        lastCheckpointSignature = "";
         String scope = currentScope();
         String back = planAnchor != null
             ? "；通道是通的，可原路走回起点 (" + planAnchor.getX() + "," + planAnchor.getY() + "," + planAnchor.getZ() + ")"
