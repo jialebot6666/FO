@@ -18,6 +18,7 @@ import com.fo.addon.vault.TrialChainPlan;
 import com.fo.addon.vault.TrialChamberRecord;
 import com.fo.addon.vault.TrialChamberStore;
 import com.fo.addon.vault.TrialChamberVaultPredictor;
+import com.fo.addon.vault.VaultConnectionEvidence;
 import com.fo.addon.vault.VaultCorridorStore;
 import com.fo.addon.vault.VaultGuardLogic;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
@@ -344,6 +345,8 @@ public class FOVaultCorridor extends Module {
     private final CorridorDigger digger = new CorridorDigger();
     private VaultCorridorStore store = new VaultCorridorStore();
     private TrialChamberStore chamberStore = new TrialChamberStore();
+    /** 本份全局图纸里被识别为“内部已完工接驳站”的宝库坐标；到站不重复记账/清理。 */
+    private final Set<Long> dockingStationKeys = new HashSet<>();
     private final TrialChamberListSetting trialList;
 
     private Stage stage = Stage.RECORDING;
@@ -450,7 +453,7 @@ public class FOVaultCorridor extends Module {
         return route != null && targetNode != null && !faces.isEmpty()
             && faceIndex >= 0 && faceIndex < faces.size()
             && Objects.equals(routeDimension, mc.world == null ? null : mc.world.getRegistryKey())
-            && !store.isConnected(currentScope(), targetNode.x(), targetNode.y(), targetNode.z());
+            && !dockingStationKeys.contains(BlockPos.asLong(targetNode.x(), targetNode.y(), targetNode.z()));
     }
 
     private void loadSeed() {
@@ -521,6 +524,7 @@ public class FOVaultCorridor extends Module {
         previewFloors.clear();
         previewTunnels.clear();
         previewKeys.clear();
+        dockingStationKeys.clear();
         plannedRoutes.clear();
         planAnchor = null;
         planFrozen = false;
@@ -1016,8 +1020,10 @@ public class FOVaultCorridor extends Module {
             TrialChamberRecord r = records.get(i);
             int available = 0;
             int connected = 0;
-            for (TrialChamberRecord.Vault v : r.vaults()) {
-                if (store.isConnected(scope, v.x(), v.y(), v.z())) {
+            ConnectionInspection inspected = inspectConnections(scope, r, false);
+            for (int vi = 0; vi < r.vaults().size(); vi++) {
+                TrialChamberRecord.Vault v = r.vaults().get(vi);
+                if (inspected.connected()[vi]) {
                     connected++;
                 } else if (!store.isAbandoned(scope, v.x(), v.y(), v.z())) {
                     available++;
@@ -1137,11 +1143,18 @@ public class FOVaultCorridor extends Module {
 
         List<TrialChamberRecord.Vault> available = new ArrayList<>();
         List<TrialChamberRecord.Vault> connected = new ArrayList<>();
+        List<int[]> evidenceCoords = new ArrayList<>(chamber.vaults().size());
         for (TrialChamberVaultPredictor.PredictedVault v : chamber.vaults()) {
+            evidenceCoords.add(new int[]{v.x(), v.y(), v.z()});
+        }
+        ConnectionInspection inspected = inspectConnections(scope, evidenceCoords, true);
+        store.saveIfDirty();
+        for (int vi = 0; vi < chamber.vaults().size(); vi++) {
+            TrialChamberVaultPredictor.PredictedVault v = chamber.vaults().get(vi);
             if (store.isAbandoned(scope, v.x(), v.y(), v.z())) {
                 continue;
             }
-            if (store.isConnected(scope, v.x(), v.y(), v.z())) {
+            if (inspected.connected()[vi]) {
                 connected.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
             } else {
                 available.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
@@ -1294,11 +1307,13 @@ public class FOVaultCorridor extends Module {
             TrialChamberRecord r = records.get(i);
             List<CorridorNetwork.Node> available = new ArrayList<>();
             List<CorridorNetwork.Node> connected = new ArrayList<>();
-            for (TrialChamberRecord.Vault v : r.vaults()) {
+            ConnectionInspection inspected = inspectConnections(scope, r, true);
+            for (int vi = 0; vi < r.vaults().size(); vi++) {
+                TrialChamberRecord.Vault v = r.vaults().get(vi);
                 if (store.isAbandoned(scope, v.x(), v.y(), v.z())) {
                     continue;
                 }
-                if (store.isConnected(scope, v.x(), v.y(), v.z())) {
+                if (inspected.connected()[vi]) {
                     connected.add(v.node());
                 } else {
                     available.add(v.node());
@@ -1310,6 +1325,11 @@ public class FOVaultCorridor extends Module {
             // 内部全部连完的试炼之地不是“没用了”，而是现成的接驳站：只接入，不重挖内部。
             boolean dockingOnly = available.isEmpty();
             List<CorridorNetwork.Node> candidates = dockingOnly ? connected : available;
+            if (dockingOnly) {
+                for (CorridorNetwork.Node v : connected) {
+                    dockingStationKeys.add(BlockPos.asLong(v.x(), v.y(), v.z()));
+                }
+            }
             CorridorNetwork.Node preferred = null;
             CorridorNetwork.Node recordEntry = new CorridorNetwork.Node(r.entryX(), r.entryY(), r.entryZ());
             if (candidates.contains(recordEntry)) {
@@ -1319,6 +1339,7 @@ public class FOVaultCorridor extends Module {
                 r.confirmX(), r.confirmY(), r.confirmZ(), preferred,
                 r.anchorX(), r.anchorY(), r.anchorZ(), dockingOnly));
         }
+        store.saveIfDirty();
         if (inputs.isEmpty()) {
             info("已记录的试炼之地里没有可接入的宝库（可能都已经放弃）。");
             return;
@@ -2236,9 +2257,8 @@ public class FOVaultCorridor extends Module {
                 advanceEdge();
                 return;
             }
-            String scope = currentScope();
-            boolean dockingStation = scope != null
-                && store.isConnected(scope, targetNode.x(), targetNode.y(), targetNode.z());
+            boolean dockingStation = dockingStationKeys.contains(
+                BlockPos.asLong(targetNode.x(), targetNode.y(), targetNode.z()));
             if (dockingStation) {
                 // 接驳站内部早已连完：跨号隧道到达右列脚格即算接入成功，不重复记账也不重挖/清理它周围。
                 info("已接入接驳站 (%d,%d,%d)；它内部此前已连完，不重复挖内部。",
@@ -2387,6 +2407,103 @@ public class FOVaultCorridor extends Module {
             }
         }
         return out;
+    }
+
+    // ==================== 已连的现场证据（8.2p6） ====================
+
+    private record ConnectionInspection(boolean[] connected, boolean complete) {
+    }
+
+    /**
+     * 只看已加载世界里的真实施工痕迹判断哪些宝库已经连上：
+     * 四个可能来向中任一处存在完整到达面（3×2 空气 + 海晶灯地板/背排）即现场已连；
+     * 一座试炼之地恰好缺一个到达面时，把缺的那个认作链式施工的根宝库，整座内部完工。
+     * 未加载格无法读取时，才用本地旧记录作暂时缓存；区块加载后若现场无证据会清掉旧缓存。
+     */
+    private ConnectionInspection inspectConnections(String scope, List<int[]> vaults, boolean refreshCache) {
+        int n = vaults.size();
+        boolean[] connected = new boolean[n];
+        if (n == 0) {
+            return new ConnectionInspection(connected, false);
+        }
+        VaultConnectionEvidence.ChamberEvidence raw =
+            VaultConnectionEvidence.inspect(vaults, this::evidenceCell);
+        int present = 0;
+        for (int i = 0; i < n; i++) {
+            VaultConnectionEvidence.Evidence state = raw.arrivals().get(i);
+            if (state == VaultConnectionEvidence.Evidence.PRESENT) {
+                present++;
+            }
+            boolean knownConnected = raw.connected().get(i);
+            if (!knownConnected && state == VaultConnectionEvidence.Evidence.UNKNOWN && scope != null) {
+                int[] v = vaults.get(i);
+                knownConnected = store.isConnected(scope, v[0], v[1], v[2]);
+            }
+            connected[i] = knownConnected;
+        }
+        boolean complete = raw.complete();
+        if (!complete) {
+            boolean all = present > 0;
+            for (boolean c : connected) {
+                if (!c) {
+                    all = false;
+                    break;
+                }
+            }
+            // 只有“现场已确认一部分 + 其余在未加载区且有此前已确认缓存”才能全连。
+            if (all && present > 0) {
+                complete = true;
+            }
+        }
+        if (complete) {
+            for (int i = 0; i < n; i++) {
+                connected[i] = true;
+            }
+        }
+        if (scope != null && refreshCache) {
+            for (int i = 0; i < n; i++) {
+                int[] v = vaults.get(i);
+                VaultConnectionEvidence.Evidence state = raw.arrivals().get(i);
+                if (connected[i]) {
+                    // 直接看到到达面、或由“整座只缺根”推断出的根，都写回为已观测缓存。
+                    store.markConnected(scope, v[0], v[1], v[2]);
+                } else if (state == VaultConnectionEvidence.Evidence.ABSENT) {
+                    // 区块已加载且现场明确没有到达面：旧白名单记录不能再冒充已连。
+                    store.unmarkConnected(scope, v[0], v[1], v[2]);
+                }
+            }
+        }
+        return new ConnectionInspection(connected, complete);
+    }
+
+    private ConnectionInspection inspectConnections(String scope, TrialChamberRecord record, boolean refreshCache) {
+        List<int[]> coords = new ArrayList<>(record.vaults().size());
+        for (TrialChamberRecord.Vault v : record.vaults()) {
+            coords.add(new int[]{v.x(), v.y(), v.z()});
+        }
+        return inspectConnections(scope, coords, refreshCache);
+    }
+
+    private VaultConnectionEvidence.Cell evidenceCell(int x, int y, int z) {
+        if (mc.world == null) {
+            return VaultConnectionEvidence.Cell.UNKNOWN;
+        }
+        if (!mc.world.getChunkManager().isChunkLoaded(x >> 4, z >> 4)) {
+            return VaultConnectionEvidence.Cell.UNKNOWN;
+        }
+        BlockState state = mc.world.getBlockState(new BlockPos(x, y, z));
+        if (state == null) {
+            return VaultConnectionEvidence.Cell.UNKNOWN;
+        }
+        if (state.isAir()) {
+            return VaultConnectionEvidence.Cell.AIR;
+        }
+        String id = Registries.BLOCK.getId(state.getBlock()).toString();
+        String wanted = floorBlock.get() == null ? "" : floorBlock.get().trim();
+        if (id.equals(wanted) || id.equals("minecraft:sea_lantern")) {
+            return VaultConnectionEvidence.Cell.FLOOR;
+        }
+        return VaultConnectionEvidence.Cell.OTHER;
     }
 
     private String currentScope() {

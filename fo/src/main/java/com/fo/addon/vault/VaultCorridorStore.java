@@ -51,6 +51,15 @@ public final class VaultCorridorStore {
         return mark(connected, scope, key(x, y, z));
     }
 
+    /** 撤回某条旧的已连缓存（现场加载后发现没有到达面时使用）；返回 true 表示确有记录被清掉。 */
+    public boolean unmarkConnected(String scope, int x, int y, int z) {
+        if (scope == null) return false;
+        Set<String> set = connected.get(scope);
+        if (set == null || !set.remove(key(x, y, z))) return false;
+        dirty = true;
+        return true;
+    }
+
     /** 标记放弃；返回 true 表示新记录。 */
     public boolean markAbandoned(String scope, int x, int y, int z) {
         return mark(abandoned, scope, key(x, y, z));

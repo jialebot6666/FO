@@ -93,4 +93,20 @@ public class VaultCorridorStoreTest {
         assertEquals(0, store.clearConnected("missing"), "没有记录时返回 0");
         assertTrue(store.isDirty());
     }
+
+    @Test
+    void unmarkConnectedDropsOnlyThatStaleCacheEntry() {
+        VaultCorridorStore store = new VaultCorridorStore();
+        store.markConnected("s|d", 1, 2, 3);
+        store.markConnected("s|d", 4, 5, 6);
+        assertTrue(store.unmarkConnected("s|d", 1, 2, 3));
+        assertFalse(store.isConnected("s|d", 1, 2, 3));
+        assertTrue(store.isConnected("s|d", 4, 5, 6));
+        assertFalse(store.unmarkConnected("s|d", 1, 2, 3), "已删除的缓存不重复清");
+        assertTrue(store.isDirty());
+        VaultCorridorStore clean = VaultCorridorStore.fromJson(store.toJson());
+        assertFalse(clean.isDirty());
+        assertFalse(clean.unmarkConnected("s|d", 99, 99, 99));
+        assertFalse(clean.isDirty(), "没有旧缓存可清时不应把存档标脏");
+    }
 }
