@@ -10,9 +10,11 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 宝库连廊几何测试：3 宽右列、L 形、台阶、任意高差折返。 */
@@ -307,5 +309,52 @@ public class CorridorGeometryTest {
             assertEquals(c[4], previousFoot, "最后脚高必须到达宝库层");
             assertTrue(route.lastFace().hasVaultOnRight(c[3], c[5]));
         }
+    }
+
+    @Test
+    void blockedOldRouteKeepsBuiltPrefixAndSplicesDetourSuffixAtSameExit() {
+        // 复现现场旧第7段：从 (55621,-26,103084) 平着走向 (55606,-18,103052)，全程46面；
+        // 第41面脚底右列 (55611,-19,103052) 下方压着一座未登记在预测表里的真实宝库，旧路在此被挡住。
+        CorridorGeometry.Route old = CorridorGeometry.planRoute(55621, -26, 103084, 55606, -18, 103052);
+        assertNotNull(old);
+        assertEquals(46, old.faces().size());
+        List<int[]> blockedFloor = CorridorGeometry.floorBlocks(old.faces().get(40));
+        assertTrue(blockedFloor.stream().anyMatch(b -> b[0] == 55611 && b[1] == -19 && b[2] == 103052),
+            "旧路第41面地板正好要替换阻挡宝库的位置");
+        int[] originalExit = old.exitStand();
+
+        // 已完成的第1..40面作为旧路不动产；从第40面出口重新规划到同一目标，并把阻挡宝库当实体障碍。
+        CorridorGeometry.Route prefix = new CorridorGeometry.Route(List.of(), old.faces().subList(0, 40),
+            old.startX(), old.startZ(), old.startY(), old.vaultX(), old.vaultY(), old.vaultZ());
+        Set<Long> protectedVaults = Set.of(CorridorGeometry.vaultKey(55611, -19, 103052));
+        CorridorGeometry.Route suffix = CorridorGeometry.planRoute(55612, -18, 103053, 55606, -18, 103052,
+            List.of(CorridorGeometry.footprint(prefix)), protectedVaults);
+        assertNotNull(suffix, "从已施工前沿应能绕过阻挡宝库");
+        assertTrue(suffix.faces().size() > 6, "绕障尾段比原来直走6面更长");
+        assertTrue(suffix.lastFace().hasVaultOnRight(55606, 103052));
+
+        CorridorGeometry.Route repaired = CorridorGeometry.spliceSuffix(old, 40, suffix);
+        assertNotNull(repaired);
+        assertEquals(old.faces().subList(0, 40), repaired.faces().subList(0, 40), "已施工前40面一格都不能改");
+        assertEquals(40 + suffix.faces().size(), repaired.faces().size());
+        for (int i = 40; i < repaired.faces().size(); i++) {
+            CorridorGeometry.Face face = repaired.faces().get(i);
+            for (List<int[]> cells : List.of(CorridorGeometry.faceBlocks(face), CorridorGeometry.stepHeadroomBlocks(face),
+                CorridorGeometry.floorBlocks(face), CorridorGeometry.backRowBlocks(face))) {
+                for (int[] b : cells) {
+                    assertFalse(b[0] == 55611 && b[1] == -19 && b[2] == 103052,
+                        "新尾段不能再碰阻挡宝库");
+                }
+            }
+        }
+        assertArrayEquals(originalExit, repaired.exitStand(), "新尾段出口必须是旧出口，后续段锚点才不变");
+        assertEquals(old.vaultX(), repaired.vaultX());
+        assertEquals(old.vaultY(), repaired.vaultY());
+        assertEquals(old.vaultZ(), repaired.vaultZ());
+
+        // 切口不在真实工作面时拒绝拼接；空尾段/越界也不能拼。
+        assertNull(CorridorGeometry.spliceSuffix(old, 41, suffix), "尾段起点对不上切口出口");
+        assertNull(CorridorGeometry.spliceSuffix(old, 40, null));
+        assertNull(CorridorGeometry.spliceSuffix(old, 47, suffix));
     }
 }

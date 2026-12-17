@@ -387,6 +387,8 @@ public class FOVaultCorridor extends Module {
     private boolean repositionForFace;
     private boolean cleanedEdge;
     private int cleanTicks;
+    private int suffixRepairAttempts;
+    private final Set<Long> repairTriedObstacles = new HashSet<>();
 
     private final List<double[]> previewFloors = new ArrayList<>();
     private final List<double[]> previewTunnels = new ArrayList<>();
@@ -526,6 +528,8 @@ public class FOVaultCorridor extends Module {
         currentNode = -1;
         cleanedEdge = false;
         cleanTicks = 0;
+        suffixRepairAttempts = 0;
+        repairTriedObstacles.clear();
         route = null;
         faces = new ArrayList<>();
         faceIndex = 0;
@@ -2010,6 +2014,8 @@ public class FOVaultCorridor extends Module {
     }
 
     private void beginEdge() {
+        suffixRepairAttempts = 0;
+        repairTriedObstacles.clear();
         if (!rootMarked && rootIndex >= 0 && rootIndex < nodes.size()) {
             markConnected(nodes.get(rootIndex));
             rootMarked = true;
@@ -2282,13 +2288,18 @@ public class FOVaultCorridor extends Module {
             }
             case WAIT -> buildSettleTicks++;
             case RETRY -> retryFace("男中音施工结束但面没完成");
-            case PAUSE -> pauseFace("男中音施工结束但面没完成", face);
+            case PAUSE -> retryFace("男中音施工结束但面没完成");
         }
     }
 
     /** 当前面自动重试一次；到上限才暂停等人。 */
     private void retryFace(String reason) {
         CorridorGeometry.Face face = faces.get(faceIndex);
+        // 保护方块挡住旧路当前面：不拆旧路，保留已施工前缀，从工作面绕障重算尾段接回同一目标。
+        if (tryRepairBlockedSuffix(reason)) {
+            startFace();
+            return;
+        }
         int max = autoRetries.get();
         if (!FaceRetryLogic.shouldRetry(faceRetryCount, max)) {
             pauseFace(reason, face);
@@ -2299,6 +2310,92 @@ public class FOVaultCorridor extends Module {
         info("第 %d/%d 面自动重试 %d/%d：%s（%s）。", faceIndex + 1, faces.size(),
             faceRetryCount, max, reason, faceIssue(face));
         startFace();
+    }
+
+    /** 当前面试图挖开/铺地板时真正挡住的宝库方块（目标本体右列脚格除外），返回几何规划键。 */
+    private Set<Long> blockingVaults(CorridorGeometry.Face face) {
+        Set<Long> out = new HashSet<>();
+        if (mc.world == null) {
+            return out;
+        }
+        for (int[] b : CorridorGeometry.faceBlocks(face)) collectBlockingVault(face, b, out);
+        for (int[] b : CorridorGeometry.stepHeadroomBlocks(face)) collectBlockingVault(face, b, out);
+        for (int[] b : CorridorGeometry.floorBlocks(face)) collectBlockingVault(face, b, out);
+        for (int[] b : CorridorGeometry.backRowBlocks(face)) collectBlockingVault(face, b, out);
+        return out;
+    }
+
+    private void collectBlockingVault(CorridorGeometry.Face face, int[] b, Set<Long> out) {
+        BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+        if (allowedTargetCell(face, pos)) {
+            return;
+        }
+        if (mc.world.getBlockState(pos).getBlock() instanceof VaultBlock) {
+            out.add(CorridorGeometry.vaultKey(b[0], b[1], b[2]));
+        }
+    }
+
+    /**
+     * 保留已施工前缀，只重算被挡面之后的尾段：
+     * 从上一面出口（或本段起点）出发，带着已施工前缀的 footprint 和全部宝库实体障碍重新规划到同一目标；
+     * 新尾段出口必须仍是原出口，才能保证后续段锚点不变。成功后原位替换当前 plannedRoutes[stepIndex]。
+     */
+    private boolean tryRepairBlockedSuffix(String reason) {
+        if (route == null || targetNode == null || faceIndex < 0 || faceIndex >= faces.size()
+            || stepIndex < 0 || stepIndex >= plannedRoutes.size() || plannedRoutes.get(stepIndex) == null
+            || suffixRepairAttempts >= 3) {
+            return false;
+        }
+        Set<Long> blockers = blockingVaults(faces.get(faceIndex));
+        if (blockers.isEmpty()) {
+            return false;
+        }
+        for (long key : blockers) {
+            if (!repairTriedObstacles.add(key)) {
+                return false; // 同一批阻挡物已尝试绕一次仍未过，交给原重试/暂停逻辑，避免死循环
+            }
+        }
+        int oldTotal = faces.size();
+        int oldSuffix = oldTotal - faceIndex;
+        int[] frontier = faceIndex == 0
+            ? new int[]{route.startX(), route.startY(), route.startZ()}
+            : CorridorGeometry.exitStand(faces.get(faceIndex - 1));
+        Set<Long> protectedKeys = new HashSet<>();
+        for (CorridorNetwork.Node v : recordedVaultNodes()) {
+            protectedKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+        }
+        protectedKeys.addAll(blockers);
+        List<CorridorGeometry.Footprint> previous = new ArrayList<>();
+        for (int i = 0; i < stepIndex && i < plannedRoutes.size(); i++) {
+            CorridorGeometry.Route earlier = plannedRoutes.get(i);
+            if (earlier != null) previous.add(CorridorGeometry.footprint(earlier));
+        }
+        if (faceIndex > 0) {
+            CorridorGeometry.Route prefixRoute = new CorridorGeometry.Route(List.of(),
+                List.copyOf(faces.subList(0, faceIndex)),
+                route.startX(), route.startZ(), route.startY(),
+                route.vaultX(), route.vaultY(), route.vaultZ());
+            previous.add(CorridorGeometry.footprint(prefixRoute));
+        }
+        CorridorGeometry.Route suffix = CorridorGeometry.planRoute(frontier[0], frontier[1], frontier[2],
+            targetNode.x(), targetNode.y(), targetNode.z(), previous, protectedKeys);
+        CorridorGeometry.Route spliced = CorridorGeometry.spliceSuffix(route, faceIndex, suffix);
+        if (spliced == null) {
+            info("第 %d 面被保护宝库挡住，但从工作面绕障后无法在原出口接回目标 (%d,%d,%d)，保留旧路暂停。",
+                faceIndex + 1, targetNode.x(), targetNode.y(), targetNode.z());
+            return false;
+        }
+        suffixRepairAttempts++;
+        plannedRoutes.set(stepIndex, spliced);
+        route = spliced;
+        faces = spliced.faces();
+        faceRetryCount = 0;
+        buildSettleTicks = 0;
+        lastCheckpointSignature = "";
+        info("第 %d 面被保护宝库挡住（%s）：保留已施工的前 %d 面，从工作面绕障重排尾段 %d 面 → %d 面，仍接回原目标 (%d,%d,%d)，后续 %d 段原锚点不变。",
+            faceIndex + 1, reason, faceIndex, oldSuffix, suffix.faces().size(),
+            targetNode.x(), targetNode.y(), targetNode.z(), steps.size() - stepIndex - 1);
+        return true;
     }
 
     private void pauseFace(String reason, CorridorGeometry.Face face) {

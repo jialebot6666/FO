@@ -139,6 +139,46 @@ public final class CorridorGeometry {
     }
 
     /**
+     * 保留旧路已施工的前 {@code nextFaceIndex} 面，把从该工作面重新规划出的尾段拼回同一条 Route。
+     *
+     * <p>用于“旧路不能拆、只重算未完成尾部”：要求旧前缀最后落脚点 = 新尾段起点，
+     * 且新尾段最后落脚点 = 旧路线原出口（保证后续段的锚点不变）。不满足或前缀/尾段为空时返回 null。
+     */
+    public static Route spliceSuffix(Route oldRoute, int nextFaceIndex, Route newSuffix) {
+        if (oldRoute == null || newSuffix == null || oldRoute.faces().isEmpty() || newSuffix.faces().isEmpty()) {
+            return null;
+        }
+        int cut = nextFaceIndex;
+        if (cut < 0 || cut > oldRoute.faces().size()) {
+            return null;
+        }
+        int[] frontier = cut == 0
+            ? new int[]{oldRoute.startX(), oldRoute.startY(), oldRoute.startZ()}
+            : exitStand(oldRoute.faces().get(cut - 1));
+        int[] suffixStart = standPos(newSuffix.faces().get(0));
+        if (frontier[0] != suffixStart[0] || frontier[1] != suffixStart[1] || frontier[2] != suffixStart[2]) {
+            return null;
+        }
+        int[] oldExit = oldRoute.exitStand();
+        int[] newExit = newSuffix.exitStand();
+        if (oldExit[0] != newExit[0] || oldExit[1] != newExit[1] || oldExit[2] != newExit[2]) {
+            return null;
+        }
+        // 新尾段必须以旧目标为终点，不能半路改去别的宝库。
+        if (newSuffix.vaultX() != oldRoute.vaultX() || newSuffix.vaultY() != oldRoute.vaultY()
+            || newSuffix.vaultZ() != oldRoute.vaultZ()) {
+            return null;
+        }
+        List<Face> combined = new ArrayList<>(cut + newSuffix.faces().size());
+        combined.addAll(oldRoute.faces().subList(0, cut));
+        combined.addAll(newSuffix.faces());
+        List<Leg> legs = new ArrayList<>(newSuffix.legs());
+        return new Route(List.copyOf(legs), List.copyOf(combined),
+            oldRoute.startX(), oldRoute.startZ(), oldRoute.startY(),
+            oldRoute.vaultX(), oldRoute.vaultY(), oldRoute.vaultZ());
+    }
+
+    /**
      * 带宝库实体避让的规划：{@code protectedVaults} 是全部不祥宝库的坐标键。
      * 目标宝库只允许出现在最后一面的右列脚格（到站交互位），其余任何宝库方块
      * 都不得落在通道空气、台阶净空或地板/背排里；候选一旦碰到就淘汰。
