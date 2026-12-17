@@ -775,29 +775,36 @@ public final class CorridorGeometry {
     /**
      * 台阶过渡要多挖的头顶方块。
      *
-     * <p>上台阶：跳跃时头会顶到两层高天花板，所以台阶前后各把中间那层再抬高一格
-     * （面处 {@code footY+2}、站处 {@code standY+2}），给跳跃留 3 格净空。
+     * <p>8.2p5 起阶梯净空整体加高一层，给跳跃/迈步留 4 格净空，不再顶头：
+     * 原来的 3 宽净空层保留，再向上一层同样补 3 宽空气。
      *
-     * <p>下台阶：人先保持旧高度横向迈入新面，再往下掉；旧高度那层
-     * （{@code footY+2}，也就是新面顶上那一格）必须也是空气，否则头会被挡住。
-     * 站处本来就是 2 高通道，不需要额外处理。
+     * <p>上台阶：新面处补 {@code footY+2、footY+3}，旧站位处补 {@code standY+2、standY+3}，
+     * 台阶前后都是 4 格高；下台阶：新面处补 {@code footY+2、footY+3}，
+     * 人从旧高度迈入再下落时，新面上方有足够的 4 格净空。
+     * 预演、男中音施工、自写回退和完成校验都只读这一份定义，保证四处一致。
      */
     public static List<int[]> stepHeadroomBlocks(Face face) {
         List<int[]> out = new ArrayList<>();
         if (face.footY() == face.standY()) {
             return out;
         }
-        for (int col : face.columns()) {
-            int x = face.axis() == Axis.X ? face.plane() : col;
-            int z = face.axis() == Axis.X ? col : face.plane();
-            out.add(new int[]{x, face.footY() + 2, z});
+        // 新面：原净空层 + 再高一层，三列都加高。
+        for (int lift = 2; lift <= 3; lift++) {
+            for (int col : face.columns()) {
+                int x = face.axis() == Axis.X ? face.plane() : col;
+                int z = face.axis() == Axis.X ? col : face.plane();
+                out.add(new int[]{x, face.footY() + lift, z});
+            }
         }
+        // 上台阶的旧站位同样再抬一层（原 standY+2，再加 standY+3）。
         if (face.footY() > face.standY()) {
             int standPlane = face.plane() - face.dir();
-            for (int col : face.columns()) {
-                int x = face.axis() == Axis.X ? standPlane : col;
-                int z = face.axis() == Axis.X ? col : standPlane;
-                out.add(new int[]{x, face.standY() + 2, z});
+            for (int lift = 2; lift <= 3; lift++) {
+                for (int col : face.columns()) {
+                    int x = face.axis() == Axis.X ? standPlane : col;
+                    int z = face.axis() == Axis.X ? col : standPlane;
+                    out.add(new int[]{x, face.standY() + lift, z});
+                }
             }
         }
         return out;

@@ -169,7 +169,23 @@ public class CorridorGeometryTest {
         assertNotNull(up, "应有连续上台阶面");
         assertEquals(65, up.footY());
         assertEquals(64, up.standY());
-        assertEquals(6, CorridorGeometry.stepHeadroomBlocks(up).size());
+        assertEquals(12, CorridorGeometry.stepHeadroomBlocks(up).size(),
+            "上台阶四面净空：新面 footY+2/3 和旧站位 standY+2/3，各 3 列共 12 格");
+        Set<String> upHead = new HashSet<>();
+        for (int[] b : CorridorGeometry.stepHeadroomBlocks(up)) {
+            upHead.add(b[0] + "," + b[1] + "," + b[2]);
+        }
+        int upStandPlane = up.plane() - up.dir();
+        for (int col : up.columns()) {
+            int fx = up.axis() == Axis.X ? up.plane() : col;
+            int fz = up.axis() == Axis.X ? col : up.plane();
+            int sx = up.axis() == Axis.X ? upStandPlane : col;
+            int sz = up.axis() == Axis.X ? col : upStandPlane;
+            assertTrue(upHead.contains(fx + "," + (up.footY() + 2) + "," + fz), "新面原净空层");
+            assertTrue(upHead.contains(fx + "," + (up.footY() + 3) + "," + fz), "新面再抬高一格");
+            assertTrue(upHead.contains(sx + "," + (up.standY() + 2) + "," + sz), "旧站位原净空层");
+            assertTrue(upHead.contains(sx + "," + (up.standY() + 3) + "," + sz), "旧站位再抬高一格");
+        }
         Face last = route.lastFace();
         assertEquals(70, last.footY());
         assertEquals(70, last.standY(), "高差已在起点侧爬完，最后一面应是平段");
@@ -180,19 +196,23 @@ public class CorridorGeometryTest {
 
     @Test
     void downStepNeedsTopClearance() {
-        // 下台阶：旧高度那层（footY+2=65）不挖掉，人迈进新面时会被顶上的方块挡住头
+        // 下台阶：新面原净空层（footY+2=65）保留，再向上抬高一格（footY+3=66）
         CorridorGeometry.Face down = new CorridorGeometry.Face(
             CorridorGeometry.Axis.X, 1, 10, 5, 63, 64);
         List<int[]> head = CorridorGeometry.stepHeadroomBlocks(down);
-        assertEquals(3, head.size(), "下台阶只需要新面上方那一层的 3 格");
+        assertEquals(6, head.size(), "下台阶新面上方保留原净空层并再抬高一格：2 层 × 3 格");
         Set<String> keys = new HashSet<>();
         for (int[] b : head) {
             keys.add(b[0] + "," + b[1] + "," + b[2]);
             assertEquals(10, b[0]);
-            assertEquals(65, b[1], "必须是 footY+2 那一层");
+            assertTrue(b[1] == 65 || b[1] == 66, "必须是 footY+2（原层）或 footY+3（新增层）");
             assertTrue(b[2] >= 4 && b[2] <= 6, "三列都要清");
         }
-        assertEquals(3, keys.size());
+        assertEquals(6, keys.size());
+        for (int z = 4; z <= 6; z++) {
+            assertTrue(keys.contains("10,65," + z), "下台阶原净空层保留");
+            assertTrue(keys.contains("10,66," + z), "下台阶再抬高一格");
+        }
     }
 
     @Test
@@ -203,8 +223,8 @@ public class CorridorGeometryTest {
         for (Face face : route.faces()) {
             if (face.footY() < face.standY()) {
                 sawDown = true;
-                assertEquals(3, CorridorGeometry.stepHeadroomBlocks(face).size(),
-                    "每个下台阶面都要补头上那层净空");
+                assertEquals(6, CorridorGeometry.stepHeadroomBlocks(face).size(),
+                    "每个下台阶面都要补两层 3 宽净空（原层 + 抬高一格）");
             }
         }
         assertTrue(sawDown, "净下降路线必然会出现下台阶面");

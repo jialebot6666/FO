@@ -37,8 +37,8 @@ public class VaultPreviewMatchesBuildTest {
         CorridorGeometry.Face face = new CorridorGeometry.Face(
             CorridorGeometry.Axis.X, 1, 10, 5, 65, 64);
         assertFaceMatches(face);
-        // 上台阶：通道 6 + 地板 3 + 侧向支撑 2（中列是玩家站位，跳过）+ 头顶净空 6
-        assertEquals(17, BaritoneBuildPlan.faceCells(face).size());
+        // 上台阶：通道 6 + 地板 3 + 侧向支撑 2（中列是玩家站位，跳过）+ 头顶净空 12（两层 3 宽 × 前后两处）
+        assertEquals(23, BaritoneBuildPlan.faceCells(face).size());
     }
 
     @Test
@@ -46,8 +46,8 @@ public class VaultPreviewMatchesBuildTest {
         CorridorGeometry.Face face = new CorridorGeometry.Face(
             CorridorGeometry.Axis.Z, 1, 30, -2, 63, 64);
         assertFaceMatches(face);
-        // 下台阶：通道 6 + 地板 3 + 背排 3 + 新面顶上净空 3
-        assertEquals(15, BaritoneBuildPlan.faceCells(face).size());
+        // 下台阶：通道 6 + 地板 3 + 背排 3 + 新面顶上净空 6（两层 3 宽）
+        assertEquals(18, BaritoneBuildPlan.faceCells(face).size());
     }
 
     @Test
