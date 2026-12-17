@@ -2312,6 +2312,10 @@ public class FOVaultCorridor extends Module {
         if (scope != null) {
             for (TrialChamberRecord record : chamberStore.chambers(scope)) {
                 for (TrialChamberRecord.Vault v : record.vaults()) {
+                    // 已现场确认消失的“放弃”记录是空格，不再当墙；真实存在过的已连/未处理宝库继续保护。
+                    if (store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+                        continue;
+                    }
                     keys.add(BlockPos.asLong(v.x(), v.y(), v.z()));
                 }
             }
@@ -2331,6 +2335,9 @@ public class FOVaultCorridor extends Module {
         }
         for (TrialChamberRecord record : chamberStore.chambers(scope)) {
             for (TrialChamberRecord.Vault v : record.vaults()) {
+                if (store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+                    continue;
+                }
                 out.add(new CorridorNetwork.Node(v.x(), v.y(), v.z()));
             }
         }
