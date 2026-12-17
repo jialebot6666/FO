@@ -207,4 +207,59 @@ public class TrialChainPlanTest {
             }
         }
     }
+
+    @Test
+    void completedChamberIsStillRecordableAsDockingEndpoint() {
+        // 2 号内部已全部连完：它没有待挖宝库，但仍是 1→2 跨号隧道的合法接驳终点。
+        Node stationNear = new Node(20, 64, 0);
+        Node stationFar = new Node(40, 64, 0);
+        ChamberInput first = new ChamberInput(1, List.of(A), 0, 64, 0, A, 1, 64, 0);
+        ChamberInput completed = new ChamberInput(2, List.of(stationFar, stationNear),
+            20, 64, 0, stationNear, 21, 64, 0, true);
+        List<Node> physical = List.of(A, stationFar, stationNear);
+
+        Plan plan = TrialChainPlan.build(List.of(first, completed), physical);
+        assertEquals(List.of(A, stationNear), plan.nodes(), "已连完的 2 号仍要进入全局链，并选路线更近的接驳点");
+        assertEquals(1, plan.steps().size());
+        assertEquals(2, plan.chamberCount());
+        assertEquals(0, plan.entries().get(1).vaultCount(), "接驳站没有需要新挖的内部宝库");
+
+        CorridorPlan.Plan routes = CorridorPlan.plan(plan.nodes(), plan.steps(),
+            plan.rootIndex(), plan.anchorX(), plan.anchorY(), plan.anchorZ(), physical);
+        assertTrue(routes.frozen(), "1 号到已连完 2 号的跨号隧道必须可实际施工");
+        CorridorGeometry.Route cross = routes.routes().get(0);
+        assertEquals(20, cross.length());
+        assertEquals(stationNear.x(), cross.vaultX());
+        assertEquals(stationNear.y(), cross.vaultY());
+        assertEquals(stationNear.z(), cross.vaultZ());
+        assertTrue(cross.lastFace().hasVaultOnRight(stationNear.x(), stationNear.z()));
+    }
+
+    @Test
+    void completedChamberCanBeIntermediateOrStartingDockingStation() {
+        Node station = new Node(20, 64, 0);
+        Node later = new Node(60, 64, 0);
+        ChamberInput first = new ChamberInput(1, List.of(A), 0, 64, 0, A, 1, 64, 0);
+        ChamberInput completed = new ChamberInput(2, List.of(station), 20, 64, 0, station, 21, 64, 0, true);
+        ChamberInput third = new ChamberInput(3, List.of(later), 60, 64, 0, later, 61, 64, 0);
+        List<Node> physical = List.of(A, station, later);
+
+        Plan through = TrialChainPlan.build(List.of(first, completed, third), physical);
+        assertEquals(List.of(A, station, later), through.nodes(), "接驳站可作中继：1→接驳站→3");
+        assertEquals(2, through.steps().size());
+        assertEquals(3, through.chamberCount());
+        assertEquals(List.of(1, 0, 1), through.entries().stream().map(Entry::vaultCount).toList());
+        CorridorPlan.Plan throughRoutes = CorridorPlan.plan(through.nodes(), through.steps(),
+            through.rootIndex(), through.anchorX(), through.anchorY(), through.anchorZ(), physical);
+        assertTrue(throughRoutes.frozen(), "先接入接驳站、再从接驳站出口继续去 3 号，两段都必须可规划");
+        assertEquals(station, through.nodes().get(1));
+        assertEquals(later, through.nodes().get(2));
+
+        ChamberInput thirdNumberedAsTwo = new ChamberInput(2, List.of(later), 60, 64, 0, later, 61, 64, 0);
+        Plan fromCompleted = TrialChainPlan.build(List.of(completed, thirdNumberedAsTwo), physical);
+        assertEquals(List.of(station, later), fromCompleted.nodes(), "已连完的试炼之地也能当起点接驳站接向新宝库");
+        assertTrue(CorridorPlan.plan(fromCompleted.nodes(), fromCompleted.steps(),
+            fromCompleted.rootIndex(), fromCompleted.anchorX(), fromCompleted.anchorY(), fromCompleted.anchorZ(),
+            physical).frozen());
+    }
 }

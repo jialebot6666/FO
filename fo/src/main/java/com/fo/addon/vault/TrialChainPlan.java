@@ -12,7 +12,7 @@ import java.util.Set;
  * <pre>
  * 1 号入口 → 1 号内部其余宝库（按实际路线最短）
  *   → 1→2 跨号隧道（目标 = 2 号入口，2 号里让「跨号隧道 + 2 号内部」总长最短的宝库）
- *   → 2 号内部其余宝库（按实际路线最短）
+ *   → 2 号内部其余宝库（按实际路线最短；若 2 号内部已全部连完，则只接到最近的接驳点）
  *   → …
  * </pre>
  *
@@ -26,17 +26,28 @@ public final class TrialChainPlan {
      * 一座试炼之地的规划输入。
      *
      * @param number          用户看到的编号（1~10）
-     * @param vaults          已被过滤掉的可用宝库（未连、未放弃），不能为空
+     * @param vaults          普通试炼之地 = 待挖的可用宝库（未连、未放弃）；
+     *                        接驳站（dockingOnly=true）= 已连完可接入的宝库坐标；两种情况都不能为空
      * @param confirmX/Y/Z    玩家确认该号时的位置（首选入口缺失时回退用）
      * @param preferredEntry  确认时的首选入口宝库（可能为 null 或不在 vaults 里）
      * @param anchorX/Y/Z     该号作为全局 1 号时的安全站位（仅第一座使用）
+     * @param dockingOnly     true 表示这座内部已经连完，只作为跨号隧道的接驳终点/中继，不重挖内部
      */
     public record ChamberInput(int number, List<CorridorNetwork.Node> vaults,
                                int confirmX, int confirmY, int confirmZ,
                                CorridorNetwork.Node preferredEntry,
-                               int anchorX, int anchorY, int anchorZ) {
+                               int anchorX, int anchorY, int anchorZ,
+                               boolean dockingOnly) {
         public ChamberInput {
             vaults = List.copyOf(vaults);
+        }
+
+        /** 普通（还有待挖宝库的）试炼之地。 */
+        public ChamberInput(int number, List<CorridorNetwork.Node> vaults,
+                            int confirmX, int confirmY, int confirmZ,
+                            CorridorNetwork.Node preferredEntry,
+                            int anchorX, int anchorY, int anchorZ) {
+            this(number, vaults, confirmX, confirmY, confirmZ, preferredEntry, anchorX, anchorY, anchorZ, false);
         }
     }
 
@@ -125,8 +136,13 @@ public final class TrialChainPlan {
                     anchorZ = entry.z();
                 }
                 currentAnchor = new int[]{anchorX, anchorY, anchorZ};
-                entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
+                entries.add(new Entry(input.number(), entry, visit.size(), input.dockingOnly() ? 0 : vaults.size()));
                 visit.add(entry);
+                if (input.dockingOnly()) {
+                    // 内部已连完的 1 号：它本身就是起点接驳点，没有待挖宝库，但后续仍可从这里继续接号。
+                    first = false;
+                    continue;
+                }
 
                 List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
                 remaining.remove(entry);
@@ -140,6 +156,16 @@ public final class TrialChainPlan {
                     visit.addAll(remaining);
                 }
                 first = false;
+            } else if (input.dockingOnly()) {
+                Docking docking = shortestDocking(vaults, currentAnchor, previous, vaultKeys);
+                if (docking == null) {
+                    // 所有接驳候选都进不去时不伪造路线；允许前面的可规划部分继续生成。
+                    continue;
+                }
+                entries.add(new Entry(input.number(), docking.node(), visit.size(), 0));
+                visit.add(docking.node());
+                currentAnchor = docking.exitStand();
+                previous.addAll(docking.added());
             } else {
                 ChamberOrder chosen = shortestChamber(vaults, currentAnchor, previous, vaultKeys);
                 if (chosen == null) {
@@ -175,6 +201,31 @@ public final class TrialChainPlan {
 
     private record ChamberOrder(CorridorNetwork.Node entry, List<CorridorNetwork.Node> order,
                                 int[] finalAnchor, long cost, List<CorridorGeometry.Footprint> added) {
+    }
+
+    private record Docking(CorridorNetwork.Node node, int[] exitStand, List<CorridorGeometry.Footprint> added) {
+    }
+
+    /**
+     * 接驳站：内部全部已连，只选一个能用跨号隧道接上的宝库当接入点，不排内部访问。
+     * 候选全部来自已连记录，选实际规划面数最短的一条；目标宝库由几何规划器按普通到站处理（右列脚格豁免）。
+     */
+    private static Docking shortestDocking(List<CorridorNetwork.Node> vaults, int[] startAnchor,
+                                           List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys) {
+        Docking best = null;
+        int bestLength = Integer.MAX_VALUE;
+        for (CorridorNetwork.Node candidate : vaults) {
+            CorridorGeometry.Route route = route(startAnchor, candidate, previous, vaultKeys);
+            if (route == null || route.faces().isEmpty()) {
+                continue;
+            }
+            int length = route.faces().size();
+            if (best == null || length < bestLength) {
+                bestLength = length;
+                best = new Docking(candidate, route.exitStand(), List.of(CorridorGeometry.footprint(route)));
+            }
+        }
+        return best;
     }
 
     /**

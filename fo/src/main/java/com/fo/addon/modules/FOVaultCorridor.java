@@ -1015,15 +1015,25 @@ public class FOVaultCorridor extends Module {
         for (int i = 0; i < records.size(); i++) {
             TrialChamberRecord r = records.get(i);
             int available = 0;
+            int connected = 0;
             for (TrialChamberRecord.Vault v : r.vaults()) {
-                if (!store.isConnected(scope, v.x(), v.y(), v.z())
-                    && !store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+                if (store.isConnected(scope, v.x(), v.y(), v.z())) {
+                    connected++;
+                } else if (!store.isAbandoned(scope, v.x(), v.y(), v.z())) {
                     available++;
                 }
             }
+            String status;
+            if (available > 0) {
+                status = "可用 " + available + " 个";
+            } else if (connected > 0) {
+                status = "内部已连完（可作接驳站，已连 " + connected + " 个）";
+            } else {
+                status = "无可用宝库（均已放弃）";
+            }
             lines.add((i + 1) + " 号｜起点区块 (" + r.startChunkX() + "," + r.startChunkZ()
                 + ")｜不祥宝库 " + r.vaultCount() + " 个｜现场验证 " + r.verifiedCount()
-                + " 个｜可用 " + available + " 个");
+                + " 个｜" + status);
         }
         return lines;
     }
@@ -1126,18 +1136,26 @@ public class FOVaultCorridor extends Module {
         }
 
         List<TrialChamberRecord.Vault> available = new ArrayList<>();
+        List<TrialChamberRecord.Vault> connected = new ArrayList<>();
         for (TrialChamberVaultPredictor.PredictedVault v : chamber.vaults()) {
-            if (store.isConnected(scope, v.x(), v.y(), v.z())
-                || store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+            if (store.isAbandoned(scope, v.x(), v.y(), v.z())) {
                 continue;
             }
-            available.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
+            if (store.isConnected(scope, v.x(), v.y(), v.z())) {
+                connected.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
+            } else {
+                available.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
+            }
         }
-        if (available.isEmpty()) {
-            info("这座试炼之地的宝库都已经连完或放弃了，不需要再记录。");
+        if (available.isEmpty() && connected.isEmpty()) {
+            info("这座试炼之地的宝库都已经放弃，没有可用的接驳点，不能记录。");
             return;
         }
-        TrialChamberRecord.Vault entry = nearestVault(available, playerPos.getX(), playerPos.getY(), playerPos.getZ());
+        // 内部已连完的试炼之地依然有价值：它是上一座跨号隧道可以接入的现成网络（接驳站）。
+        // 此时不再要求“必须还有没连的宝库”，而是在已连宝库里就近选一个接驳点。
+        boolean dockingOnly = available.isEmpty();
+        List<TrialChamberRecord.Vault> candidates = dockingOnly ? connected : available;
+        TrialChamberRecord.Vault entry = nearestVault(candidates, playerPos.getX(), playerPos.getY(), playerPos.getZ());
         BlockPos entryPos = new BlockPos(entry.x(), entry.y(), entry.z());
         BlockPos anchor = safeStandNear(entryPos);
         if (anchor == null || anchor.equals(entryPos)) {
@@ -1167,9 +1185,15 @@ public class FOVaultCorridor extends Module {
             return;
         }
         boolean saved = chamberStore.saveIfDirty();
-        info("已记录 %d 号试炼之地：起点区块 (%d,%d)，不祥宝库 %d 个，现场验证 %d/%d 个%s。",
-            recordNumber, chamber.startChunkX(), chamber.startChunkZ(), vaults.size(),
-            matched, loaded, saved ? "" : "（保存失败，本次有效）");
+        if (dockingOnly) {
+            info("已记录 %d 号试炼之地为接驳站：起点区块 (%d,%d)，%d 个不祥宝库内部已连完，现场验证 %d/%d 个%s；无需重挖内部，将由上一号跨号隧道接入。",
+                recordNumber, chamber.startChunkX(), chamber.startChunkZ(), connected.size(),
+                matched, loaded, saved ? "" : "（保存失败，本次有效）");
+        } else {
+            info("已记录 %d 号试炼之地：起点区块 (%d,%d)，不祥宝库 %d 个，现场验证 %d/%d 个%s。",
+                recordNumber, chamber.startChunkX(), chamber.startChunkZ(), vaults.size(),
+                matched, loaded, saved ? "" : "（保存失败，本次有效）");
+        }
         rebuildManualPlan();
         if (recordNumber >= TrialChamberStore.MAX_CHAMBERS) {
             info("已满 10 号；点「开始」会按 1→10 顺序把内部链和跨号隧道一次施工完。");
@@ -1269,29 +1293,37 @@ public class FOVaultCorridor extends Module {
         for (int i = 0; i < records.size(); i++) {
             TrialChamberRecord r = records.get(i);
             List<CorridorNetwork.Node> available = new ArrayList<>();
+            List<CorridorNetwork.Node> connected = new ArrayList<>();
             for (TrialChamberRecord.Vault v : r.vaults()) {
-                if (store.isConnected(scope, v.x(), v.y(), v.z())
-                    || store.isAbandoned(scope, v.x(), v.y(), v.z())) {
+                if (store.isAbandoned(scope, v.x(), v.y(), v.z())) {
                     continue;
                 }
-                available.add(v.node());
+                if (store.isConnected(scope, v.x(), v.y(), v.z())) {
+                    connected.add(v.node());
+                } else {
+                    available.add(v.node());
+                }
             }
-            if (available.isEmpty()) {
+            if (available.isEmpty() && connected.isEmpty()) {
                 continue;
             }
+            // 内部全部连完的试炼之地不是“没用了”，而是现成的接驳站：只接入，不重挖内部。
+            boolean dockingOnly = available.isEmpty();
+            List<CorridorNetwork.Node> candidates = dockingOnly ? connected : available;
             CorridorNetwork.Node preferred = null;
             CorridorNetwork.Node recordEntry = new CorridorNetwork.Node(r.entryX(), r.entryY(), r.entryZ());
-            if (available.contains(recordEntry)) {
+            if (candidates.contains(recordEntry)) {
                 preferred = recordEntry;
             }
-            inputs.add(new TrialChainPlan.ChamberInput(i + 1, available,
+            inputs.add(new TrialChainPlan.ChamberInput(i + 1, candidates,
                 r.confirmX(), r.confirmY(), r.confirmZ(), preferred,
-                r.anchorX(), r.anchorY(), r.anchorZ()));
+                r.anchorX(), r.anchorY(), r.anchorZ(), dockingOnly));
         }
         if (inputs.isEmpty()) {
-            info("已记录的试炼之地里没有可连的宝库（可能都已经连完或放弃）。");
+            info("已记录的试炼之地里没有可接入的宝库（可能都已经放弃）。");
             return;
         }
+        boolean hasPendingVaults = inputs.stream().anyMatch(input -> !input.dockingOnly());
         List<CorridorNetwork.Node> physicalVaults = recordedVaultNodes();
         TrialChainPlan.Plan plan = TrialChainPlan.build(inputs, physicalVaults);
         if (plan.isEmpty()) {
@@ -1321,7 +1353,7 @@ public class FOVaultCorridor extends Module {
                 TrialChainPlan.ChamberInput pinned = new TrialChainPlan.ChamberInput(
                     original.number(), original.vaults(),
                     original.confirmX(), original.confirmY(), original.confirmZ(),
-                    plannedRoot, safe.getX(), safe.getY(), safe.getZ());
+                    plannedRoot, safe.getX(), safe.getY(), safe.getZ(), original.dockingOnly());
                 List<TrialChainPlan.ChamberInput> adjusted = new ArrayList<>(inputs);
                 adjusted.set(0, pinned);
                 TrialChainPlan.Plan replanned = TrialChainPlan.build(adjusted, physicalVaults);
@@ -1344,7 +1376,11 @@ public class FOVaultCorridor extends Module {
             planFrozen = true;
             stage = Stage.READY;
             renderReady = true;
-            info("全局链只有 1 个可连宝库，没有需要开挖的通道。");
+            if (hasPendingVaults) {
+                info("全局链只有 1 个可连宝库，没有需要开挖的通道。");
+            } else {
+                info("当前只有内部已连完的接驳站，没有待挖宝库；继续记录下一座尚有可用宝库的试炼之地即可从它接入。");
+            }
             return;
         }
         buildManualPreview(planAnchor);
@@ -1354,7 +1390,7 @@ public class FOVaultCorridor extends Module {
         }
         stage = Stage.READY;
         renderReady = true;
-        info("全局预演：%d 座试炼之地、%d 个宝库、%d 段；起点 (%d,%d,%d)。",
+        info("全局预演：%d 座试炼之地、%d 个节点（含接驳点）、%d 段；起点 (%d,%d,%d)。",
             planChambers, nodes.size(), steps.size(),
             planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
     }
@@ -1388,7 +1424,7 @@ public class FOVaultCorridor extends Module {
             int floorCount = totalFaces * 3;
             int digCount = totalFaces * 6;
             plannedFloorCount = floorCount;
-            info("预先渲染：宝库 %d｜通道 %d 面｜约挖 %d 块｜海晶灯 %d 个｜预计 %d 分钟%s",
+            info("预先渲染：节点 %d（含接驳点）｜通道 %d 面｜约挖 %d 块｜海晶灯 %d 个｜预计 %d 分钟%s",
                 nodes.size(), totalFaces, digCount, floorCount, Math.max(1, digCount / 120),
                 skipped > 0 ? "｜" + skipped + " 段极端同点垂差暂未画" : "");
         } else {
@@ -2200,8 +2236,17 @@ public class FOVaultCorridor extends Module {
                 advanceEdge();
                 return;
             }
-            markConnected(targetNode);
-            if (cleanAround.get() && !cleanedEdge
+            String scope = currentScope();
+            boolean dockingStation = scope != null
+                && store.isConnected(scope, targetNode.x(), targetNode.y(), targetNode.z());
+            if (dockingStation) {
+                // 接驳站内部早已连完：跨号隧道到达右列脚格即算接入成功，不重复记账也不重挖/清理它周围。
+                info("已接入接驳站 (%d,%d,%d)；它内部此前已连完，不重复挖内部。",
+                    targetNode.x(), targetNode.y(), targetNode.z());
+            } else {
+                markConnected(targetNode);
+            }
+            if (!dockingStation && cleanAround.get() && !cleanedEdge
                 && PathManagers.get().buildCleanupAround(targetNode.x(), targetNode.y(), targetNode.z(),
                     options().floorBlockId())) {
                 // 宝库旁边还挂着蜡烛、花盆、铜格栅，先把 26 邻格清干净再走。
