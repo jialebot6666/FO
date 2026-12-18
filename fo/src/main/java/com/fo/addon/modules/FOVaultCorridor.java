@@ -10,6 +10,7 @@ import com.fo.addon.utils.TrialChamberListSetting;
 import com.fo.addon.utils.VaultEspLogic;
 import com.fo.addon.utils.VaultPreviewLogic;
 import com.fo.addon.vault.CorridorDigger;
+import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
@@ -54,6 +55,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -139,6 +141,12 @@ public class FOVaultCorridor extends Module {
     private final Setting<Boolean> clearConnected = sgGeneral.add(new BoolSetting.Builder()
         .name("清空已连")
         .description("清掉当前服务器记下的已连宝库，重新预演；会自动复位。")
+        .defaultValue(false)
+        .build());
+
+    private final Setting<Boolean> debugMode = sgGeneral.add(new BoolSetting.Builder()
+        .name("调试模式")
+        .description("默认关闭：所有播报和试炼之地列表都不显示坐标，只保留简短结果和操作提示。打开后才显示坐标、平面/脚高、具体方块、逐面施工与重试原因等详细播报；只在排查问题时开。")
         .defaultValue(false)
         .build());
 
@@ -403,6 +411,7 @@ public class FOVaultCorridor extends Module {
     private boolean pendingDisable;
     private long lastPauseNoticeMs;
     private String manualReason = "";
+    private String manualBrief = "";
 
     public FOVaultCorridor() {
         super(AddonTemplate.CATEGORY, "FO 不详宝库盾构机",
@@ -425,6 +434,35 @@ public class FOVaultCorridor extends Module {
         FoStopKey.install(this);
     }
 
+    // ==================== 播报（8.2p11：默认不带坐标） ====================
+
+    /** 正常播报：始终显示；调试模式关闭时输出前再兜底去掉任何坐标片段。 */
+    private void notify(String format, Object... args) {
+        if (debugMode.get()) {
+            info(format, args);
+            return;
+        }
+        String message = args == null || args.length == 0
+            ? format : String.format(Locale.ROOT, format, args);
+        info("%s", CorridorAnnouncements.redactCoordinates(message));
+    }
+
+    /** 调试播报：只有打开「调试模式」才发到聊天栏；坐标和逐面详情只能走这里。 */
+    private void debugInfo(String format, Object... args) {
+        if (!debugMode.get()) {
+            return;
+        }
+        info("[调试] " + format, args);
+    }
+
+    /** 暂停播报用：调试模式给详细原因；正常模式只给不含坐标的简短原因。 */
+    private String pauseReasonForChat() {
+        if (debugMode.get()) {
+            return manualReason;
+        }
+        return manualBrief.isEmpty() ? CorridorAnnouncements.briefReason(manualReason) : manualBrief;
+    }
+
     @Override
     public void onActivate() {
         store = VaultCorridorStore.load();
@@ -442,7 +480,7 @@ public class FOVaultCorridor extends Module {
             rebuildManualPlan();
         } else {
             stage = Stage.RECORDING;
-            info("手动选择试炼之地：请到 1 号试炼之地并加载区块，打开设置页「试炼之地」点「确定当前位置（记录下一号）」。");
+            notify("手动选择试炼之地：请到 1 号试炼之地并加载区块，打开设置页「试炼之地」点「确定当前位置（记录下一号）」。");
         }
     }
 
@@ -509,6 +547,7 @@ public class FOVaultCorridor extends Module {
         pendingDisable = false;
         lastPauseNoticeMs = 0;
         manualReason = "";
+        manualBrief = "";
         digger.stop();
         PathManagers.get().stop();
     }
@@ -584,7 +623,7 @@ public class FOVaultCorridor extends Module {
             predicted.clear();
             resetNetwork();
             stage = Stage.RECORDING;
-            info("维度变了，已切换到该维度的试炼之地列表。");
+            notify("维度变了，已切换到该维度的试炼之地列表。");
             rebuildManualPlan();
         }
 
@@ -604,7 +643,7 @@ public class FOVaultCorridor extends Module {
             case PAUSED -> {
                 if (System.currentTimeMillis() - lastPauseNoticeMs > 5000) {
                     lastPauseNoticeMs = System.currentTimeMillis();
-                    info("暂停中：%s。处理完点「继续」。", manualReason);
+                    notify("暂停中：%s。处理完点「继续」。", pauseReasonForChat());
                 }
             }
             case DONE -> {
@@ -643,15 +682,15 @@ public class FOVaultCorridor extends Module {
                 manualSeed = null;
                 seedStore.setSeed(null);
                 seedStore.save();
-                info("已清除种子。");
+                notify("已清除种子。");
             } else {
                 try {
                     manualSeed = AncientSearchLogic.parseSeedInput(text);
                     seedStore.setSeed(manualSeed);
                     boolean saved = seedStore.save();
-                    info("已应用种子 %s%s。", text, saved ? "" : "（保存失败，本次有效）");
+                    notify("已应用种子 %s%s。", text, saved ? "" : "（保存失败，本次有效）");
                 } catch (RuntimeException e) {
-                    info("种子解析失败：%s", e.getMessage());
+                    notify("种子解析失败：%s", e.getMessage());
                 }
             }
             predicted.clear();
@@ -664,16 +703,20 @@ public class FOVaultCorridor extends Module {
             if (stage == Stage.READY && renderReady && !startedOnce) {
                 if (planAnchor == null
                     || mc.player.getBlockPos().getSquaredDistance(planAnchor) > 32.0 * 32.0) {
-                    info("请回到 1 号试炼之地起点 (%d,%d,%d) 附近再点「开始」。",
-                        planAnchor == null ? 0 : planAnchor.getX(),
-                        planAnchor == null ? 0 : planAnchor.getY(),
-                        planAnchor == null ? 0 : planAnchor.getZ());
+                    if (debugMode.get()) {
+                        debugInfo("请回到 1 号试炼之地起点 (%d,%d,%d) 附近再点「开始」。",
+                            planAnchor == null ? 0 : planAnchor.getX(),
+                            planAnchor == null ? 0 : planAnchor.getY(),
+                            planAnchor == null ? 0 : planAnchor.getZ());
+                    } else {
+                        notify("请回到 1 号试炼之地起点附近再点「开始」。");
+                    }
                 } else if (!planFrozen) {
-                    info("当前图纸还有段没规划成功，检查预演后再点「开始」。");
+                    notify("当前图纸还有段没规划成功，检查预演后再点「开始」。");
                 } else {
                     int haveFloor = countFloor();
                     if (plannedFloorCount > 0 && haveFloor < plannedFloorCount) {
-                        info("提示：预演预计需要约 %d 个地板方块，背包目前只有 %d 个；不够时男中音会暂停。",
+                        notify("提示：预演预计需要约 %d 个地板方块，背包目前只有 %d 个；不够时男中音会暂停。",
                             plannedFloorCount, haveFloor);
                     }
                     if (gateOk()) {
@@ -683,11 +726,11 @@ public class FOVaultCorridor extends Module {
                     }
                 }
             } else if (stage == Stage.PAUSED) {
-                info("暂停中只认「继续」，点「开始」不会重新出发。");
+                notify("暂停中只认「继续」，点「开始」不会重新出发。");
             } else if (startedOnce) {
-                info("已经出发过了；暂停后请点「继续」。");
+                notify("已经出发过了；暂停后请点「继续」。");
             } else {
-                info("还没有可施工的图纸：先记录至少 1 座试炼之地并等预演完成，再点「开始」。");
+                notify("还没有可施工的图纸：先记录至少 1 座试炼之地并等预演完成，再点「开始」。");
             }
         }
         if (pause.get()) {
@@ -696,9 +739,9 @@ public class FOVaultCorridor extends Module {
                 || stage == Stage.BUILD) {
                 pauseManual("手动暂停：" + currentWorkLabel());
             } else if (stage == Stage.PAUSED) {
-                info("已经在暂停中：%s。点「继续」接着干。", manualReason);
+                notify("已经在暂停中：%s。点「继续」接着干。", pauseReasonForChat());
             } else {
-                info("当前没有正在进行的挖掘或走位，不需要暂停。");
+                notify("当前没有正在进行的挖掘或走位，不需要暂停。");
             }
         }
         if (resume.get()) {
@@ -706,7 +749,7 @@ public class FOVaultCorridor extends Module {
             if (stage == Stage.PAUSED || digger.isPaused()) {
                 resumeManual();
             } else {
-                info("当前没有暂停的挖掘。");
+                notify("当前没有暂停的挖掘。");
             }
         }
         if (clearAbandoned.get()) {
@@ -717,7 +760,7 @@ public class FOVaultCorridor extends Module {
             resetNetwork();
             stage = Stage.RECORDING;
             rebuildManualPlan();
-            info("已清空 %d 条放弃记录，已重新预演。", removed);
+            notify("已清空 %d 条放弃记录，已重新预演。", removed);
         }
         if (clearConnected.get()) {
             clearConnected.set(false);
@@ -727,11 +770,11 @@ public class FOVaultCorridor extends Module {
             resetNetwork();
             stage = Stage.RECORDING;
             rebuildManualPlan();
-            info("已清空 %d 条已连记录%s，已重新预演。", removed, saved ? "" : "（保存失败，本次有效）");
+            notify("已清空 %d 条已连记录%s，已重新预演。", removed, saved ? "" : "（保存失败，本次有效）");
         }
     }
 
-    /** 给手动暂停日志带上当前工作面/走位坐标，方便按日志定位卡点。 */
+    /** 给手动暂停的详细原因（仅调试模式显示）带上当前工作面/走位坐标，正常模式由 briefReason 去掉坐标。 */
     private String currentWorkLabel() {
         if (stage == Stage.TRAVEL && travelGoal != null) {
             return "去起点 " + travelGoal.toShortString();
@@ -752,6 +795,7 @@ public class FOVaultCorridor extends Module {
 
     private void resumeManual() {
         manualReason = "";
+        manualBrief = "";
         if (cleanedEdge) {
             // 清理宝库周围时被暂停：剩下的不挖了，直接推进到下一段。
             cleanedEdge = false;
@@ -779,7 +823,7 @@ public class FOVaultCorridor extends Module {
         resetScan();
         resetNetwork();
         stage = Stage.RECORDING;
-        info("没有可续的进度，已回到试炼之地记录模式。");
+        notify("没有可续的进度，已回到试炼之地记录模式。");
     }
 
     private void resumeCurrentFace() {
@@ -793,14 +837,26 @@ public class FOVaultCorridor extends Module {
         repositionForFace = true;
         stage = Stage.POSITION;
         if (!travelWalk(positionGoal)) return;
-        info("回到当前面挖掘位 (%d,%d,%d)。", positionGoal.getX(), positionGoal.getY(), positionGoal.getZ());
+        debugInfo("回到当前面挖掘位 (%d,%d,%d)。", positionGoal.getX(), positionGoal.getY(), positionGoal.getZ());
     }
 
     private void pauseManual(String reason) {
-        if (stage == Stage.PAUSED && reason.equals(manualReason)) {
+        pauseManual(reason, null);
+    }
+
+    /**
+     * @param reason 详细原因（调试模式显示，可含坐标/内部方块名）
+     * @param brief  正常模式的简短安全原因（不含坐标）；null 时由 {@link CorridorAnnouncements#briefReason} 生成
+     */
+    private void pauseManual(String reason, String brief) {
+        String detail = reason == null ? "未知原因" : reason;
+        String safe = brief == null ? CorridorAnnouncements.briefReason(detail) : brief;
+        if (stage == Stage.PAUSED && detail.equals(manualReason)) {
+            manualBrief = safe;
             return;
         }
-        manualReason = reason == null ? "未知原因" : reason;
+        manualReason = detail;
+        manualBrief = safe;
         digger.stop();
         PathManagers.get().stopBuilding();
         PathManagers.get().stop();
@@ -810,7 +866,7 @@ public class FOVaultCorridor extends Module {
         walkOnly = false;
         stage = Stage.PAUSED;
         lastPauseNoticeMs = System.currentTimeMillis();
-        info("暂停：%s。处理完点「继续」。", manualReason);
+        notify("暂停：%s。处理完点「继续」。", pauseReasonForChat());
     }
 
     // ==================== 扫描 ====================
@@ -985,7 +1041,7 @@ public class FOVaultCorridor extends Module {
         if (error != null) {
             if (predictedNotified >= 0) {
                 predictedNotified = -1;
-                info("全量种子推演失败：%s（只靠实地扫描继续）", error.getMessage());
+                debugInfo("全量种子推演失败：%s（只靠实地扫描继续）", error.getMessage());
             }
             return;
         }
@@ -1009,7 +1065,7 @@ public class FOVaultCorridor extends Module {
         predicted.putAll(next);
         if (!predicted.isEmpty() && predictedNotified != predicted.size()) {
             predictedNotified = predicted.size();
-            info("全量种子推演：整座试炼之地共 %d 个未加载不详宝库。", predicted.size());
+            debugInfo("全量种子推演：整座试炼之地共 %d 个未加载不详宝库。", predicted.size());
         }
     }
 
@@ -1074,9 +1130,13 @@ public class FOVaultCorridor extends Module {
             }
             String verifiedText = r.fullyFieldVerified()
                 ? "现场实扫确认 " + r.verifiedCount() + " 个"
-                : "旧记录未核对（当时仅命中 " + r.verifiedCount() + "/" + r.vaultCount() + "，加载该区域后自动按实扫纠正）";
-            lines.add((i + 1) + " 号｜起点区块 (" + r.startChunkX() + "," + r.startChunkZ()
-                + ")｜真实不祥宝库 " + r.vaultCount() + " 个｜" + verifiedText + "｜" + status);
+                : (debugMode.get()
+                    ? "旧记录未核对（当时仅命中 " + r.verifiedCount() + "/" + r.vaultCount() + "，加载该区域后自动按实扫纠正）"
+                    : "旧记录未核对（加载该区域后自动按实扫纠正）");
+            String chunkText = debugMode.get()
+                ? "起点区块 (" + r.startChunkX() + "," + r.startChunkZ() + ")｜" : "";
+            lines.add((i + 1) + " 号｜" + chunkText + "真实不祥宝库 " + r.vaultCount()
+                + " 个｜" + verifiedText + "｜" + status);
         }
         return lines;
     }
@@ -1113,14 +1173,14 @@ public class FOVaultCorridor extends Module {
 
     private void recordCurrentChamber() {
         if (!isActive()) {
-            info("请先开启模块再记录试炼之地。");
+            notify("请先开启模块再记录试炼之地。");
             return;
         }
         if (mc.player == null || mc.world == null) {
             return;
         }
         if (!canEditTrialList()) {
-            info("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
+            notify("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
             return;
         }
         String scope = currentScope();
@@ -1129,19 +1189,19 @@ public class FOVaultCorridor extends Module {
         }
         Long seed = currentSeed();
         if (seed == null) {
-            info("当前没有可用的世界种子；先在「种子」里填好并点「应用种子」。");
+            notify("当前没有可用的世界种子；先在「种子」里填好并点「应用种子」。");
             return;
         }
         // 记录前先修复旧格式的未核实记录（若有）。这些记录不再被当成真实目标。
         ReconciledChambers reconciled = reconcileLegacyChambers(scope);
         int recordNumber = chamberStore.count(scope) + 1;
         if (recordNumber > TrialChamberStore.MAX_CHAMBERS) {
-            info("最多记录 10 座试炼之地；要重选请点「清空列表」。");
+            notify("最多记录 10 座试炼之地；要重选请点「清空列表」。");
             return;
         }
         Long storedSeed = chamberStore.seed(scope);
         if (recordNumber > 1 && (storedSeed == null || storedSeed.longValue() != seed.longValue())) {
-            info("当前种子与已记录列表不一致；请恢复原种子或清空列表重新记录。");
+            notify("当前种子与已记录列表不一致；请恢复原种子或清空列表重新记录。");
             return;
         }
 
@@ -1149,13 +1209,13 @@ public class FOVaultCorridor extends Module {
         TrialChamberVaultPredictor.Chamber chamber = TrialChamberVaultPredictor.findChamberAt(
             seed, playerPos.getX(), playerPos.getY(), playerPos.getZ(), 64.0);
         if (chamber == null) {
-            info("附近没有找到试炼之地；请站到试炼之地里面并加载区块后再点「确定当前位置」。");
+            notify("附近没有找到试炼之地；请站到试炼之地里面并加载区块后再点「确定当前位置」。");
             return;
         }
         List<TrialChamberRecord> existing = chamberStore.chambers(scope);
         for (int i = 0; i < existing.size(); i++) {
             if (existing.get(i).isSameStructure(chamber.startChunkX(), chamber.startChunkZ())) {
-                info("这座已经是 %d 号试炼之地，不用重复记录。", i + 1);
+                notify("这座已经是 %d 号试炼之地，不用重复记录。", i + 1);
                 if (reconciled.changed()) {
                     rebuildManualPlan();
                 }
@@ -1167,17 +1227,17 @@ public class FOVaultCorridor extends Module {
         // 必须扫描现场世界里真实的不祥宝库方块；整块扫描范围全部加载才允许记录，避免半份假表。
         ChamberSiteScan site = scanChamberSite(chamber.minX(), chamber.minZ(), chamber.maxX(), chamber.maxZ());
         if (!site.fullyLoaded()) {
-            info("这座试炼之地的区块还没全部加载完；请在里面和四周走一圈，等区块加载好后再点「确定当前位置」。");
+            notify("这座试炼之地的区块还没全部加载完；请在里面和四周走一圈，等区块加载好后再点「确定当前位置」。");
             return;
         }
         List<TrialChamberRecord.Vault> actualVaults = site.actual();
         if (actualVaults.isEmpty()) {
-            info("现场没有扫描到真实的不祥宝库（种子/结构版本可能对不上），没有记录。");
+            notify("现场没有扫描到真实的不祥宝库（种子/结构版本可能对不上），没有记录。");
             return;
         }
         int predictedHits = TrialChamberFieldScan.countPredictedMatches(chamber.vaults(), actualVaults);
         if (predictedHits < chamber.vaults().size()) {
-            info("种子推演 %d 个位置只命中 %d 个真实宝库，与现场不一致；已忽略推演点，仅按现场实扫到的 %d 个真实不祥宝库记录和规划。",
+            debugInfo("种子推演 %d 个位置只命中 %d 个真实宝库，与现场不一致；已忽略推演点，仅按现场实扫到的 %d 个真实不祥宝库记录和规划。",
                 chamber.vaults().size(), predictedHits, actualVaults.size());
         }
 
@@ -1201,7 +1261,7 @@ public class FOVaultCorridor extends Module {
             }
         }
         if (available.isEmpty() && connected.isEmpty()) {
-            info("这座试炼之地的宝库都已经放弃，没有可用的接驳点，不能记录。");
+            notify("这座试炼之地的宝库都已经放弃，没有可用的接驳点，不能记录。");
             return;
         }
         // 内部已连完的试炼之地依然有价值：它是上一座跨号隧道可以接入的现成网络（接驳站）。
@@ -1227,28 +1287,38 @@ public class FOVaultCorridor extends Module {
         TrialChamberStore.AddResult result = chamberStore.add(scope, seed, record);
         if (result != TrialChamberStore.AddResult.ADDED) {
             switch (result) {
-                case DUPLICATE -> info("这座试炼之地已经记录过了。");
-                case FULL -> info("最多记录 10 座试炼之地。");
-                case SEED_MISMATCH -> info("当前种子与已记录列表不一致，没有记录。");
+                case DUPLICATE -> notify("这座试炼之地已经记录过了。");
+                case FULL -> notify("最多记录 10 座试炼之地。");
+                case SEED_MISMATCH -> notify("当前种子与已记录列表不一致，没有记录。");
                 default -> { }
             }
             return;
         }
         boolean saved = chamberStore.saveIfDirty();
         if (dockingOnly) {
-            info("已记录 %d 号试炼之地为接驳站：起点区块 (%d,%d)，现场实扫确认 %d 个真实不祥宝库（内部已连完 %d 个）%s；无需重挖内部，将由上一号跨号隧道接入。",
-                recordNumber, chamber.startChunkX(), chamber.startChunkZ(), vaults.size(), connected.size(),
-                saved ? "" : "（保存失败，本次有效）");
+            if (debugMode.get()) {
+                debugInfo("已记录 %d 号试炼之地为接驳站：起点区块 (%d,%d)，现场实扫确认 %d 个真实不祥宝库（内部已连完 %d 个）%s；无需重挖内部，将由上一号跨号隧道接入。",
+                    recordNumber, chamber.startChunkX(), chamber.startChunkZ(), vaults.size(), connected.size(),
+                    saved ? "" : "（保存失败，本次有效）");
+            } else {
+                notify("已记录 %d 号试炼之地为接驳站：现场实扫确认 %d 个真实不祥宝库（内部已连完 %d 个）%s；无需重挖内部，将由上一号跨号隧道接入。",
+                    recordNumber, vaults.size(), connected.size(), saved ? "" : "（保存失败，本次有效）");
+            }
         } else {
-            info("已记录 %d 号试炼之地：起点区块 (%d,%d)，现场实扫确认 %d 个真实不祥宝库%s。",
-                recordNumber, chamber.startChunkX(), chamber.startChunkZ(), vaults.size(),
-                saved ? "" : "（保存失败，本次有效）");
+            if (debugMode.get()) {
+                debugInfo("已记录 %d 号试炼之地：起点区块 (%d,%d)，现场实扫确认 %d 个真实不祥宝库%s。",
+                    recordNumber, chamber.startChunkX(), chamber.startChunkZ(), vaults.size(),
+                    saved ? "" : "（保存失败，本次有效）");
+            } else {
+                notify("已记录 %d 号试炼之地：现场实扫确认 %d 个真实不祥宝库%s。",
+                    recordNumber, vaults.size(), saved ? "" : "（保存失败，本次有效）");
+            }
         }
         rebuildManualPlan();
         if (recordNumber >= TrialChamberStore.MAX_CHAMBERS) {
-            info("已满 10 号；点「开始」会按 1→10 顺序把内部链和跨号隧道一次施工完。");
+            notify("已满 10 号；点「开始」会按 1→10 顺序把内部链和跨号隧道一次施工完。");
         } else {
-            info("请前往 %d 号试炼之地并加载区块；到了之后再点「确定当前位置」。", recordNumber + 1);
+            notify("请前往 %d 号试炼之地并加载区块；到了之后再点「确定当前位置」。", recordNumber + 1);
         }
     }
 
@@ -1390,8 +1460,12 @@ public class FOVaultCorridor extends Module {
                     persisted.add(r);
                     waiting++;
                     if (!quietWaiting) {
-                        info("旧记录含未核实的种子推演点，扫描范围还没全部加载：这座暂不参与规划；请到该试炼之地（起点区块 %d,%d）加载四周区块后重建预演。",
-                            r.startChunkX(), r.startChunkZ());
+                        if (debugMode.get()) {
+                            debugInfo("旧记录含未核实的种子推演点，扫描范围还没全部加载：这座暂不参与规划；请到该试炼之地（起点区块 %d,%d）加载四周区块后重建预演。",
+                                r.startChunkX(), r.startChunkZ());
+                        } else {
+                            notify("有旧试炼之地记录需加载现场区块核对，这座暂不参与规划；请到该试炼之地加载四周区块，加载齐后会自动重建预演。");
+                        }
                     }
                 }
                 case REPLACE_WITH_ACTUAL -> {
@@ -1399,13 +1473,21 @@ public class FOVaultCorridor extends Module {
                     persisted.add(fixed);
                     usable.add(new UsableChamber(number, fixed));
                     changed = true;
-                    info("现场实扫纠正旧记录（起点区块 %d,%d）：原推演 %d 个、当时只验证 %d 个；真实扫描到 %d 个不祥宝库，已丢弃未命中的推演点并只按真实位置规划。",
-                        r.startChunkX(), r.startChunkZ(), r.vaultCount(), r.verifiedCount(), fixed.vaultCount());
+                    if (debugMode.get()) {
+                        debugInfo("现场实扫纠正旧记录（起点区块 %d,%d）：原推演 %d 个、当时只验证 %d 个；真实扫描到 %d 个不祥宝库，已丢弃未命中的推演点并只按真实位置规划。",
+                            r.startChunkX(), r.startChunkZ(), r.vaultCount(), r.verifiedCount(), fixed.vaultCount());
+                    } else {
+                        notify("已按现场实扫纠正旧试炼之地记录：真实不祥宝库 %d 个，只按真实位置规划。", fixed.vaultCount());
+                    }
                 }
                 case REMOVE_INVALID -> {
                     changed = true;
-                    info("现场实扫该区域没有真实不祥宝库（起点区块 %d,%d），已移除失效旧记录，不再生成假路线。",
-                        r.startChunkX(), r.startChunkZ());
+                    if (debugMode.get()) {
+                        debugInfo("现场实扫该区域没有真实不祥宝库（起点区块 %d,%d），已移除失效旧记录，不再生成假路线。",
+                            r.startChunkX(), r.startChunkZ());
+                    } else {
+                        notify("现场实扫该区域没有真实不祥宝库，已移除失效旧试炼之地记录，不再生成假路线。");
+                    }
                 }
                 default -> {
                     persisted.add(r);
@@ -1417,7 +1499,7 @@ public class FOVaultCorridor extends Module {
             boolean replaced = chamberStore.replaceChambers(scope, persisted);
             boolean saved = chamberStore.saveIfDirty();
             if (replaced && !saved) {
-                info("现场纠正后的试炼之地列表保存失败，本次运行仍按实扫结果生效。");
+                notify("现场纠正后的试炼之地列表保存失败，本次运行仍按实扫结果生效。");
             }
         }
         return new ReconciledChambers(List.copyOf(usable), waiting, changed);
@@ -1427,11 +1509,11 @@ public class FOVaultCorridor extends Module {
         int count = chamberStore.count(currentScope());
         if (count == 0) {
             if (!isActive()) {
-                info("请先开启模块再修改试炼之地列表。");
+                notify("请先开启模块再修改试炼之地列表。");
             } else if (!canEditTrialList()) {
-                info("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
+                notify("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
             } else {
-                info("列表是空的，没有可删除的试炼之地。");
+                notify("列表是空的，没有可删除的试炼之地。");
             }
             return;
         }
@@ -1441,7 +1523,7 @@ public class FOVaultCorridor extends Module {
     /** 删除任意编号（界面1基编号）的试炼之地；剩余按原记录顺序自动前移重排，并丢弃旧冻结图纸重算预演。 */
     private void removeChamberAt(int index) {
         if (!isActive()) {
-            info("请先开启模块再修改试炼之地列表。");
+            notify("请先开启模块再修改试炼之地列表。");
             return;
         }
         // 任意号删除随时可用：若正在施工/断点暂停，先停当前机器与旧图纸，再按剩余列表重排。
@@ -1451,30 +1533,42 @@ public class FOVaultCorridor extends Module {
         String scope = currentScope();
         TrialChamberRecord removed = chamberStore.removeAt(scope, index);
         if (removed == null) {
-            info("列表里没有第 %d 号试炼之地，无法删除。", index + 1);
+            notify("列表里没有第 %d 号试炼之地，无法删除。", index + 1);
             return;
         }
         boolean saved = chamberStore.saveIfDirty();
         int remaining = chamberStore.count(scope);
         if (remaining > 0) {
-            info("%s已删除第 %d 号试炼之地：起点区块 (%d,%d)%s；其余 %d 座已按原顺序重新编号，正在按新列表重排预演。",
-                interrupted ? "已停止当前施工并丢弃旧冻结图纸；" : "",
-                index + 1, removed.startChunkX(), removed.startChunkZ(), saved ? "" : "（保存失败，本次有效）", remaining);
+            if (debugMode.get()) {
+                debugInfo("%s已删除第 %d 号试炼之地：起点区块 (%d,%d)%s；其余 %d 座已按原顺序重新编号，正在按新列表重排预演。",
+                    interrupted ? "已停止当前施工并丢弃旧冻结图纸；" : "",
+                    index + 1, removed.startChunkX(), removed.startChunkZ(), saved ? "" : "（保存失败，本次有效）", remaining);
+            } else {
+                notify("%s已删除第 %d 号试炼之地%s；其余 %d 座已按原顺序重新编号，正在按新列表重排预演。",
+                    interrupted ? "已停止当前施工并丢弃旧冻结图纸；" : "",
+                    index + 1, saved ? "" : "（保存失败，本次有效）", remaining);
+            }
         } else {
-            info("%s已删除第 %d 号试炼之地：起点区块 (%d,%d)%s；列表已空，旧冻结图纸已作废。",
-                interrupted ? "已停止当前施工并丢弃旧冻结图纸；" : "",
-                index + 1, removed.startChunkX(), removed.startChunkZ(), saved ? "" : "（保存失败，本次有效）");
+            if (debugMode.get()) {
+                debugInfo("%s已删除第 %d 号试炼之地：起点区块 (%d,%d)%s；列表已空，旧冻结图纸已作废。",
+                    interrupted ? "已停止当前施工并丢弃旧冻结图纸；" : "",
+                    index + 1, removed.startChunkX(), removed.startChunkZ(), saved ? "" : "（保存失败，本次有效）");
+            } else {
+                notify("%s已删除第 %d 号试炼之地%s；列表已空，旧冻结图纸已作废。",
+                    interrupted ? "已停止当前施工并丢弃旧冻结图纸；" : "",
+                    index + 1, saved ? "" : "（保存失败，本次有效）");
+            }
         }
         rebuildManualPlan();
     }
 
     private void clearChamberList() {
         if (!isActive()) {
-            info("请先开启模块再修改试炼之地列表。");
+            notify("请先开启模块再修改试炼之地列表。");
             return;
         }
         if (!canEditTrialList()) {
-            info("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
+            notify("正在施工或暂停中，不能修改试炼之地列表；先停掉本模块再改。");
             return;
         }
         String scope = currentScope();
@@ -1483,7 +1577,7 @@ public class FOVaultCorridor extends Module {
         predicted.clear();
         resetNetwork();
         stage = Stage.RECORDING;
-        info("已清空 %d 座试炼之地列表%s；请到 1 号试炼之地重新记录。",
+        notify("已清空 %d 座试炼之地列表%s；请到 1 号试炼之地重新记录。",
             removed, saved ? "" : "（保存失败，本次有效）");
     }
 
@@ -1509,12 +1603,12 @@ public class FOVaultCorridor extends Module {
         }
         Long seed = currentSeed();
         if (seed == null) {
-            info("没有可用的世界种子；请先在「种子」里填好并点「应用种子」。");
+            notify("没有可用的世界种子；请先在「种子」里填好并点「应用种子」。");
             return;
         }
         Long storedSeed = chamberStore.seed(scope);
         if (storedSeed == null || storedSeed.longValue() != seed.longValue()) {
-            info("当前种子与已记录的试炼之地列表不一致；请恢复原种子或点「清空列表」重新记录。");
+            notify("当前种子与已记录的试炼之地列表不一致；请恢复原种子或点「清空列表」重新记录。");
             return;
         }
 
@@ -1527,9 +1621,9 @@ public class FOVaultCorridor extends Module {
         }
         if (records.isEmpty()) {
             if (reconciled.waitingForField() > 0) {
-                info("已记录的旧试炼之地含未核实的推演点，需加载对应区域完成现场实扫核对后才会出图纸；当前不生成路线。");
+                notify("已记录的旧试炼之地含未核实的推演点，需加载对应区域完成现场实扫核对后才会出图纸；当前不生成路线。");
             } else {
-                info("已记录的试炼之地都已失效（现场没有真实不祥宝库），不生成路线。");
+                notify("已记录的试炼之地都已失效（现场没有真实不祥宝库），不生成路线。");
             }
             return;
         }
@@ -1573,14 +1667,14 @@ public class FOVaultCorridor extends Module {
         }
         store.saveIfDirty();
         if (inputs.isEmpty()) {
-            info("已记录的试炼之地里没有可接入的宝库（可能都已经放弃）。");
+            notify("已记录的试炼之地里没有可接入的宝库（可能都已经放弃）。");
             return;
         }
         boolean hasPendingVaults = inputs.stream().anyMatch(input -> !input.dockingOnly());
         List<CorridorNetwork.Node> physicalVaults = recordedVaultNodes();
         TrialChainPlan.Plan plan = TrialChainPlan.build(inputs, physicalVaults);
         if (plan.isEmpty()) {
-            info("全局链为空，无法预演。");
+            notify("全局链为空，无法预演。");
             return;
         }
         CorridorNetwork.Node plannedRoot = plan.nodes().get(plan.rootIndex());
@@ -1630,22 +1724,27 @@ public class FOVaultCorridor extends Module {
             stage = Stage.READY;
             renderReady = true;
             if (hasPendingVaults) {
-                info("全局链只有 1 个可连宝库，没有需要开挖的通道。");
+                notify("全局链只有 1 个可连宝库，没有需要开挖的通道。");
             } else {
-                info("当前只有内部已连完的接驳站，没有待挖宝库；继续记录下一座尚有可用宝库的试炼之地即可从它接入。");
+                notify("当前只有内部已连完的接驳站，没有待挖宝库；继续记录下一座尚有可用宝库的试炼之地即可从它接入。");
             }
             return;
         }
         buildManualPreview(planAnchor);
         if (!planFrozen) {
-            info("全局预演有段没规划成功，请检查列表/种子/站位。");
+            notify("全局预演有段没规划成功，请检查列表/种子/站位。");
             return;
         }
         stage = Stage.READY;
         renderReady = true;
-        info("全局预演：%d 座试炼之地、%d 个节点（含接驳点）、%d 段；起点 (%d,%d,%d)。",
-            planChambers, nodes.size(), steps.size(),
-            planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
+        if (debugMode.get()) {
+            debugInfo("全局预演：%d 座试炼之地、%d 个节点（含接驳点）、%d 段；起点 (%d,%d,%d)。",
+                planChambers, nodes.size(), steps.size(),
+                planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
+        } else {
+            notify("全局预演：%d 座试炼之地、%d 个节点（含接驳点）、%d 段。",
+                planChambers, nodes.size(), steps.size());
+        }
         saveCheckpoint(true);
     }
 
@@ -1765,9 +1864,14 @@ public class FOVaultCorridor extends Module {
         if (!startedOnce) {
             stage = Stage.READY;
             lastCheckpointSignature = "";
-            info("已恢复上次冻结的全局图纸：%d 座试炼之地、%d 个节点、%d 段，起点 (%d,%d,%d)；路线不会重新计算，点「开始」继续。",
-                planChambers, nodes.size(), steps.size(),
-                planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
+            if (debugMode.get()) {
+                debugInfo("已恢复上次冻结的全局图纸：%d 座试炼之地、%d 个节点、%d 段，起点 (%d,%d,%d)；路线不会重新计算，点「开始」继续。",
+                    planChambers, nodes.size(), steps.size(),
+                    planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
+            } else {
+                notify("已恢复上次冻结的全局图纸：%d 座试炼之地、%d 个节点、%d 段；路线不会重新计算，点「开始」继续。",
+                    planChambers, nodes.size(), steps.size());
+            }
             return true;
         }
         boolean routeActive = cp.routeActive() && stepIndex < steps.size() && stepIndex < plannedRoutes.size();
@@ -1794,10 +1898,15 @@ public class FOVaultCorridor extends Module {
             manualReason = "已按上次原图纸恢复施工进度：第 " + Math.min(stepIndex + 1, steps.size()) + "/" + steps.size()
                 + " 段，点「继续」从保存的工作面接着挖";
         }
+        manualBrief = "已按上次原图纸恢复施工进度，沿原路接着挖";
         lastCheckpointSignature = "";
-        info("已按上次冻结的原图纸恢复：%d 座、%d 段，当前进度第 %d/%d 段%s。路线不再重算；点「继续」接着挖。",
-            planChambers, steps.size(), Math.min(stepIndex + 1, steps.size()), steps.size(),
-            routeActive ? "、第 " + (faceIndex + 1) + "/" + faces.size() + " 面" : "");
+        if (debugMode.get()) {
+            debugInfo("已按上次冻结的原图纸恢复：%d 座、%d 段，当前进度第 %d/%d 段%s。路线不再重算；点「继续」接着挖。",
+                planChambers, steps.size(), Math.min(stepIndex + 1, steps.size()), steps.size(),
+                routeActive ? "、第 " + (faceIndex + 1) + "/" + faces.size() + " 面" : "");
+        } else {
+            notify("已按上次冻结的原图纸恢复施工进度；路线不再重算，点「继续」接着挖。");
+        }
         return true;
     }
 
@@ -1830,12 +1939,13 @@ public class FOVaultCorridor extends Module {
             int floorCount = totalFaces * 3;
             int digCount = totalFaces * 6;
             plannedFloorCount = floorCount;
-            info("预先渲染：节点 %d（含接驳点）｜通道 %d 面｜约挖 %d 块｜海晶灯 %d 个｜预计 %d 分钟%s",
+            notify("预先渲染：节点 %d（含接驳点）｜通道 %d 面｜约挖 %d 块｜海晶灯 %d 个｜预计 %d 分钟%s",
                 nodes.size(), totalFaces, digCount, floorCount, Math.max(1, digCount / 120),
                 skipped > 0 ? "｜" + skipped + " 段极端同点垂差暂未画" : "");
+            debugInfo("图纸起点 (%d,%d,%d)。", planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
         } else {
             plannedFloorCount = 0;
-            info("预先渲染：没有可画的通道。");
+            notify("预先渲染：没有可画的通道。");
         }
     }
 
@@ -1872,7 +1982,7 @@ public class FOVaultCorridor extends Module {
         nodes = list;
 
         if (nodes.isEmpty()) {
-            info("收工：范围内没有可连的不详宝库（已连 %d，放弃 %d）。",
+            notify("收工：范围内没有可连的不祥宝库（已连 %d，放弃 %d）。",
                 store.connectedCount(scope), store.abandonedCount(scope));
             stage = Stage.DONE;
             pendingDisable = true;
@@ -1882,7 +1992,7 @@ public class FOVaultCorridor extends Module {
         rootIndex = CorridorNetwork.chooseChainRoot(nodes,
             mc.player.getBlockX(), mc.player.getBlockY(), mc.player.getBlockZ());
         if (rootIndex < 0) {
-            info("组网失败：没有可用起点。");
+            notify("组网失败：没有可用起点。");
             stage = Stage.DONE;
             return;
         }
@@ -1890,7 +2000,7 @@ public class FOVaultCorridor extends Module {
         CorridorNetwork.Node root = nodes.get(rootIndex);
         if (steps.isEmpty()) {
             markConnected(root);
-            info("范围内只有 1 个可连宝库，已标记为起点并收工。");
+            notify("范围内只有 1 个可连宝库，已标记为起点并收工。");
             stage = Stage.DONE;
             pendingDisable = true;
             return;
@@ -1899,9 +2009,14 @@ public class FOVaultCorridor extends Module {
         stage = Stage.READY;
 
         renderReady = true;
-        info("组网：%d 个宝库（预测 %d）、一条链 %d 段；起点 %d,%d,%d。",
-            nodes.size(), predicted.size(), steps.size(), root.x(), root.y(), root.z());
-        info("渲染完成：点「开始」出发；预先渲染只影响蓝色规划线，不影响宝库显示。");
+        if (debugMode.get()) {
+            debugInfo("组网：%d 个宝库（预测 %d）、一条链 %d 段；起点 %d,%d,%d。",
+                nodes.size(), predicted.size(), steps.size(), root.x(), root.y(), root.z());
+        } else {
+            notify("组网：%d 个宝库（预测 %d）、一条链 %d 段。",
+                nodes.size(), predicted.size(), steps.size());
+        }
+        notify("渲染完成：点「开始」出发；预先渲染只影响蓝色规划线，不影响宝库显示。");
     }
 
     private double edgeWeight(CorridorNetwork.Node a, CorridorNetwork.Node b) {
@@ -1943,7 +2058,7 @@ public class FOVaultCorridor extends Module {
         CorridorNetwork.Node root = nodes.get(rootIndex);
         planAnchor = choosePlanAnchor(root);
         if (planAnchor == null) {
-            info("预先渲染：起点区块还没加载，等走到附近点「开始」时再定图纸。");
+            notify("预先渲染：起点区块还没加载，等走到附近点「开始」时再定图纸。");
             return;
         }
 
@@ -1965,11 +2080,12 @@ public class FOVaultCorridor extends Module {
         if (totalFaces > 0) {
             int floorCount = totalFaces * 3;
             int digCount = totalFaces * 6;
-            info("预先渲染：宝库 %d｜通道 %d 面｜约挖 %d 块｜海晶灯 %d 个｜预计 %d 分钟%s",
+            notify("预先渲染：宝库 %d｜通道 %d 面｜约挖 %d 块｜海晶灯 %d 个｜预计 %d 分钟%s",
                 nodes.size(), totalFaces, digCount, floorCount, Math.max(1, digCount / 120),
                 skipped > 0 ? "｜" + skipped + " 段极端同点垂差暂未画" : "");
+            debugInfo("图纸起点 (%d,%d,%d)。", planAnchor.getX(), planAnchor.getY(), planAnchor.getZ());
         } else {
-            info("预先渲染：没有可画的通道。");
+            notify("预先渲染：没有可画的通道。");
         }
     }
 
@@ -2095,8 +2211,12 @@ public class FOVaultCorridor extends Module {
         tunnelTravel = true;
         PathManagers.get().moveToNear(travelGoal, 2);
         stage = Stage.TRAVEL;
-        info("男中音挖掘/垫脚前往起点附近 %d,%d,%d；没路会自己用海晶灯和默认方块垫。",
-            travelGoal.getX(), travelGoal.getY(), travelGoal.getZ());
+        if (debugMode.get()) {
+            debugInfo("男中音挖掘/垫脚前往起点附近 %d,%d,%d；没路会自己用海晶灯和默认方块垫。",
+                travelGoal.getX(), travelGoal.getY(), travelGoal.getZ());
+        } else {
+            notify("男中音出发前往起点附近；没路会自己用海晶灯和默认方块垫。");
+        }
     }
 
     /**
@@ -2241,8 +2361,13 @@ public class FOVaultCorridor extends Module {
                 return;
             }
             planFrozen = false;
-            info("第 %d 段没有预演图纸，改为按现站位规划；后面的段会跟着现场站位走，不再严格贴蓝框。",
-                stepIndex + 1);
+            if (debugMode.get()) {
+                debugInfo("第 %d 段没有预演图纸，改为按现站位 (%d,%d,%d) 规划；后面的段会跟着现场站位走，不再严格贴蓝框。",
+                    stepIndex + 1, start.getX(), start.getY(), start.getZ());
+            } else {
+                notify("第 %d 段没有预演图纸，改为按现场站位规划；后面的段会跟着现场站位走，不再严格贴蓝框。",
+                    stepIndex + 1);
+            }
         }
         if (planned.faces().isEmpty()) {
             markConnected(target);
@@ -2265,8 +2390,12 @@ public class FOVaultCorridor extends Module {
         int[] stand = CorridorGeometry.standPos(faces.get(0));
         positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
         if (!travelTunnel(positionGoal)) return;
-        info("第 %d/%d 段：→ (%d,%d,%d)，%d 面。", stepIndex + 1, steps.size(),
-            target.x(), target.y(), target.z(), faces.size());
+        if (debugMode.get()) {
+            debugInfo("第 %d/%d 段：→ (%d,%d,%d)，%d 面。", stepIndex + 1, steps.size(),
+                target.x(), target.y(), target.z(), faces.size());
+        } else {
+            notify("开始第 %d/%d 段施工（%d 面）。", stepIndex + 1, steps.size(), faces.size());
+        }
     }
 
     private void tickPosition() {
@@ -2339,7 +2468,7 @@ public class FOVaultCorridor extends Module {
             if (outcome == IPathManager.BuildOutcome.STARTED) {
                 buildTicks = 0;
                 stage = Stage.BUILD;
-                info("男中音施工：第 %d/%d 面 (%d,%d,%d)，交给 Builder 挖和铺。",
+                debugInfo("男中音施工：第 %d/%d 面 (%d,%d,%d)，交给 Builder 挖和铺。",
                     faceIndex + 1, faces.size(), face.plane(), face.footY(), face.center());
                 return;
             }
@@ -2373,8 +2502,12 @@ public class FOVaultCorridor extends Module {
         }
         chunkWaitTicks++;
         if (chunkWaitTicks == 1) {
-            info("等区块加载：第 %d/%d 面 (%d,%d,%d)。",
-                faceIndex + 1, faces.size(), face.plane(), face.footY(), face.center());
+            if (debugMode.get()) {
+                debugInfo("等区块加载：第 %d/%d 面 (%d,%d,%d)。",
+                    faceIndex + 1, faces.size(), face.plane(), face.footY(), face.center());
+            } else {
+                notify("等区块加载：第 %d/%d 面。", faceIndex + 1, faces.size());
+            }
         }
         if (chunkWaitTicks > 20 * 20) {
             pauseManual("目标面区块 20 秒还没加载，往前走近一点后点「继续」");
@@ -2422,12 +2555,21 @@ public class FOVaultCorridor extends Module {
                     long now = System.currentTimeMillis();
                     if (now - lastPauseNoticeMs > 4000) {
                         lastPauseNoticeMs = now;
-                        info("暂停：%s", digger.pauseReason().isEmpty() ? "界面打开" : digger.pauseReason());
+                        String rawPause = digger.pauseReason().isEmpty() ? "界面打开" : digger.pauseReason();
+                        if (debugMode.get()) {
+                            debugInfo("暂停：%s", rawPause);
+                        } else {
+                            notify("暂停：%s", CorridorAnnouncements.briefReason(rawPause));
+                        }
                     }
                 }
             }
             case FAILED -> {
-                info("停止：%s", digger.failReason());
+                if (debugMode.get()) {
+                    debugInfo("停止：%s", digger.failReason());
+                } else {
+                    notify("停止：%s", CorridorAnnouncements.briefReason(digger.failReason()));
+                }
                 stage = Stage.DONE;
                 digger.stop();
                 PathManagers.get().stop();
@@ -2440,8 +2582,12 @@ public class FOVaultCorridor extends Module {
                     return;
                 }
                 faceRetryCount++;
-                info("第 %d/%d 面回读未完成，退回重挖 %d/%d（%s）。", faceIndex + 1, faces.size(),
-                    faceRetryCount, maxRetries, faceIssue(face));
+                if (debugMode.get()) {
+                    debugInfo("第 %d/%d 面回读未完成，退回重挖 %d/%d（%s）。", faceIndex + 1, faces.size(),
+                        faceRetryCount, maxRetries, faceIssue(face));
+                } else {
+                    notify("第 %d/%d 面回读未完成，正在退回重挖。", faceIndex + 1, faces.size());
+                }
                 int[] stand = CorridorGeometry.standPos(face);
                 repositionForFace = true;
                 positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
@@ -2504,8 +2650,12 @@ public class FOVaultCorridor extends Module {
         }
         faceRetryCount++;
         buildSettleTicks = 0;
-        info("第 %d/%d 面自动重试 %d/%d：%s（%s）。", faceIndex + 1, faces.size(),
-            faceRetryCount, max, reason, faceIssue(face));
+        if (debugMode.get()) {
+            debugInfo("第 %d/%d 面自动重试 %d/%d：%s（%s）。", faceIndex + 1, faces.size(),
+                faceRetryCount, max, reason, faceIssue(face));
+        } else {
+            notify("第 %d/%d 面暂未完成，正在自动重试。", faceIndex + 1, faces.size());
+        }
         startFace();
     }
 
@@ -2578,8 +2728,13 @@ public class FOVaultCorridor extends Module {
             targetNode.x(), targetNode.y(), targetNode.z(), previous, protectedKeys);
         CorridorGeometry.Route spliced = CorridorGeometry.spliceSuffix(route, faceIndex, suffix);
         if (spliced == null) {
-            info("第 %d 面被保护宝库挡住，但从工作面绕障后无法在原出口接回目标 (%d,%d,%d)，保留旧路暂停。",
-                faceIndex + 1, targetNode.x(), targetNode.y(), targetNode.z());
+            if (debugMode.get()) {
+                debugInfo("第 %d 面被保护宝库挡住，但从工作面绕障后无法在原出口接回目标 (%d,%d,%d)，保留旧路暂停。",
+                    faceIndex + 1, targetNode.x(), targetNode.y(), targetNode.z());
+            } else {
+                notify("第 %d 面被保护宝库挡住，从工作面绕障后无法接回原路线，已保留旧路暂停。",
+                    faceIndex + 1);
+            }
             return false;
         }
         suffixRepairAttempts++;
@@ -2589,17 +2744,25 @@ public class FOVaultCorridor extends Module {
         faceRetryCount = 0;
         buildSettleTicks = 0;
         lastCheckpointSignature = "";
-        info("第 %d 面被保护宝库挡住（%s）：保留已施工的前 %d 面，从工作面绕障重排尾段 %d 面 → %d 面，仍接回原目标 (%d,%d,%d)，后续 %d 段原锚点不变。",
-            faceIndex + 1, reason, faceIndex, oldSuffix, suffix.faces().size(),
-            targetNode.x(), targetNode.y(), targetNode.z(), steps.size() - stepIndex - 1);
+        if (debugMode.get()) {
+            debugInfo("第 %d 面被保护宝库挡住（%s）：保留已施工的前 %d 面，从工作面绕障重排尾段 %d 面 → %d 面，仍接回原目标 (%d,%d,%d)，后续 %d 段原锚点不变。",
+                faceIndex + 1, reason, faceIndex, oldSuffix, suffix.faces().size(),
+                targetNode.x(), targetNode.y(), targetNode.z(), steps.size() - stepIndex - 1);
+        } else {
+            notify("第 %d 面被保护宝库挡住：已保留前面已施工的通道，自动绕障重排后续路线。", faceIndex + 1);
+        }
         return true;
     }
 
     private void pauseFace(String reason, CorridorGeometry.Face face) {
         int max = autoRetries.get();
         String retried = max <= 0 ? "" : "自动重试 " + faceRetryCount + " 次仍未完成，";
-        pauseManual("第 " + (faceIndex + 1) + "/" + faces.size() + " 面" + retried
-            + "（" + reason + "；" + faceIssue(face) + "），处理完点「继续」");
+        String detail = "第 " + (faceIndex + 1) + "/" + faces.size() + " 面" + retried
+            + "（" + reason + "；" + faceIssue(face) + "），处理完点「继续」";
+        String brief = "第 " + (faceIndex + 1) + "/" + faces.size() + " 面"
+            + (max <= 0 ? "未完成" : "自动重试后仍未完成")
+            + "，请检查材料、背包空间或站位";
+        pauseManual(detail, brief);
     }
 
     /** 报出当前面第一个不满足的格子，方便自动重试失败/暂停时定位。 */
@@ -2739,8 +2902,12 @@ public class FOVaultCorridor extends Module {
                 BlockPos.asLong(targetNode.x(), targetNode.y(), targetNode.z()));
             if (dockingStation) {
                 // 接驳站内部早已连完：跨号隧道到达右列脚格即算接入成功，不重复记账也不重挖/清理它周围。
-                info("已接入接驳站 (%d,%d,%d)；它内部此前已连完，不重复挖内部。",
-                    targetNode.x(), targetNode.y(), targetNode.z());
+                if (debugMode.get()) {
+                    debugInfo("已接入接驳站 (%d,%d,%d)；它内部此前已连完，不重复挖内部。",
+                        targetNode.x(), targetNode.y(), targetNode.z());
+                } else {
+                    notify("已接入接驳站；它内部此前已连完，不重复挖内部。");
+                }
             } else {
                 markConnected(targetNode);
             }
@@ -2751,8 +2918,12 @@ public class FOVaultCorridor extends Module {
                 cleanedEdge = true;
                 cleanTicks = 0;
                 stage = Stage.CLEAN;
-                info("清理宝库周围：%d,%d,%d（只留宝库本体和容器）。",
-                    targetNode.x(), targetNode.y(), targetNode.z());
+                if (debugMode.get()) {
+                    debugInfo("清理宝库周围：%d,%d,%d（只留宝库本体和容器）。",
+                        targetNode.x(), targetNode.y(), targetNode.z());
+                } else {
+                    notify("清理宝库周围（只留宝库本体和容器）。");
+                }
                 return;
             }
         }
@@ -2781,7 +2952,7 @@ public class FOVaultCorridor extends Module {
         }
         if (PathManagers.get().isBuildPaused()) {
             PathManagers.get().stopBuilding();
-            info("清理宝库周围被男中音暂停（材料或空间不够），先继续挖下一段。");
+            notify("清理宝库周围被男中音暂停（材料或空间不够），先继续挖下一段。");
             cleanedEdge = false;
             advanceEdge();
             return;
@@ -2789,7 +2960,7 @@ public class FOVaultCorridor extends Module {
         if (PathManagers.get().isBuilding()) {
             if (cleanTicks > 20 * 90) {
                 PathManagers.get().stopBuilding();
-                info("清理宝库周围超时，先继续挖下一段。");
+                notify("清理宝库周围超时，先继续挖下一段。");
                 cleanedEdge = false;
                 advanceEdge();
             }
@@ -2806,7 +2977,11 @@ public class FOVaultCorridor extends Module {
         predicted.remove(BlockPos.asLong(node.x(), node.y(), node.z()));
         if (store.markConnected(currentScope(), node.x(), node.y(), node.z())) {
             store.saveIfDirty();
-            info("已连上 (%d,%d,%d)，继续往前。", node.x(), node.y(), node.z());
+            if (debugMode.get()) {
+                debugInfo("已连上 (%d,%d,%d)，继续往前。", node.x(), node.y(), node.z());
+            } else {
+                notify("已连上一个宝库，继续往前。");
+            }
         }
     }
 
@@ -2816,7 +2991,11 @@ public class FOVaultCorridor extends Module {
         }
         if (store.markAbandoned(currentScope(), node.x(), node.y(), node.z())) {
             store.saveIfDirty();
-            info("放弃 (%d,%d,%d)：%s。", node.x(), node.y(), node.z(), reason);
+            if (debugMode.get()) {
+                debugInfo("放弃 (%d,%d,%d)：%s。", node.x(), node.y(), node.z(), reason);
+            } else {
+                notify("目标宝库已不存在（被破坏或挖掉），已跳过并记为放弃。");
+            }
         }
     }
 
@@ -2836,9 +3015,11 @@ public class FOVaultCorridor extends Module {
         lastCheckpointSignature = "";
         String scope = currentScope();
         String back = planAnchor != null
-            ? "；通道是通的，可原路走回起点 (" + planAnchor.getX() + "," + planAnchor.getY() + "," + planAnchor.getZ() + ")"
+            ? (debugMode.get()
+                ? "；通道是通的，可原路走回起点 (" + planAnchor.getX() + "," + planAnchor.getY() + "," + planAnchor.getZ() + ")"
+                : "；通道是通的，可原路走回起点")
             : "";
-        info("收工：已连 %d 个宝库，放弃 %d 个%s。",
+        notify("收工：已连 %d 个宝库，放弃 %d 个%s。",
             store.connectedCount(scope), store.abandonedCount(scope), back);
         stage = Stage.DONE;
         pendingDisable = true;
