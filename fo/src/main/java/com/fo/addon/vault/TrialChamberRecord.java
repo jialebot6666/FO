@@ -5,9 +5,10 @@ import java.util.List;
 /**
  * 玩家手动记录的一座试炼之地（纯数据，可单测）。
  *
- * <p>确认时保存：起点区块、结构包围盒、整座结构的全部不祥宝库、玩家确认位置、
- * 确认时的候选入口宝库、起点安全站位（本号成为 1 号时用）、现场验证数。
- * 之后即使区块卸载，也能靠这份记录继续预演/规划。
+ * <p>8.2p10 起：{@code vaults} 只保存现场区块里真实扫描到的 {@code minecraft:vault[ominous=true]}，
+ * 不再保存未命中的种子推演点；{@code verifiedCount} 与 {@code loadedCount} 均为实扫数量。
+ * 旧格式记录可能出现 {@code verifiedCount < vaultCount}（只命中部分推演却存了整表），
+ * 加载对应区域后由现场扫描替换成真实坐标。
  */
 public record TrialChamberRecord(
         int startChunkX, int startChunkZ,
@@ -30,6 +31,22 @@ public record TrialChamberRecord(
 
     public int vaultCount() {
         return vaults.size();
+    }
+
+    /** 整座记录的坐标都已现场验证（不是只命中一部分推演的旧格式）。 */
+    public boolean fullyFieldVerified() {
+        return vaultCount() > 0 && verifiedCount >= vaultCount();
+    }
+
+    /** 用现场真实扫描结果替换宝库表，保留结构身份、确认位置、原入口与锚点。 */
+    public TrialChamberRecord withActualVaults(List<Vault> actual) {
+        List<Vault> copy = List.copyOf(actual);
+        return new TrialChamberRecord(startChunkX, startChunkZ,
+            minX, minY, minZ, maxX, maxY, maxZ,
+            confirmX, confirmY, confirmZ,
+            entryX, entryY, entryZ,
+            anchorX, anchorY, anchorZ,
+            copy.size(), copy.size(), copy);
     }
 
     public boolean isSameStructure(int chunkX, int chunkZ) {

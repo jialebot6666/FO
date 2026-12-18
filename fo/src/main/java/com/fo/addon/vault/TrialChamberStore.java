@@ -122,6 +122,38 @@ public final class TrialChamberStore {
         return dirty;
     }
 
+    /**
+     * 用纠正后的记录序列整体替换当前作用域的列表（顺序保持不变）；返回 true 表示确有变化。
+     * 用于把旧记录里未核实的推演点替换/剔除为现场实扫结果。替换为空时与删空一致，连种子一并清掉。
+     */
+    public boolean replaceChambers(String scope, List<TrialChamberRecord> next) {
+        if (scope == null) {
+            return false;
+        }
+        List<TrialChamberRecord> wanted = next == null ? List.of() : List.copyOf(next);
+        if (wanted.size() > MAX_CHAMBERS) {
+            throw new IllegalArgumentException("too many chambers");
+        }
+        Scope current = scopes.get(scope);
+        List<TrialChamberRecord> existing = current == null ? List.of() : List.copyOf(current.chambers);
+        if (existing.equals(wanted)) {
+            return false;
+        }
+        if (wanted.isEmpty()) {
+            scopes.remove(scope);
+            dirty = true;
+            return true;
+        }
+        if (current == null) {
+            current = new Scope();
+            scopes.put(scope, current);
+        }
+        current.chambers.clear();
+        current.chambers.addAll(wanted);
+        dirty = true;
+        return true;
+    }
+
     // ==================== 序列化 ====================
 
     public String toJson() {

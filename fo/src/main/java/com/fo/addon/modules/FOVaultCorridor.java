@@ -16,6 +16,7 @@ import com.fo.addon.vault.CorridorPlan;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.TrialChainPlan;
 import com.fo.addon.vault.TrialChamberRecord;
+import com.fo.addon.vault.TrialChamberFieldScan;
 import com.fo.addon.vault.TrialChamberStore;
 import com.fo.addon.vault.TrialChamberVaultPredictor;
 import com.fo.addon.vault.VaultCorridorCheckpointStore;
@@ -387,6 +388,7 @@ public class FOVaultCorridor extends Module {
     private boolean repositionForFace;
     private boolean cleanedEdge;
     private int cleanTicks;
+    private int legacyRecheckTicks;
     private int suffixRepairAttempts;
     private final Set<Long> repairTriedObstacles = new HashSet<>();
 
@@ -529,6 +531,7 @@ public class FOVaultCorridor extends Module {
         cleanedEdge = false;
         cleanTicks = 0;
         suffixRepairAttempts = 0;
+        legacyRecheckTicks = 0;
         repairTriedObstacles.clear();
         route = null;
         faces = new ArrayList<>();
@@ -611,6 +614,22 @@ public class FOVaultCorridor extends Module {
                 }
             }
             default -> {
+            }
+        }
+        // 含未核实推演点的旧记录暂不出图；保持模块开启并走到现场加载区块后，自动重扫并立即重建真实路线。
+        if (legacyRecheckTicks > 0 && !startedOnce
+            && (stage == Stage.RECORDING || stage == Stage.READY)) {
+            legacyRecheckTicks--;
+            if (legacyRecheckTicks == 0) {
+                String scope = currentScope();
+                if (scope != null) {
+                    ReconciledChambers checked = reconcileLegacyChambers(scope, true);
+                    if (checked.changed()) {
+                        rebuildManualPlan();
+                    } else if (checked.waitingForField() > 0) {
+                        legacyRecheckTicks = 40;
+                    }
+                }
             }
         }
         saveCheckpoint(false);
@@ -1053,9 +1072,11 @@ public class FOVaultCorridor extends Module {
             } else {
                 status = "无可用宝库（均已放弃）";
             }
+            String verifiedText = r.fullyFieldVerified()
+                ? "现场实扫确认 " + r.verifiedCount() + " 个"
+                : "旧记录未核对（当时仅命中 " + r.verifiedCount() + "/" + r.vaultCount() + "，加载该区域后自动按实扫纠正）";
             lines.add((i + 1) + " 号｜起点区块 (" + r.startChunkX() + "," + r.startChunkZ()
-                + ")｜不祥宝库 " + r.vaultCount() + " 个｜现场验证 " + r.verifiedCount()
-                + " 个｜" + status);
+                + ")｜真实不祥宝库 " + r.vaultCount() + " 个｜" + verifiedText + "｜" + status);
         }
         return lines;
     }
@@ -1111,6 +1132,8 @@ public class FOVaultCorridor extends Module {
             info("当前没有可用的世界种子；先在「种子」里填好并点「应用种子」。");
             return;
         }
+        // 记录前先修复旧格式的未核实记录（若有）。这些记录不再被当成真实目标。
+        ReconciledChambers reconciled = reconcileLegacyChambers(scope);
         int recordNumber = chamberStore.count(scope) + 1;
         if (recordNumber > TrialChamberStore.MAX_CHAMBERS) {
             info("最多记录 10 座试炼之地；要重选请点「清空列表」。");
@@ -1133,47 +1156,48 @@ public class FOVaultCorridor extends Module {
         for (int i = 0; i < existing.size(); i++) {
             if (existing.get(i).isSameStructure(chamber.startChunkX(), chamber.startChunkZ())) {
                 info("这座已经是 %d 号试炼之地，不用重复记录。", i + 1);
+                if (reconciled.changed()) {
+                    rebuildManualPlan();
+                }
                 return;
             }
         }
 
-        int loaded = 0;
-        int matched = 0;
-        for (TrialChamberVaultPredictor.PredictedVault v : chamber.vaults()) {
-            if (!mc.world.getChunkManager().isChunkLoaded(v.x() >> 4, v.z() >> 4)) {
-                continue;
-            }
-            loaded++;
-            if (isOminous(mc.world.getBlockState(new BlockPos(v.x(), v.y(), v.z())))) {
-                matched++;
-            }
-        }
-        if (loaded == 0) {
-            info("这座试炼之地的区块还没加载完；等一会儿再点「确定当前位置」。");
+        // 8.2p10：种子推演只用来认结构的起点区块/大致包围盒，不再作为宝库坐标来源。
+        // 必须扫描现场世界里真实的不祥宝库方块；整块扫描范围全部加载才允许记录，避免半份假表。
+        ChamberSiteScan site = scanChamberSite(chamber.minX(), chamber.minZ(), chamber.maxX(), chamber.maxZ());
+        if (!site.fullyLoaded()) {
+            info("这座试炼之地的区块还没全部加载完；请在里面和四周走一圈，等区块加载好后再点「确定当前位置」。");
             return;
         }
-        if (matched == 0) {
-            info("种子推演和现场对不上（种子/版本可能不对），没有记录。");
+        List<TrialChamberRecord.Vault> actualVaults = site.actual();
+        if (actualVaults.isEmpty()) {
+            info("现场没有扫描到真实的不祥宝库（种子/结构版本可能对不上），没有记录。");
             return;
+        }
+        int predictedHits = TrialChamberFieldScan.countPredictedMatches(chamber.vaults(), actualVaults);
+        if (predictedHits < chamber.vaults().size()) {
+            info("种子推演 %d 个位置只命中 %d 个真实宝库，与现场不一致；已忽略推演点，仅按现场实扫到的 %d 个真实不祥宝库记录和规划。",
+                chamber.vaults().size(), predictedHits, actualVaults.size());
         }
 
         List<TrialChamberRecord.Vault> available = new ArrayList<>();
         List<TrialChamberRecord.Vault> connected = new ArrayList<>();
-        List<int[]> evidenceCoords = new ArrayList<>(chamber.vaults().size());
-        for (TrialChamberVaultPredictor.PredictedVault v : chamber.vaults()) {
+        List<int[]> evidenceCoords = new ArrayList<>(actualVaults.size());
+        for (TrialChamberRecord.Vault v : actualVaults) {
             evidenceCoords.add(new int[]{v.x(), v.y(), v.z()});
         }
         ConnectionInspection inspected = inspectConnections(scope, evidenceCoords, true);
         store.saveIfDirty();
-        for (int vi = 0; vi < chamber.vaults().size(); vi++) {
-            TrialChamberVaultPredictor.PredictedVault v = chamber.vaults().get(vi);
+        for (int vi = 0; vi < actualVaults.size(); vi++) {
+            TrialChamberRecord.Vault v = actualVaults.get(vi);
             if (store.isAbandoned(scope, v.x(), v.y(), v.z())) {
                 continue;
             }
             if (inspected.connected()[vi]) {
-                connected.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
+                connected.add(v);
             } else {
-                available.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
+                available.add(v);
             }
         }
         if (available.isEmpty() && connected.isEmpty()) {
@@ -1191,17 +1215,14 @@ public class FOVaultCorridor extends Module {
             anchor = playerPos;
         }
 
-        List<TrialChamberRecord.Vault> vaults = new ArrayList<>();
-        for (TrialChamberVaultPredictor.PredictedVault v : chamber.vaults()) {
-            vaults.add(new TrialChamberRecord.Vault(v.x(), v.y(), v.z()));
-        }
+        List<TrialChamberRecord.Vault> vaults = actualVaults;
         TrialChamberRecord record = new TrialChamberRecord(
             chamber.startChunkX(), chamber.startChunkZ(),
             chamber.minX(), chamber.minY(), chamber.minZ(), chamber.maxX(), chamber.maxY(), chamber.maxZ(),
             playerPos.getX(), playerPos.getY(), playerPos.getZ(),
             entry.x(), entry.y(), entry.z(),
             anchor.getX(), anchor.getY(), anchor.getZ(),
-            matched, loaded, vaults);
+            vaults.size(), vaults.size(), vaults);
 
         TrialChamberStore.AddResult result = chamberStore.add(scope, seed, record);
         if (result != TrialChamberStore.AddResult.ADDED) {
@@ -1215,13 +1236,13 @@ public class FOVaultCorridor extends Module {
         }
         boolean saved = chamberStore.saveIfDirty();
         if (dockingOnly) {
-            info("已记录 %d 号试炼之地为接驳站：起点区块 (%d,%d)，%d 个不祥宝库内部已连完，现场验证 %d/%d 个%s；无需重挖内部，将由上一号跨号隧道接入。",
-                recordNumber, chamber.startChunkX(), chamber.startChunkZ(), connected.size(),
-                matched, loaded, saved ? "" : "（保存失败，本次有效）");
+            info("已记录 %d 号试炼之地为接驳站：起点区块 (%d,%d)，现场实扫确认 %d 个真实不祥宝库（内部已连完 %d 个）%s；无需重挖内部，将由上一号跨号隧道接入。",
+                recordNumber, chamber.startChunkX(), chamber.startChunkZ(), vaults.size(), connected.size(),
+                saved ? "" : "（保存失败，本次有效）");
         } else {
-            info("已记录 %d 号试炼之地：起点区块 (%d,%d)，不祥宝库 %d 个，现场验证 %d/%d 个%s。",
+            info("已记录 %d 号试炼之地：起点区块 (%d,%d)，现场实扫确认 %d 个真实不祥宝库%s。",
                 recordNumber, chamber.startChunkX(), chamber.startChunkZ(), vaults.size(),
-                matched, loaded, saved ? "" : "（保存失败，本次有效）");
+                saved ? "" : "（保存失败，本次有效）");
         }
         rebuildManualPlan();
         if (recordNumber >= TrialChamberStore.MAX_CHAMBERS) {
@@ -1246,6 +1267,160 @@ public class FOVaultCorridor extends Module {
             }
         }
         return best;
+    }
+
+    // ==================== 现场实扫真实宝库（8.2p10） ====================
+
+    private record ChamberSiteScan(boolean fullyLoaded, List<TrialChamberRecord.Vault> actual) {
+    }
+
+    private record UsableChamber(int number, TrialChamberRecord record) {
+    }
+
+    private record ReconciledChambers(List<UsableChamber> usable, int waitingForField, boolean changed) {
+    }
+
+    /**
+     * 以世界客户端收到的真实方块为唯一依据，扫描预测包围盒（水平外扩 16 格）内的不祥宝库。
+     * 只有扫描范围覆盖到的每个区块都已加载且不是 EmptyChunk 时才算完整；
+     * 否则返回 not loaded，调用方不得用不完整结果当整座宝库表。
+     */
+    private ChamberSiteScan scanChamberSite(TrialChamberRecord record) {
+        return scanChamberSite(record.minX(), record.minZ(), record.maxX(), record.maxZ());
+    }
+
+    private ChamberSiteScan scanChamberSite(int minX, int minZ, int maxX, int maxZ) {
+        if (mc.world == null) {
+            return new ChamberSiteScan(false, List.of());
+        }
+        TrialChamberFieldScan.Box box = TrialChamberFieldScan.box(minX, minZ, maxX, maxZ);
+        for (int cx = box.minChunkX(); cx <= box.maxChunkX(); cx++) {
+            for (int cz = box.minChunkZ(); cz <= box.maxChunkZ(); cz++) {
+                if (!mc.world.getChunkManager().isChunkLoaded(cx, cz)) {
+                    return new ChamberSiteScan(false, List.of());
+                }
+                Chunk chunk = mc.world.getChunk(cx, cz);
+                if (chunk == null || chunk instanceof EmptyChunk) {
+                    return new ChamberSiteScan(false, List.of());
+                }
+            }
+        }
+
+        List<TrialChamberRecord.Vault> found = new ArrayList<>();
+        int bottomY = mc.world.getBottomY();
+        for (int cx = box.minChunkX(); cx <= box.maxChunkX(); cx++) {
+            for (int cz = box.minChunkZ(); cz <= box.maxChunkZ(); cz++) {
+                Chunk chunk = mc.world.getChunk(cx, cz);
+                if (chunk == null || chunk instanceof EmptyChunk) {
+                    return new ChamberSiteScan(false, List.of());
+                }
+                ChunkSection[] sections = chunk.getSectionArray();
+                for (int i = 0; i < sections.length; i++) {
+                    ChunkSection section = sections[i];
+                    if (section == null || section.isEmpty()) {
+                        continue;
+                    }
+                    // 和 ESP 同款调色板级廉价过滤：整段没有宝库方块就不逐格看。
+                    if (!section.hasAny(state -> state.isOf(Blocks.VAULT))) {
+                        continue;
+                    }
+                    int baseY = bottomY + i * 16;
+                    for (int y = 0; y < 16; y++) {
+                        for (int x = 0; x < 16; x++) {
+                            for (int z = 0; z < 16; z++) {
+                                BlockState state = section.getBlockState(x, y, z);
+                                if (!isOminous(state)) {
+                                    continue;
+                                }
+                                int wx = (cx << 4) + x;
+                                int wz = (cz << 4) + z;
+                                if (!box.contains(wx, wz)) {
+                                    continue;
+                                }
+                                int wy = baseY + y;
+                                BlockPos pos = new BlockPos(wx, wy, wz);
+                                // 二次确认世界坐标确实是同一个不祥宝库，防 section 索引错位。
+                                BlockState worldState;
+                                try {
+                                    worldState = mc.world.getBlockState(pos);
+                                } catch (RuntimeException e) {
+                                    continue;
+                                }
+                                if (isOminous(worldState)) {
+                                    found.add(new TrialChamberRecord.Vault(wx, wy, wz));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return new ChamberSiteScan(true, TrialChamberFieldScan.sortedDistinct(found));
+    }
+
+    /**
+     * 旧版本在“推演只命中一部分”时仍把整张推演表存进记录，导致路线指向不存在的宝库。
+     * 每次重建图纸前先处理这类旧记录：
+     * - 范围已全部加载：用现场真实扫描结果替换整张表；实扫为 0 则移除失效记录并落盘；
+     * - 范围未加载完：保留原记录待以后核对，但本次绝不拿未核实推演点参与规划。
+     * 已全部现场核对的记录（新格式，或旧版整座 100% 命中）即使在未加载区块也可信。
+     */
+    private ReconciledChambers reconcileLegacyChambers(String scope) {
+        return reconcileLegacyChambers(scope, false);
+    }
+
+    private ReconciledChambers reconcileLegacyChambers(String scope, boolean quietWaiting) {
+        List<TrialChamberRecord> stored = chamberStore.chambers(scope);
+        List<TrialChamberRecord> persisted = new ArrayList<>();
+        List<UsableChamber> usable = new ArrayList<>();
+        int waiting = 0;
+        boolean changed = false;
+        for (int index = 0; index < stored.size(); index++) {
+            TrialChamberRecord r = stored.get(index);
+            int number = index + 1;
+            if (r.fullyFieldVerified()) {
+                persisted.add(r);
+                usable.add(new UsableChamber(number, r));
+                continue;
+            }
+            ChamberSiteScan site = scanChamberSite(r);
+            TrialChamberFieldScan.Action action = TrialChamberFieldScan.decide(r, site.fullyLoaded(), site.actual().size());
+            switch (action) {
+                case WAIT_FOR_CHUNKS -> {
+                    persisted.add(r);
+                    waiting++;
+                    if (!quietWaiting) {
+                        info("旧记录含未核实的种子推演点，扫描范围还没全部加载：这座暂不参与规划；请到该试炼之地（起点区块 %d,%d）加载四周区块后重建预演。",
+                            r.startChunkX(), r.startChunkZ());
+                    }
+                }
+                case REPLACE_WITH_ACTUAL -> {
+                    TrialChamberRecord fixed = r.withActualVaults(site.actual());
+                    persisted.add(fixed);
+                    usable.add(new UsableChamber(number, fixed));
+                    changed = true;
+                    info("现场实扫纠正旧记录（起点区块 %d,%d）：原推演 %d 个、当时只验证 %d 个；真实扫描到 %d 个不祥宝库，已丢弃未命中的推演点并只按真实位置规划。",
+                        r.startChunkX(), r.startChunkZ(), r.vaultCount(), r.verifiedCount(), fixed.vaultCount());
+                }
+                case REMOVE_INVALID -> {
+                    changed = true;
+                    info("现场实扫该区域没有真实不祥宝库（起点区块 %d,%d），已移除失效旧记录，不再生成假路线。",
+                        r.startChunkX(), r.startChunkZ());
+                }
+                default -> {
+                    persisted.add(r);
+                    usable.add(new UsableChamber(number, r));
+                }
+            }
+        }
+        if (changed) {
+            boolean replaced = chamberStore.replaceChambers(scope, persisted);
+            boolean saved = chamberStore.saveIfDirty();
+            if (replaced && !saved) {
+                info("现场纠正后的试炼之地列表保存失败，本次运行仍按实扫结果生效。");
+            }
+        }
+        return new ReconciledChambers(List.copyOf(usable), waiting, changed);
     }
 
     private void removeLastChamber() {
@@ -1343,9 +1518,25 @@ public class FOVaultCorridor extends Module {
             return;
         }
 
+        // 8.2p10：先实扫纠正旧记录；未核对完的旧记录只留在存档里等待，绝不进入输入节点。
+        ReconciledChambers reconciled = reconcileLegacyChambers(scope);
+        List<UsableChamber> usable = reconciled.usable();
+        records = usable.stream().map(UsableChamber::record).toList();
+        if (reconciled.waitingForField() > 0) {
+            legacyRecheckTicks = 40;
+        }
+        if (records.isEmpty()) {
+            if (reconciled.waitingForField() > 0) {
+                info("已记录的旧试炼之地含未核实的推演点，需加载对应区域完成现场实扫核对后才会出图纸；当前不生成路线。");
+            } else {
+                info("已记录的试炼之地都已失效（现场没有真实不祥宝库），不生成路线。");
+            }
+            return;
+        }
+
         List<TrialChainPlan.ChamberInput> inputs = new ArrayList<>();
-        for (int i = 0; i < records.size(); i++) {
-            TrialChamberRecord r = records.get(i);
+        for (UsableChamber chamberEntry : usable) {
+            TrialChamberRecord r = chamberEntry.record();
             List<CorridorNetwork.Node> available = new ArrayList<>();
             List<CorridorNetwork.Node> connected = new ArrayList<>();
             ConnectionInspection inspected = inspectConnections(scope, r, true);
@@ -1376,7 +1567,7 @@ public class FOVaultCorridor extends Module {
             if (candidates.contains(recordEntry)) {
                 preferred = recordEntry;
             }
-            inputs.add(new TrialChainPlan.ChamberInput(i + 1, candidates,
+            inputs.add(new TrialChainPlan.ChamberInput(chamberEntry.number(), candidates,
                 r.confirmX(), r.confirmY(), r.confirmZ(), preferred,
                 r.anchorX(), r.anchorY(), r.anchorZ(), dockingOnly));
         }
@@ -1524,6 +1715,12 @@ public class FOVaultCorridor extends Module {
         List<TrialChamberRecord> records = chamberStore.chambers(scope);
         if (records.isEmpty() || !chamberSignature(scope, records).equals(cp.signature())) {
             return false;
+        }
+        // 含未核实推演点的旧记录不允许用旧 checkpoint 直接复活假图纸；必须先经现场实扫纠正。
+        for (TrialChamberRecord r : records) {
+            if (!r.fullyFieldVerified()) {
+                return false;
+            }
         }
         if (cp.steps().size() != cp.routes().size()) {
             return false;

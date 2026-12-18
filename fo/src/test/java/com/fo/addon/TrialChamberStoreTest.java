@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -126,5 +127,35 @@ public class TrialChamberStoreTest {
         assertEquals(0, store.count(SCOPE));
         assertNull(store.seed(SCOPE), "删空后同步清掉该作用域种子");
         assertNull(store.chambers(SCOPE).stream().findFirst().orElse(null));
+    }
+
+    @Test
+    void replaceChambersPersistsActualScannedVaultsAndCanRemoveInvalidOnes() {
+        TrialChamberStore store = new TrialChamberStore();
+        TrialChamberRecord first = record(1, 1);
+        TrialChamberRecord second = record(2, 2);
+        TrialChamberRecord third = record(3, 3);
+        store.add(SCOPE, 789L, first);
+        store.add(SCOPE, 789L, second);
+        store.add(SCOPE, 789L, third);
+        store.add("other|overworld", 789L, record(9, 9));
+
+        TrialChamberRecord repairedSecond = second.withActualVaults(
+            List.of(new TrialChamberRecord.Vault(40, -25, 103066)));
+        List<TrialChamberRecord> next = List.of(first, repairedSecond);
+        assertTrue(store.replaceChambers(SCOPE, next));
+        assertEquals(next, store.chambers(SCOPE), "无效第三座被移除，第二座只留下现场实扫真实坐标");
+        assertEquals(789L, store.seed(SCOPE));
+        assertEquals(1, store.count("other|overworld"));
+        assertTrue(store.isDirty());
+        assertFalse(store.replaceChambers(SCOPE, next), "内容相同不重复置脏");
+        TrialChamberStore loaded = TrialChamberStore.fromJson(store.toJson());
+        assertEquals(next, loaded.chambers(SCOPE), "纠正后的真实坐标表必须落盘可读回");
+
+        assertTrue(store.replaceChambers(SCOPE, List.of()));
+        assertEquals(0, store.count(SCOPE));
+        assertNull(store.seed(SCOPE));
+        assertEquals(1, store.count("other|overworld"));
+        assertFalse(store.replaceChambers("missing", List.of()));
     }
 }
