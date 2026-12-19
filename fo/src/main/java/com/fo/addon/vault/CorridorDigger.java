@@ -1,5 +1,6 @@
 package com.fo.addon.vault;
 
+import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.vault.CorridorGeometry.Axis;
 import com.fo.addon.vault.CorridorGeometry.Face;
 import net.minecraft.block.BlockState;
@@ -57,7 +58,8 @@ public final class CorridorDigger {
     private static final int SWING_INTERVAL = 4;
 
     public record Options(double reach, int pickPercent, int stuckTicks, boolean autoWalk, boolean stepMode,
-                          String floorBlockId, int minFloorBlocks, Set<Long> vaults, CorridorNetwork.Node target) {
+                          String floorBlockId, int minFloorBlocks, Set<Long> vaults, CorridorNetwork.Node target,
+                          String shellBlockId, boolean replaceSolid) {
     }
 
     public enum Result {
@@ -65,7 +67,7 @@ public final class CorridorDigger {
     }
 
     private enum Phase {
-        DIG, FLOOR, ADVANCE
+        DIG, FLOOR, SHELL, ADVANCE
     }
 
     private final MinecraftClient mc = MinecraftClient.getInstance();
@@ -92,6 +94,7 @@ public final class CorridorDigger {
     private int supportTries;
     private int attackTries;
     private BlockPos placeTarget;
+    private List<CorridorShellPlanner.Target> shellTargets = List.of();
     private boolean pausedByScreen;
     private String failReason = "";
     private String pauseReason = "";
@@ -122,6 +125,10 @@ public final class CorridorDigger {
     }
 
     public void start(Face face, Options options) {
+        start(face, options, List.of());
+    }
+
+    public void start(Face face, Options options, List<CorridorShellPlanner.Target> targets) {
         releaseAll();
         this.face = face;
         this.options = options;
@@ -146,6 +153,7 @@ public final class CorridorDigger {
         this.supportTries = 0;
         this.attackTries = 0;
         this.placeTarget = null;
+        this.shellTargets = targets == null ? List.of() : targets;
         this.liquidTries.clear();
         this.status = "开挖";
     }
@@ -209,6 +217,7 @@ public final class CorridorDigger {
         return switch (phase) {
             case DIG -> tickDig(p, w);
             case FLOOR -> tickFloor(p, w);
+            case SHELL -> tickShell(p, w);
             case ADVANCE -> tickAdvance(p);
         };
     }
@@ -319,52 +328,39 @@ public final class CorridorDigger {
             return Result.PAUSED;
         }
 
-        // 先把上方 4 格内的静水源/岩浆源封掉，再填当前格；否则填了也会被水冲回来
+        // 8.2p14：封源/填液也走自写空中放置，不找支撑面、不搭支撑。
         BlockPos source = findSource(w, pos);
         if (source != null && !source.equals(pos)) {
-            LegalPlacer.Result seal = placer.placeWithSupport(source, options.floorBlockId(), placeRange());
-            if (seal == LegalPlacer.Result.PLACED) {
+            if (!AirPlaceLogic.withinReach(p.getEyePos().x, p.getEyePos().y, p.getEyePos().z,
+                source.getX(), source.getY(), source.getZ(), placeRange())) {
+                pause("封液体源够不到 " + source.toShortString() + "，请走近或调低动作间隔后重试");
+                return Result.PAUSED;
+            }
+            if (placeBlockAt(p, source, options.floorBlockId(), "封源")) {
                 liquidTries.put(key, tries + 1);
                 idleTicks = 0;
                 status = "封源 " + source.toShortString();
                 afterProgress();
                 return Result.RUNNING;
             }
-            if (seal == LegalPlacer.Result.SUPPORT_PLACED) {
-                status = "给封源搭支撑 " + source.toShortString();
-                return Result.RUNNING;
-            }
-            if (seal == LegalPlacer.Result.NO_ITEM || seal == LegalPlacer.Result.NO_HOTBAR) {
-                pause(placer.error());
-                return Result.PAUSED;
-            }
+            pause("背包/快捷栏没有地板方块，无法封源");
+            return Result.PAUSED;
         }
 
-        // 再试着直接拿地板方块把液体填死
-        LegalPlacer.Result fill = placer.placeWithSupport(pos, options.floorBlockId(), placeRange());
-        if (fill == LegalPlacer.Result.PLACED) {
+        if (!AirPlaceLogic.withinReach(p.getEyePos().x, p.getEyePos().y, p.getEyePos().z,
+            pos.getX(), pos.getY(), pos.getZ(), placeRange())) {
+            pause("填液体目标够不到 " + pos.toShortString() + "，请走近后重试");
+            return Result.PAUSED;
+        }
+        if (placeBlockAt(p, pos, options.floorBlockId(), "填液")) {
             liquidTries.put(key, tries + 1);
             idleTicks = 0;
             status = "填液体 " + pos.toShortString();
             afterProgress();
             return Result.RUNNING;
         }
-        if (fill == LegalPlacer.Result.SUPPORT_PLACED) {
-            status = "给填液搭支撑 " + pos.toShortString();
-            return Result.RUNNING;
-        }
-        if (fill == LegalPlacer.Result.NO_ITEM || fill == LegalPlacer.Result.NO_HOTBAR) {
-            pause(placer.error());
-            return Result.PAUSED;
-        }
-
-        liquidTries.put(key, tries + 1);
-        if (tries + 1 >= LIQUID_RETRIES) {
-            pause("液体封不住 " + pos.toShortString() + "，请手动清掉液体后点「继续」");
-            return Result.PAUSED;
-        }
-        status = "液体待处理 " + pos.toShortString();
-        return Result.RUNNING;
+        pause("背包/快捷栏没有地板方块，无法填液");
+        return Result.PAUSED;
     }
 
     /** 在液体上方 4 格内找静水源/岩浆源；找到就放方块封住。 */
@@ -392,181 +388,181 @@ public final class CorridorDigger {
     // ==================== 铺地板 ====================
 
     private Result tickFloor(ClientPlayerEntity p, ClientWorld w) {
-        placer.sneak();
-
+        // 8.2p14：原地板只用空中放置直接放主地板3格（转弯带外侧补地板）；不再铺背排/临时支撑。
         int mineable = 0;
         int placeable = 0;
         BlockPos mineTarget = null;
         BlockPos nextPlaceTarget = null;
-        java.util.List<BlockPos> placeCandidates = new java.util.ArrayList<>(6);
-
-        // 先把脚底后方这一排纳入铺设；下台阶/开放空间里，新面地板没有直接支撑时，
-        // 这一排就是它的侧向支撑。8.2p12 起上台阶不再铺旧站位背排，只保留新面三列齐平主地板。
-        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
-            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (!allowed(pos)) {
-                pause("背排支撑位置被保护方块挡住 " + pos.toShortString() + "，请手动处理");
-                return Result.PAUSED;
-            }
-            BlockState state = w.getBlockState(pos);
-            if (isFloorBlock(state)) {
-                continue;
-            }
-            if (isFloorCandidate(w, pos)) {
-                if (placeCandidates.add(pos)) {
-                    placeable++;
-                    if (nextPlaceTarget == null) {
-                        nextPlaceTarget = pos;
-                    }
-                }
-            } else if (breakable(state, pos)) {
-                // 自然石头/凝灰岩等实心背排也要先挖掉再铺海晶灯；否则完成校验永远判缺背排。
-                if (mineTarget == null) {
-                    mineTarget = pos;
-                }
-                mineable++;
-            } else {
-                pause("背排支撑位置有挖不动的方块 " + pos.toShortString() + "，请手动处理");
-                return Result.PAUSED;
-            }
-        }
-
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            // 8.2p12：外侧拐角地板位若正好是受保护的宝库本体，它本身就是实心地板支撑，
-            // 原样保留即可（不挖、不换），不能当成挡路暂停。
-            if (isCornerFloorSupport(w, pos)) {
-                continue;
-            }
+            if (isCornerFloorSupport(w, pos)) continue;
             if (!allowed(pos)) {
+                if (isTargetVault(pos)) continue;
                 pause("地板位置被保护方块挡住 " + pos.toShortString() + "，请手动处理");
                 return Result.PAUSED;
             }
             BlockState state = w.getBlockState(pos);
-            if (isFloorBlock(state)) {
-                continue;
-            }
-            boolean openLiquid = !state.getFluidState().isEmpty()
-                && state.getCollisionShape(w, pos).isEmpty();
-            if (state.isAir() || state.isReplaceable() || openLiquid) {
-                placeCandidates.add(pos);
-                if (nextPlaceTarget == null) {
-                    nextPlaceTarget = pos;
+            if (isFloorBlock(state)) continue;
+            if (isFloorCandidate(w, pos)) {
+                if (!AirPlaceLogic.withinReach(p.getEyePos().x, p.getEyePos().y, p.getEyePos().z,
+                    pos.getX(), pos.getY(), pos.getZ(), placeRange())) {
+                    pause("原地板够不到 " + pos.toShortString() + "，请走近或调低手长后点「继续」");
+                    return Result.PAUSED;
                 }
                 placeable++;
+                if (nextPlaceTarget == null) nextPlaceTarget = pos;
             } else if (breakable(state, pos)) {
-                if (mineTarget == null) {
-                    mineTarget = pos;
-                }
                 mineable++;
+                if (mineTarget == null) mineTarget = pos;
             } else {
                 pause("地板位置有挖不动的方块 " + pos.toShortString() + "，请手动处理");
                 return Result.PAUSED;
             }
         }
-
         if (mineable == 0 && placeable == 0) {
-            placer.releaseSneak();
-            phase = Phase.ADVANCE;
-            advanceTicks = 0;
+            phase = Phase.SHELL;
             breaking = null;
-            status = "前进";
+            placeTarget = null;
+            placeWaitTicks = 0;
+            placeTries = 0;
+            status = "放外壳";
             return Result.RUNNING;
         }
-
         if (mineTarget != null) {
             mineBlock(p, w, mineTarget);
             return active ? Result.RUNNING : (paused ? Result.PAUSED : Result.FAILED);
         }
-
-        if (!isFloorCandidate(w, placeTarget)) {
-            placeTarget = nextPlaceTarget;
-            placeTries = 0;
-            supportTries = 0;
-            placeWaitTicks = 0;
-        }
-        // 当前地板格六邻没支撑时，先换到三列里有支撑的那一列，别死磕第一列。
-        if (placeTarget != null && !placer.hasVisibleSupport(placeTarget, placeRange())) {
-            for (BlockPos candidate : placeCandidates) {
-                if (candidate.equals(placeTarget)) continue;
-                if (placer.hasVisibleSupport(candidate, placeRange())) {
-                    placeTarget = candidate;
-                    placeTries = 0;
-                    supportTries = 0;
-                    placeWaitTicks = 0;
-                    break;
-                }
-            }
-        }
-
+        if (nextPlaceTarget == null) return Result.RUNNING;
         if (placeWaitTicks > 0) {
             placeWaitTicks--;
-            if (isFloorBlock(w.getBlockState(placeTarget))) {
+            if (placeTarget != null && isFloorBlock(w.getBlockState(placeTarget))) {
                 placeTries = 0;
-                supportTries = 0;
                 idleTicks = 0;
                 afterProgress();
-                status = "铺地板 " + placeTarget.toShortString();
+                status = "原地板已空放 " + placeTarget.toShortString();
                 return Result.RUNNING;
             }
-            if (placeTries >= PLACE_RETRIES) {
-                pause("地板连续 " + placeTries + " 次没放上 " + placeTarget.toShortString()
-                    + "，请手动处理或换个站位后点「继续」");
-                return Result.PAUSED;
-            }
-            if (supportTries >= PLACE_RETRIES) {
-                pause("连续 " + supportTries + " 次搭支撑仍没放下 " + placeTarget.toShortString()
-                    + "，请手动处理或换个站位后点「继续」");
+            if (placeWaitTicks == 0 && placeTries >= PLACE_RETRIES) {
+                pause("原地板连续 " + placeTries + " 次空中放置未被服务器确认 " + placeTarget.toShortString()
+                    + "，请检查手长/反作弊后调低或靠近再点「继续」");
                 return Result.PAUSED;
             }
             return Result.RUNNING;
         }
-
-        // 第一次正常放；重试时先试“隔墙发包”，不行再回归正常支撑/搭支撑流程。
-        LegalPlacer.Result placed;
-        if (placeTries > 0) {
-            placed = placer.placeBlind(placeTarget, options.floorBlockId(), placeRange());
-            if (placed != LegalPlacer.Result.PLACED
-                && placed != LegalPlacer.Result.NO_ITEM
-                && placed != LegalPlacer.Result.NO_HOTBAR) {
-                placed = placer.placeWithSupport(placeTarget, options.floorBlockId(), placeRange());
+        if (!isTargetBlock(w.getBlockState(nextPlaceTarget), options.floorBlockId())) {
+            placeTarget = nextPlaceTarget;
+            if (!placeBlockAt(p, placeTarget, options.floorBlockId(), "原地板")) {
+                pause("背包/快捷栏没有地板方块 " + options.floorBlockId());
+                return Result.PAUSED;
             }
-        } else {
-            placed = placer.placeWithSupport(placeTarget, options.floorBlockId(), placeRange());
-        }
-        if (placed == LegalPlacer.Result.PLACED) {
             placeTries++;
-            supportTries = 0;
+            idleTicks = 0;
             placeWaitTicks = 2;
-            status = "铺地板 " + placeTarget.toShortString();
+            status = "空中放原地板 " + placeTarget.toShortString();
             return Result.RUNNING;
         }
-        if (placed == LegalPlacer.Result.SUPPORT_PLACED) {
-            supportTries++;
-            if (supportTries >= PLACE_RETRIES) {
-                pause("连续 " + supportTries + " 次搭支撑仍没放下 " + placeTarget.toShortString()
-                    + "，请手动处理或换个站位后点「继续」");
+        return Result.RUNNING;
+    }
+
+    // ==================== 放本面外壳（自写空中放置） ====================
+
+    private Result tickShell(ClientPlayerEntity p, ClientWorld w) {
+        BlockPos mineTarget = null;
+        BlockPos nextPlaceTarget = null;
+        for (CorridorShellPlanner.Target t : shellTargets) {
+            BlockPos pos = new BlockPos(t.x(), t.y(), t.z());
+            BlockState state = w.getBlockState(pos);
+            if (isTargetBlock(state, options.shellBlockId())) continue;
+            if (!allowed(pos)) {
+                // 保护方块：默认跳过；开关打开也不能挖宝库/容器等，按保护规则跳过并提示一次由模块验收/播报处理。
+                continue;
+            }
+            String id = Registries.BLOCK.getId(state.getBlock()).toString();
+            boolean collisionEmpty = state.getCollisionShape(w, pos).isEmpty();
+            AirPlaceLogic.Action action = AirPlaceLogic.decideShell(false, state.isReplaceable(), collisionEmpty, options.replaceSolid());
+            if (action == AirPlaceLogic.Action.SKIP_SOLID) continue;
+            if (action == AirPlaceLogic.Action.MINE_THEN_PLACE) {
+                if (state.getBlock() instanceof net.minecraft.block.VaultBlock) continue;
+                if (!breakable(state, pos)) {
+                    pause("外壳目标有挖不动的方块 " + id + " " + pos.toShortString() + "，已打开替换开关但无法替换");
+                    return Result.PAUSED;
+                }
+                if (mineTarget == null) mineTarget = pos;
+                continue;
+            }
+            // PLACE：空气/无碰撞可替换
+            if (!AirPlaceLogic.withinReach(p.getEyePos().x, p.getEyePos().y, p.getEyePos().z,
+                pos.getX(), pos.getY(), pos.getZ(), placeRange())) {
+                pause("外壳目标够不到 " + pos.toShortString() + "，请走近或调低手长后点「继续」");
                 return Result.PAUSED;
             }
-            placeWaitTicks = 2;
-            status = "给地板搭支撑 " + placeTarget.toShortString();
+            if (nextPlaceTarget == null) nextPlaceTarget = pos;
+        }
+        if (mineTarget != null) {
+            status = "挖外壳格 " + mineTarget.toShortString();
+            mineBlock(p, w, mineTarget);
+            return active ? Result.RUNNING : (paused ? Result.PAUSED : Result.FAILED);
+        }
+        if (nextPlaceTarget == null) {
+            breaking = null;
+            placeTarget = null;
+            placeWaitTicks = 0;
+            placeTries = 0;
+            status = "外壳完成，前进";
+            return tickAdvance(p);
+        }
+        if (placeWaitTicks > 0) {
+            placeWaitTicks--;
+            if (placeTarget != null && isTargetBlock(w.getBlockState(placeTarget), options.shellBlockId())) {
+                placeTries = 0;
+                idleTicks = 0;
+                afterProgress();
+                status = "外壳已空放 " + placeTarget.toShortString();
+                return Result.RUNNING;
+            }
+            if (placeWaitTicks == 0 && placeTries >= PLACE_RETRIES) {
+                pause("外壳连续 " + placeTries + " 次空中放置未被服务器确认 " + placeTarget.toShortString()
+                    + "，请检查手长/反作弊后调低或靠近再点「继续」");
+                return Result.PAUSED;
+            }
             return Result.RUNNING;
         }
-        if (placed == LegalPlacer.Result.NO_ITEM || placed == LegalPlacer.Result.NO_HOTBAR) {
-            pause(placer.error());
+        placeTarget = nextPlaceTarget;
+        if (!placeBlockAt(p, placeTarget, options.shellBlockId(), "外壳")) {
+            pause("背包/快捷栏没有外壳方块 " + options.shellBlockId());
             return Result.PAUSED;
         }
-
         placeTries++;
-        idleTicks++;
-        status = "地板放不下 " + placeTarget.toShortString();
-        if (placeTries >= PLACE_RETRIES) {
-            pause("地板放不下 " + placeTarget.toShortString() + "：" + placer.error()
-                + "。请手动清掉液体/方块或站到能点到边缘的位置，再点「继续」");
-            return Result.PAUSED;
-        }
+        idleTicks = 0;
         placeWaitTicks = 2;
+        status = "空中放外壳 " + placeTarget.toShortString();
         return Result.RUNNING;
+    }
+
+    private boolean isTargetBlock(BlockState state, String blockId) {
+        return state != null && blockId != null
+            && Registries.BLOCK.getId(state.getBlock()).toString().equals(blockId.trim());
+    }
+
+    /** 选快捷栏里的指定方块（背包里有就换到空快捷栏），不找支撑、不碰视角以外的客户端预测。 */
+    private boolean selectBlockItem(ClientPlayerEntity p, String blockId) {
+        String want = blockId == null ? "" : blockId.trim();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = p.getInventory().getStack(i);
+            if (st.isEmpty()) continue;
+            if (Registries.ITEM.getId(st.getItem()).toString().equals(want)) {
+                return select(p, i);
+            }
+        }
+        return false;
+    }
+
+    /** 自写转头 + 自写带 sequence 的 1.21.11 空中放置包（目标=空气格自身中心）。 */
+    private boolean placeBlockAt(ClientPlayerEntity p, BlockPos target, String blockId, String label) {
+        if (target == null || !selectBlockItem(p, blockId)) return false;
+        look(p, Vec3d.ofCenter(target));
+        BlockClicker.airPlace(target, Hand.MAIN_HAND);
+        return true;
     }
 
     // ==================== 前进 ====================
@@ -645,12 +641,15 @@ public final class CorridorDigger {
                 return false;
             }
         }
-        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
-            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (!allowed(pos)) {
-                return false;
-            }
-            if (!isFloorBlock(w.getBlockState(pos))) {
+        // 8.2p14：上下阶梯/平地都不再有背排支撑灯；改为检查本面外壳目标。
+        for (CorridorShellPlanner.Target t : shellTargets) {
+            BlockPos pos = new BlockPos(t.x(), t.y(), t.z());
+            BlockState state = w.getBlockState(pos);
+            if (isTargetBlock(state, options.shellBlockId())) continue;
+            if (!allowed(pos)) continue;
+            AirPlaceLogic.Action action = AirPlaceLogic.decideShell(false, state.isReplaceable(),
+                state.getCollisionShape(w, pos).isEmpty(), options.replaceSolid());
+            if (action == AirPlaceLogic.Action.PLACE || action == AirPlaceLogic.Action.MINE_THEN_PLACE) {
                 return false;
             }
         }

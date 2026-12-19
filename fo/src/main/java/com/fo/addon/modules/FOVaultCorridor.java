@@ -15,6 +15,7 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
+import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -155,19 +156,25 @@ public class FOVaultCorridor extends Module {
 
     private final Setting<String> floorBlock = sgDig.add(new StringSetting.Builder()
         .name("地板方块")
-        .description("铺地板用的方块 id，必须是完整方块，默认海晶灯。")
+        .description("原地板3格用的方块 id（空中放置），必须是可放置方块，默认海晶灯。")
         .defaultValue("minecraft:sea_lantern")
+        .build());
+
+    private final Setting<String> shellBlock = sgDig.add(new StringSetting.Builder()
+        .name("外壳方块")
+        .description("8.2p14 新增：道路外面一圈灯壳用什么方块，默认海晶灯；可改成别的可放置方块。")
+        .defaultValue("minecraft:sea_lantern")
+        .build());
+
+    private final Setting<Boolean> replaceShellSolid = sgDig.add(new BoolSetting.Builder()
+        .name("替换实心方块")
+        .description("默认关：外壳目标格若已有其他实心方块就跳过不挖不换。打开：必须替换，先自写挖掘清掉再空中放置成外壳方块；宝库/容器等保护方块仍不挖。")
+        .defaultValue(false)
         .build());
 
     private final Setting<Boolean> cleanAround = sgDig.add(new BoolSetting.Builder()
         .name("清理宝库周围")
         .description("每段挖到宝库后，把 26 邻格里的蜡烛、花盆、灯笼、铜格栅等全部挖掉；宝库本体和容器不动。")
-        .defaultValue(true)
-        .build());
-
-    private final Setting<Boolean> useBaritone = sgDig.add(new BoolSetting.Builder()
-        .name("用男中音施工")
-        .description("交给男中音 Builder 挖通道和铺地板；没有男中音时自动回退自写放置器。")
         .defaultValue(true)
         .build());
 
@@ -197,12 +204,12 @@ public class FOVaultCorridor extends Module {
 
     private final Setting<Double> reach = sgDig.add(new DoubleSetting.Builder()
         .name("可及距离")
-        .description("挖和放的最大距离，硬夹 4.5 格，超过服务端不认。")
+        .description("自写挖/空中放置的客户端手长闸门，默认4.5；实机若反作弊更严可往下调（最低1.5），硬上限4.5。")
         .defaultValue(4.5)
-        .min(3.0)
-        .max(5.0)
-        .sliderMin(3.0)
-        .sliderMax(5.0)
+        .min(1.5)
+        .max(4.5)
+        .sliderMin(1.5)
+        .sliderMax(4.5)
         .build());
 
     private final Setting<Integer> stuckTicks = sgDig.add(new IntSetting.Builder()
@@ -385,6 +392,9 @@ public class FOVaultCorridor extends Module {
      * 元素可能是 null（这一段规划失败），那时会退化成现场规划并置 planFrozen=false。
      */
     private final List<CorridorGeometry.Route> plannedRoutes = new ArrayList<>();
+    private List<CorridorGeometry.Face> shellPlanFaces;
+    private List<CorridorShellPlanner.FaceTargets> shellPlan = List.of();
+    private final List<double[]> previewShell = new ArrayList<>();
     /** 图纸第一段的起点（预演时定死，施工沿用）。 */
     private BlockPos planAnchor;
     private boolean planFrozen;
@@ -602,6 +612,7 @@ public class FOVaultCorridor extends Module {
         targetNode = null;
         routeDimension = null;
         previewFloors.clear();
+        previewShell.clear();
         previewTunnels.clear();
         previewKeys.clear();
         dockingStationKeys.clear();
@@ -2036,14 +2047,13 @@ public class FOVaultCorridor extends Module {
         planFrozen = true;
         renderReady = true;
         previewFloors.clear();
+        previewShell.clear();
         previewTunnels.clear();
         previewKeys.clear();
         int totalFaces = 0;
         for (CorridorGeometry.Route r : plannedRoutes) {
             totalFaces += r.faces().size();
-            for (CorridorGeometry.Face face : r.faces()) {
-                addFaceBoxes(face);
-            }
+            addRouteBoxes(r);
         }
         plannedFloorCount = totalFaces * 3;
         startedOnce = cp.startedOnce();
@@ -2107,6 +2117,7 @@ public class FOVaultCorridor extends Module {
     /** 用给定的起点锚点算全局图纸并画预演（不再依赖当前区块是否加载）。 */
     private void buildManualPreview(BlockPos anchor) {
         previewFloors.clear();
+        previewShell.clear();
         previewTunnels.clear();
         previewKeys.clear();
         plannedRoutes.clear();
@@ -2122,12 +2133,7 @@ public class FOVaultCorridor extends Module {
         int totalFaces = plan.faceCount();
         int skipped = plan.skipped();
         for (CorridorGeometry.Route r : plan.routes()) {
-            if (r == null) {
-                continue;
-            }
-            for (CorridorGeometry.Face face : r.faces()) {
-                addFaceBoxes(face);
-            }
+            addRouteBoxes(r);
         }
         if (totalFaces > 0) {
             int floorCount = totalFaces * 3;
@@ -2240,6 +2246,7 @@ public class FOVaultCorridor extends Module {
      */
     private void buildPreview() {
         previewFloors.clear();
+        previewShell.clear();
         previewTunnels.clear();
         previewKeys.clear();
         plannedRoutes.clear();
@@ -2263,12 +2270,7 @@ public class FOVaultCorridor extends Module {
         int totalFaces = plan.faceCount();
         int skipped = plan.skipped();
         for (CorridorGeometry.Route r : plan.routes()) {
-            if (r == null) {
-                continue;
-            }
-            for (CorridorGeometry.Face face : r.faces()) {
-                addFaceBoxes(face);
-            }
+            addRouteBoxes(r);
         }
 
         if (totalFaces > 0) {
@@ -2300,6 +2302,30 @@ public class FOVaultCorridor extends Module {
             return stand;
         }
         return mc.player == null ? null : mc.player.getBlockPos();
+    }
+
+    /** 当前路线逐面外壳目标（只算一次；faces 引用变化自动重算）。 */
+    private List<CorridorShellPlanner.Target> shellTargetsFor(int index) {
+        if (shellPlanFaces != faces) {
+            shellPlanFaces = faces;
+            shellPlan = CorridorShellPlanner.plan(faces);
+        }
+        if (index < 0 || index >= shellPlan.size()) return List.of();
+        return shellPlan.get(index).targets();
+    }
+
+    /** 预览加入整段路线的原地板/通道/外壳；外壳每格单独一个方框。 */
+    private void addRouteBoxes(CorridorGeometry.Route r) {
+        if (r == null) return;
+        for (CorridorGeometry.Face face : r.faces()) addFaceBoxes(face);
+        for (CorridorShellPlanner.FaceTargets ft : CorridorShellPlanner.plan(r.faces())) {
+            for (CorridorShellPlanner.Target t : ft.targets()) {
+                String key = "S" + t.x() + "," + t.y() + "," + t.z();
+                if (previewKeys.add(key)) {
+                    previewShell.add(new double[]{t.x(), t.y(), t.z(), t.x() + 1, t.y() + 1, t.z() + 1});
+                }
+            }
+        }
     }
 
     /** 画一个面：方框来自 {@link VaultPreviewLogic#faceBoxes}，和 Builder 要挖的格同一套。 */
@@ -2385,7 +2411,7 @@ public class FOVaultCorridor extends Module {
             return;
         }
         if (!PathManagers.get().isAvailable()) {
-            pauseManual("没有检测到男中音，去起点需要挖掘/垫脚寻路");
+            pauseManual("没有检测到男中音，走到起点需要纯走路寻路");
             return;
         }
         CorridorNetwork.Node root = nodes.get(rootIndex);
@@ -2401,15 +2427,16 @@ public class FOVaultCorridor extends Module {
             beginEdge();
             return;
         }
-        PathManagers.get().beginTunnelTravel();
-        tunnelTravel = true;
+        // 8.2p14：男中音只负责走路，不再允许它挖掘/放置/垫脚。
+        PathManagers.get().beginWalkOnly();
+        walkOnly = true;
         PathManagers.get().moveToNear(travelGoal, 2);
         stage = Stage.TRAVEL;
         if (debugMode.get()) {
-            debugInfo("男中音挖掘/垫脚前往起点附近 %d,%d,%d；没路会自己用海晶灯和默认方块垫。",
+            debugInfo("男中音只走路前往起点附近 %d,%d,%d；不调用它的挖掘/放置。",
                 travelGoal.getX(), travelGoal.getY(), travelGoal.getZ());
         } else {
-            notify("男中音出发前往起点附近；没路会自己用海晶灯和默认方块垫。");
+            notify("男中音只负责走路前往起点附近；不调用它的挖掘/放置。");
         }
     }
 
@@ -2499,8 +2526,9 @@ public class FOVaultCorridor extends Module {
             pauseManual("没有检测到男中音，走到起点也需要它");
             return false;
         }
-        PathManagers.get().beginTunnelTravel();
-        tunnelTravel = true;
+        // 8.2p14：段间转场也只走路；不再让男中音开路、挖装饰或垫脚。
+        PathManagers.get().beginWalkOnly();
+        walkOnly = true;
         PathManagers.get().moveToPrecise(goal);
         return true;
     }
@@ -2658,30 +2686,8 @@ public class FOVaultCorridor extends Module {
             stage = Stage.WAIT_CHUNK;
             return;
         }
-        if (useBaritone.get()) {
-            PathManagers.get().beginTunnelTravel();
-            IPathManager.BuildOutcome outcome =
-                PathManagers.get().buildFace(face, options().floorBlockId());
-            if (outcome == IPathManager.BuildOutcome.STARTED) {
-                buildTicks = 0;
-                stage = Stage.BUILD;
-                debugInfo("男中音施工：第 %d/%d 面 (%d,%d,%d)，交给 Builder 挖和铺。",
-                    faceIndex + 1, faces.size(), face.plane(), face.footY(), face.center());
-                return;
-            }
-            PathManagers.get().endTunnelTravel();
-            if (outcome == IPathManager.BuildOutcome.NOTHING_TO_DO) {
-                // Builder 会跳过受保护方块；没有可下发的目标不等于这一面真的合格。
-                // 必须按面完成标准回读：原本就挖好/铺好的才前进，被其他宝库、容器等挡住的走重试并暂停。
-                if (faceComplete(face)) {
-                    completeFace();
-                } else {
-                    retryFace("男中音没有可施工的目标，但这一面被保护方块挡住或尚未完成");
-                }
-                return;
-            }
-        }
-        digger.start(face, options());
+        // 8.2p14：施工始终走自写挖掘/空中放置；Baritone 只用于走路。
+        digger.start(face, options(), shellTargetsFor(faceIndex));
         stage = Stage.DIG;
     }
 
@@ -2719,7 +2725,9 @@ public class FOVaultCorridor extends Module {
         cells.addAll(CorridorGeometry.faceBlocks(face));
         cells.addAll(CorridorGeometry.stepHeadroomBlocks(face));
         cells.addAll(CorridorGeometry.floorBlocks(face));
-        cells.addAll(CorridorGeometry.backRowBlocks(face));
+        for (CorridorShellPlanner.Target t : shellTargetsFor(faceIndex)) {
+            cells.add(new int[]{t.x(), t.y(), t.z()});
+        }
         for (int[] b : cells) {
             if (!mc.world.getChunkManager().isChunkLoaded(b[0] >> 4, b[2] >> 4)) {
                 return false;
@@ -3008,17 +3016,19 @@ public class FOVaultCorridor extends Module {
                 return "缺地板 " + pos.toShortString();
             }
         }
-        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
-            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) {
-                if (!allowedTargetCell(face, pos)) {
-                    return "背排支撑被保护方块挡住 " + pos.toShortString() + " " + blockId(pos);
+        for (CorridorShellPlanner.Target t : shellTargetsFor(faceIndex)) {
+            BlockPos pos = new BlockPos(t.x(), t.y(), t.z());
+            BlockState st = mc.world.getBlockState(pos);
+            if (Registries.BLOCK.getId(st.getBlock()).toString().equals(shellBlock.get().trim())) continue;
+            if (isProtected(pos)) continue;
+            boolean empty = st.getCollisionShape(mc.world, pos).isEmpty();
+            if (!st.isReplaceable() || !empty) {
+                if (replaceShellSolid.get() && !(st.getBlock() instanceof VaultBlock)) {
+                    return "外壳格待挖待换 " + pos.toShortString();
                 }
                 continue;
             }
-            if (!isPlacedFloor(pos)) {
-                return "缺背排支撑 " + pos.toShortString();
-            }
+            return "缺外壳 " + pos.toShortString();
         }
         return "格子已满足但仍判定未完成";
     }
@@ -3059,13 +3069,17 @@ public class FOVaultCorridor extends Module {
             }
             if (!isPlacedFloor(pos)) return false;
         }
-        for (int[] b : CorridorGeometry.backRowBlocks(face)) {
-            BlockPos pos = new BlockPos(b[0], b[1], b[2]);
-            if (isProtected(pos)) {
-                if (!allowedTargetCell(face, pos)) return false;
+        for (CorridorShellPlanner.Target t : shellTargetsFor(faceIndex)) {
+            BlockPos pos = new BlockPos(t.x(), t.y(), t.z());
+            BlockState st = mc.world.getBlockState(pos);
+            if (Registries.BLOCK.getId(st.getBlock()).toString().equals(shellBlock.get().trim())) continue;
+            if (isProtected(pos)) continue;
+            boolean empty = st.getCollisionShape(mc.world, pos).isEmpty();
+            if (!st.isReplaceable() || !empty) {
+                if (replaceShellSolid.get() && !(st.getBlock() instanceof VaultBlock)) return false;
                 continue;
             }
-            if (!isPlacedFloor(pos)) return false;
+            return false;
         }
         return true;
     }
@@ -3255,7 +3269,8 @@ public class FOVaultCorridor extends Module {
     private CorridorDigger.Options options() {
         return new CorridorDigger.Options(reach.get(), pickPercent.get(), stuckTicks.get(),
             autoWalk.get(), stepMode.get(), floorBlock.get(), minFloor.get(), vaultKeys(),
-            targetNode != null && targetNode.isVault() ? targetNode : null);
+            targetNode != null && targetNode.isVault() ? targetNode : null,
+            shellBlock.get().trim(), replaceShellSolid.get());
     }
 
     private Set<Long> vaultKeys() {
@@ -3479,7 +3494,25 @@ public class FOVaultCorridor extends Module {
         }
         if (renderRoute.get()) {
             renderPreviewTunnels(event);
+            renderPreviewShell(event);
             renderManualAnchors(event);
+        }
+    }
+
+    /** 外壳目标预览：默认跳过的实心格不画，已完成的不画，其余用琥珀色小方框。 */
+    private void renderPreviewShell(Render3DEvent event) {
+        if (mc.world == null) return;
+        SettingColor color = new SettingColor(251, 191, 36, 220);
+        for (double[] box : previewShell) {
+            BlockPos pos = new BlockPos((int) box[0], (int) box[1], (int) box[2]);
+            BlockState st = mc.world.getBlockState(pos);
+            if (Registries.BLOCK.getId(st.getBlock()).toString().equals(shellBlock.get().trim())) continue;
+            boolean collisionEmpty = st.getCollisionShape(mc.world, pos).isEmpty();
+            if (!st.isReplaceable() || !collisionEmpty) {
+                if (!replaceShellSolid.get() || isProtected(pos)) continue;
+            }
+            event.renderer.box(pos.getX(), pos.getY(), pos.getZ(), pos.getX() + 1, pos.getY() + 1, pos.getZ() + 1,
+                color, color, ShapeMode.Lines, 0);
         }
     }
 
