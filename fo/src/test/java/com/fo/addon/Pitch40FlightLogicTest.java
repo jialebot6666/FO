@@ -1,34 +1,15 @@
 package com.fo.addon;
 
 import com.fo.addon.utils.Pitch40FlightLogic;
+import com.fo.addon.utils.Pitch40FlightLogic.ClimbTracker;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** FO Pitch40 修复版 · 纯逻辑。 */
+/** FO Pitch40 修复版 · 纯逻辑（7.6p3 按 1.21.11 Meteor Pitch40 锯齿循环重写后的判据）。 */
 class Pitch40FlightLogicTest {
-
-    // ---- 抬头/低头滞回 ----
-
-    @Test
-    void stopsClimbingAtUpperBound() {
-        assertFalse(Pitch40FlightLogic.nextClimbing(300, 240, 300, true));
-        assertFalse(Pitch40FlightLogic.nextClimbing(305, 240, 300, true));
-    }
-
-    @Test
-    void startsClimbingAtLowerBound() {
-        assertTrue(Pitch40FlightLogic.nextClimbing(240, 240, 300, false));
-        assertTrue(Pitch40FlightLogic.nextClimbing(200, 240, 300, false));
-    }
-
-    @Test
-    void keepsPreviousStateInMiddle() {
-        assertTrue(Pitch40FlightLogic.nextClimbing(270, 240, 300, true));
-        assertFalse(Pitch40FlightLogic.nextClimbing(270, 240, 300, false));
-    }
 
     // ---- 边界数学 ----
 
@@ -56,129 +37,216 @@ class Pitch40FlightLogicTest {
     void lowerFollowsUpperAndGap() {
         double upper = Pitch40FlightLogic.upperFor(300);
         assertEquals(235.0, Pitch40FlightLogic.lowerFor(upper, 60), 1e-9);
-        // 间距填 0 也按 41 算，保证"离下界 40 格"的启动校验能过
+        // 间距填 0 也按 41 算，保证“离下界 40 格”的启动校验能过
         assertEquals(upper - 41.0, Pitch40FlightLogic.lowerFor(upper, 0), 1e-9);
     }
 
-    @Test
-    void nearUpperWindow() {
-        assertTrue(Pitch40FlightLogic.nearUpper(295, 295));
-        assertTrue(Pitch40FlightLogic.nearUpper(290, 295));
-        assertFalse(Pitch40FlightLogic.nearUpper(289.9, 295));
-    }
-
-    // ---- 补烟花 ----
+    // ---- 补烟花（必须真抬头） ----
 
     @Test
-    void boostsWhenClimbingAndFallingSlowly() {
-        assertTrue(Pitch40FlightLogic.shouldBoost(true, 280, 295, -0.06, -0.05, 0));
+    void boostsWhenClimbingLookingUpAndFallingSlowly() {
+        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.06, -30f, -0.05, 0));
     }
 
     @Test
-    void doesNotBoostWhileCoolingDown() {
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, 280, 295, -0.5, -0.05, 3));
+    void doesNotBoostWhileCooldown() {
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.5, -30f, -0.05, 3));
     }
 
     @Test
-    void doesNotBoostWhenDiving() {
-        assertFalse(Pitch40FlightLogic.shouldBoost(false, 280, 295, -0.5, -0.05, 0));
+    void doesNotBoostWhenNotClimbing() {
+        assertFalse(Pitch40FlightLogic.shouldBoost(false, true, 280, 295, -0.5, -30f, -0.05, 0));
+    }
+
+    @Test
+    void doesNotBoostWhenNotGliding() {
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, false, 280, 295, -0.5, -30f, -0.05, 0));
     }
 
     @Test
     void doesNotBoostAboveUpperBound() {
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, 296, 295, -0.5, -0.05, 0));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 295, 295, -0.5, -30f, -0.05, 0));
+    }
+
+    @Test
+    void doesNotBoostWhileStillFacingDown() {
+        // 新版 Meteor 跌到下界后要十几刻才把头转到 -54.77°，这期间放烟花等于沿视线往下推
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, 37.72f, -0.05, 0));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, 0f, -0.05, 0));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, -5f, -0.05, 0));
+    }
+
+    @Test
+    void boostPitchGateIsInclusive() {
+        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, Pitch40FlightLogic.BOOST_MAX_PITCH, -0.05, 0));
     }
 
     @Test
     void thresholdIsStrict() {
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, 280, 295, -0.05, -0.05, 0));
-        assertTrue(Pitch40FlightLogic.shouldBoost(true, 280, 295, -0.0501, -0.05, 0));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.05, -30f, -0.05, 0));
+        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.0501, -30f, -0.05, 0));
     }
 
     // ---- 掉界兜底 ----
 
     @Test
-    void resetsWhenFarBelowLowerBound() {
-        assertTrue(Pitch40FlightLogic.shouldResetFallback(225, 235));
-        assertFalse(Pitch40FlightLogic.shouldResetFallback(226, 235));
+    void resetsOnlyWhenFarBelowLowerBound() {
+        assertFalse(Pitch40FlightLogic.shouldResetFallback(236, 235));
+        assertFalse(Pitch40FlightLogic.shouldResetFallback(205.1, 235));
+        assertTrue(Pitch40FlightLogic.shouldResetFallback(205, 235));
+        assertTrue(Pitch40FlightLogic.shouldResetFallback(190, 235));
     }
 
-    // ---- 重连闸门 ----
+    // ---- 重连续飞闸门 ----
 
     @Test
-    void resumesOnlyWhenAllGatesPass() {
-        assertTrue(Pitch40FlightLogic.mayResume(true, true, false, false, false, true, true));
-        assertFalse(Pitch40FlightLogic.mayResume(false, true, false, false, false, true, true));
-        assertFalse(Pitch40FlightLogic.mayResume(true, false, false, false, false, true, true));
-        assertFalse(Pitch40FlightLogic.mayResume(true, true, true, false, false, true, true));
-        assertFalse(Pitch40FlightLogic.mayResume(true, true, false, true, false, true, true));
-        assertFalse(Pitch40FlightLogic.mayResume(true, true, false, false, true, true, true));
-        assertFalse(Pitch40FlightLogic.mayResume(true, true, false, false, false, false, true));
-        assertFalse(Pitch40FlightLogic.mayResume(true, true, false, false, false, true, false));
+    void resumeGateRequiresOutOfQueueSurvival() {
+        assertTrue(Pitch40FlightLogic.resumeGate(true, false, false, false));
+        assertFalse(Pitch40FlightLogic.resumeGate(false, false, false, false));
+        assertFalse(Pitch40FlightLogic.resumeGate(true, true, false, false));
+        assertFalse(Pitch40FlightLogic.resumeGate(true, false, true, false));
+        assertFalse(Pitch40FlightLogic.resumeGate(true, false, false, true));
     }
 
-    // ---- 顶点判定 ----
+    // ---- 爬升阶段跟踪 ----
 
     @Test
-    void apexNeedsThreeFlatTicks() {
-        Pitch40FlightLogic.ApexTracker tracker = new Pitch40FlightLogic.ApexTracker();
+    void climbStartsOnlyAtOrBelowLower() {
+        ClimbTracker t = new ClimbTracker();
+        assertFalse(t.tick(240, 235));
+        assertFalse(t.isClimbing());
+        assertFalse(t.tick(235, 235));
+        assertTrue(t.isClimbing());
+        assertFalse(t.isArmed());
+    }
 
-        // 贴近上界开始跟踪
-        assertFalse(tracker.tick(true, 290, 295, 3));
-        assertTrue(tracker.tracking());
+    @Test
+    void initialDipDoesNotCountAsApex() {
+        // 到 lower 后俯仰角还在从 +37.72 往 -54.77 转，惯性会让高度继续掉十几格
+        ClimbTracker t = new ClimbTracker();
+        t.tick(235, 235);
+        for (int i = 0; i < 40; i++) {
+            assertFalse(t.tick(235 - i * 0.5, 235));
+        }
+        assertFalse(t.isArmed());
+    }
+
+    @Test
+    void armsOnlyAfterRisingFromPhaseLow() {
+        ClimbTracker t = new ClimbTracker();
+        t.tick(235, 235);
+        t.tick(230, 235);
+        t.tick(228, 235); // 阶段低点
+        assertEquals(228.0, t.lowY(), 1e-9);
+        assertFalse(t.tick(228.4, 235));
+        assertFalse(t.isArmed());
+        assertFalse(t.tick(228.5, 235)); // 武装这一刻还不算到顶
+        assertTrue(t.isArmed());
+        assertEquals(228.5, t.maxY(), 1e-9);
+    }
+
+    @Test
+    void apexNeedsThreeTicksWithoutNewHigh() {
+        ClimbTracker t = new ClimbTracker();
+        t.tick(235, 235);
+        t.tick(230, 235);
+        t.tick(231, 235); // 武装 maxY=231
+        assertTrue(t.isArmed());
 
         // 还在往上爬：不判到顶
-        assertFalse(tracker.tick(true, 292, 295, 3));
-        assertFalse(tracker.tick(true, 294, 295, 3));
+        assertFalse(t.tick(233, 235));
+        assertFalse(t.tick(235, 235));
 
         // 第一、二刻持平不算
-        assertFalse(tracker.tick(true, 294, 295, 3));
-        assertFalse(tracker.tick(true, 294, 295, 3));
+        assertFalse(t.tick(235, 235));
+        assertFalse(t.tick(235, 235));
 
         // 第三刻持平 → 到顶
-        assertTrue(tracker.tick(true, 294, 295, 3));
-        assertFalse(tracker.tracking());
+        assertTrue(t.tick(235, 235));
     }
 
     @Test
-    void apexIgnoresMidBandStall() {
-        Pitch40FlightLogic.ApexTracker tracker = new Pitch40FlightLogic.ApexTracker();
-        // 离上界还差很远，就算一直不动也不认到顶，避免把高度带往下带
+    void newHighResetsApexCountdown() {
+        ClimbTracker t = new ClimbTracker();
+        t.tick(235, 235);
+        t.tick(230, 235);
+        t.tick(231, 235);
+        assertFalse(t.tick(231.5, 235));
+        assertFalse(t.tick(231.5, 235));
+        // 补一发烟花又创新高，计数清零
+        assertFalse(t.tick(236, 295));
+        assertFalse(t.tick(236, 295));
+        assertFalse(t.tick(236, 295));
+        assertTrue(t.tick(236, 295));
+    }
+
+    @Test
+    void tinyJitterBelowEpsilonDoesNotCountAsNewHigh() {
+        ClimbTracker t = new ClimbTracker();
+        t.tick(235, 235);
+        t.tick(230, 235);
+        t.tick(231, 235);
+        assertFalse(t.tick(231 + Pitch40FlightLogic.NEW_HIGH_EPS * 0.5, 235));
+        assertFalse(t.tick(231 + Pitch40FlightLogic.NEW_HIGH_EPS * 0.5, 235));
+        assertTrue(t.tick(231 + Pitch40FlightLogic.NEW_HIGH_EPS * 0.5, 235));
+    }
+
+    @Test
+    void afterApexNoClimbUntilBackToLower() {
+        ClimbTracker t = new ClimbTracker();
+        t.tick(235, 235);
+        t.tick(230, 235);
+        t.tick(231, 235);
+        t.tick(240, 235); // 新高
+        t.tick(240, 235); // 第 1 刻没新高
+        t.tick(240, 235); // 第 2 刻没新高
+        assertTrue(t.tick(240, 235)); // 第 3 刻 → 到顶
+        t.finishClimb();
+        assertFalse(t.isClimbing());
+
+        // 俯冲段再怎么掉也不进爬升，直到跌回下界
+        assertFalse(t.tick(236, 235));
+        assertFalse(t.tick(235.1, 235));
+        assertFalse(t.isClimbing());
+        assertFalse(t.tick(235, 235));
+        assertTrue(t.isClimbing());
+    }
+
+    @Test
+    void fallbackBeginClimbReArmsFromNewLow() {
+        ClimbTracker t = new ClimbTracker();
+        t.tick(235, 235);
+        t.tick(230, 235);
+        t.tick(231, 235);
+        assertTrue(t.isArmed());
+
+        // 兜底：就地在当前高度重开一轮
+        t.beginClimb(200);
+        assertTrue(t.isClimbing());
+        assertFalse(t.isArmed());
+        assertEquals(200.0, t.lowY(), 1e-9);
+
+        // 还在往下掉：不武装、不判到顶
         for (int i = 0; i < 10; i++) {
-            assertFalse(tracker.tick(true, 250, 295, 3));
+            assertFalse(t.tick(199 - i * 0.5, 160));
         }
-        assertFalse(tracker.tracking());
+        assertFalse(t.isArmed());
+
+        // 回升 0.5 格才武装
+        assertFalse(t.tick(194.5, 160));
+        assertFalse(t.tick(195.0, 160));
+        assertTrue(t.isArmed());
     }
 
     @Test
-    void apexRestartsWhenStateLeavesClimb() {
-        Pitch40FlightLogic.ApexTracker tracker = new Pitch40FlightLogic.ApexTracker();
-        tracker.tick(true, 292, 295, 3);
-        assertTrue(tracker.tracking());
-
-        // 转俯冲：跟踪器清零
-        assertFalse(tracker.tick(false, 290, 295, 3));
-        assertFalse(tracker.tracking());
-
-        // 重新抬头，要重新数三刻
-        assertFalse(tracker.tick(true, 290, 295, 3));
-        assertFalse(tracker.tick(true, 291, 295, 3));
-        assertFalse(tracker.tick(true, 291, 295, 3));
-        assertFalse(tracker.tick(true, 291, 295, 3));
-        assertTrue(tracker.tick(true, 291, 295, 3));
-    }
-
-    @Test
-    void fireworkBoostRestartsApexCountdown() {
-        Pitch40FlightLogic.ApexTracker tracker = new Pitch40FlightLogic.ApexTracker();
-        tracker.tick(true, 290, 295, 3);
-        tracker.tick(true, 290, 295, 3);
-        tracker.tick(true, 290, 295, 3);
-
-        // 补一发烟花之后又创新高，计数清零
-        assertFalse(tracker.tick(true, 296, 295, 3));
-        assertFalse(tracker.tick(true, 296, 295, 3));
-        assertFalse(tracker.tick(true, 296, 295, 3));
-        assertTrue(tracker.tick(true, 296, 295, 3));
+    void resetClearsEverything() {
+        ClimbTracker t = new ClimbTracker();
+        t.tick(235, 235);
+        t.tick(230, 235);
+        t.tick(231, 235);
+        assertTrue(t.isArmed());
+        t.reset();
+        assertFalse(t.isClimbing());
+        assertFalse(t.isArmed());
     }
 }

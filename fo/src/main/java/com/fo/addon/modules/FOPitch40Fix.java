@@ -20,13 +20,16 @@ import net.minecraft.item.Items;
 import net.minecraft.util.Hand;
 
 /**
- * FO Pitch40 修复版。
+ * FO Pitch40 修复版（7.6p3 重写判定，修 7.6p2 的一堆逻辑 bug）。
  *
- * <p>把 jefff 的 {@code Pitch40Util} 全量搬过来：强制 Meteor 鞘翅飞行切到 Pitch40、排队/掉线后自动续飞、
- * 到顶自动抬边界、掉速自动补烟花。区别只有一处——判定不再看 {@code pitch == -40}
- * （2025-04 起 Meteor 改成浮点步进，这个等值永远不成立），改用高度滞回 + "连续 3 刻没创新高"。
+ * <p>把 jefff 的 {@code Pitch40Util} 搬过来：强制 Meteor 鞘翅飞行切 Pitch40、滑翔中自动接管、
+ * 掉线/排队后自动续飞、到顶自动抬边界、掉速自动补烟花。
  *
- * <p>本模块只做"巡航保姆"，不自己设俯仰角，飞行手感完全由 Meteor 的 Pitch40 模式负责。
+ * <p>7.6p2 的错在于把新版 Meteor 的 Pitch40 当成老版来判：
+ * 1.21.11 的 Pitch40 是锯齿循环——到 &lt;= 下界后以 5.45°/刻 抬头，到 -54.77° 立刻翻回 0.90°/刻
+ * 慢扫回 +37.72°，之后不再抬头直到再跌到下界；上界只在刚抬头那十几刻里有效。
+ * 所以“y 越过上界才结束爬升”的写法会让到顶判定永不触发，兜底分支还会把边界越带越低；
+ * 补烟花如果不看实际俯仰角，在抬头过渡期（脸还朝下 37°）放火箭会把人越推越低。详见 {@link Pitch40FlightLogic}。
  */
 public class FOPitch40Fix extends Module {
 
@@ -34,22 +37,22 @@ public class FOPitch40Fix extends Module {
 
     private final Setting<Boolean> autoBounds = sgGeneral.add(new BoolSetting.Builder()
         .name("自动调整边界")
-        .description("飞到顶点就把上下界重新设到你当前高度，让高度带一段段往上抬。")
+        .description("飞到顶点就把上下界重设到当前高度附近，让高度带一轮一轮往上抬。")
         .defaultValue(true)
         .build());
 
     private final Setting<Double> boundGap = sgGeneral.add(new DoubleSetting.Builder()
         .name("边界间距")
-        .description("上下界相差多少格。低于 41 会被按 41 算（Meteor 要求离下界至少 40 格）。")
+        .description("上下界差多少格，也就是每轮俯冲多深。建议 41~60：新版 Meteor 的抬头周期有限，填太大每轮爬不回来反而越飞越低。")
         .defaultValue(60)
         .min(41).max(200)
-        .sliderMin(41).sliderMax(120)
+        .sliderMin(41).sliderMax(100)
         .visible(autoBounds::get)
         .build());
 
     private final Setting<Boolean> autoFirework = sgGeneral.add(new BoolSetting.Builder()
         .name("自动补烟花")
-        .description("抬头爬升时竖直速度掉下去就自动放一发火箭，把高度顶上去。")
+        .description("爬升阶段、真正抬头、速度掉下去时自动放一发火箭把高度顶上去。")
         .defaultValue(true)
         .build());
 
@@ -73,7 +76,7 @@ public class FOPitch40Fix extends Module {
 
     private final Setting<Boolean> resumeOnReconnect = sgGeneral.add(new BoolSetting.Builder()
         .name("重连自动续飞")
-        .description("排队或掉线回来自动把鞘翅飞行重新打开，并重设一次边界。")
+        .description("掉线或退世界后重新进来、并且已经离开排队时，重设边界并恢复鞘翅飞行。")
         .defaultValue(true)
         .build());
 
@@ -84,14 +87,14 @@ public class FOPitch40Fix extends Module {
         .build());
 
     private final Setting<Boolean> autoStartFly = sgGeneral.add(new BoolSetting.Builder()
-        .name("启动时自动开鞘翅飞行")
-        .description("打开本模块就顺手把 Meteor 的鞘翅飞行打开。")
+        .name("滑翔时自动接管鞘翅飞行")
+        .description("检测到你在滑翔（已经展开鞘翅）时，自动打开鞘翅飞行并切到 Pitch40。站在地面不动不会碰你的视角。")
         .defaultValue(true)
         .build());
 
     private final Setting<Boolean> debug = sgGeneral.add(new BoolSetting.Builder()
         .name("调试信息")
-        .description("在聊天栏打印边界重设与阶段切换。")
+        .description("在聊天栏打印边界重设、阶段切换与补烟花。")
         .defaultValue(false)
         .build());
 
@@ -102,16 +105,21 @@ public class FOPitch40Fix extends Module {
     private double oldUpperBounds;
     private double oldLowerBounds;
 
+    /** 鞘翅飞行是不是咱们替用户打开的（退出时只关咱们自己开的）。 */
     private boolean weEnabledElytra;
+    /** 是否已做过进入世界后的初始化（模块可能在主菜单就被点开）。 */
+    private boolean initialized;
     private boolean boundsReady;
-    private boolean prevClimbing;
-    private boolean wasFlying;
     private boolean modeWarned;
+    /** 掉线/退世界后待续飞。 */
+    private boolean pendingResume;
+    /** 本次滑翔是否已经自动接管过（用户手动关掉鞘翅飞行后不再立刻强行打开）。 */
+    private boolean engagedThisFlight;
 
     private int fireworkCooldown;
     private int noticeCooldown;
 
-    private final Pitch40FlightLogic.ApexTracker apex = new Pitch40FlightLogic.ApexTracker();
+    private final Pitch40FlightLogic.ClimbTracker climb = new Pitch40FlightLogic.ClimbTracker();
 
     public FOPitch40Fix() {
         super(AddonTemplate.CATEGORY, "FO Pitch40修复版",
@@ -137,42 +145,34 @@ public class FOPitch40Fix extends Module {
             return;
         }
 
-        apex.reset();
-        prevClimbing = false;
+        weEnabledElytra = false;
+        initialized = false;
+        boundsReady = false;
         modeWarned = false;
+        pendingResume = false;
+        engagedThisFlight = false;
         fireworkCooldown = 0;
         noticeCooldown = 0;
-        boundsReady = false;
-        weEnabledElytra = false;
+        climb.reset();
 
-        // 先设边界再切模式：Pitch40 的 onActivate 会校验"高于上界、离下界 40+"，顺序反了会被它自己关掉。
-        if (mc.player != null) {
-            resetBounds(mc.player.getY());
-            boundsReady = true;
+        if (mc.player != null && mc.world != null) {
+            initInWorld();
         }
-        elytraFly.flightMode.set(ElytraFlightModes.Pitch40);
-
-        if (autoStartFly.get() && !elytraFly.isActive()) {
-            elytraFly.enable();
-            weEnabledElytra = true;
-        }
-
-        wasFlying = elytraFly.isActive();
-        info("已接管鞘翅飞行：Pitch40 模式，上界 %.0f / 下界 %.0f。",
-            elytraFly.pitch40upperBounds.get(), elytraFly.pitch40lowerBounds.get());
     }
 
     @Override
     public void onDeactivate() {
-        apex.reset();
-        prevClimbing = false;
+        climb.reset();
+        pendingResume = false;
+        engagedThisFlight = false;
+        initialized = false;
         boundsReady = false;
         modeWarned = false;
 
         if (elytraFly == null) return;
 
         try {
-            // 先还原模式，再还边界，最后才关我们自己开的鞘翅飞行——顺序反了会把别人的设置写回去。
+            // 先还原模式，再还边界，最后才关咱们自己开的鞘翅飞行。
             if (oldMode != null) elytraFly.flightMode.set(oldMode);
             elytraFly.pitch40upperBounds.set(oldUpperBounds);
             elytraFly.pitch40lowerBounds.set(oldLowerBounds);
@@ -186,23 +186,67 @@ public class FOPitch40Fix extends Module {
         weEnabledElytra = false;
     }
 
+    /** 模块在主菜单被点开时不会有 onActivate 的世界环境，等真正进了世界再初始化。 */
+    private void initInWorld() {
+        initialized = true;
+        boundsReady = false;
+        climb.reset();
+        if (autoStartFly.get() && mc.player.isGliding()) {
+            engage("【P40】检测到正在滑翔，自动接管鞘翅飞行");
+        } else {
+            info("【P40】已开启：戴上鞘翅起跳滑翔后自动接管（现在没在滑翔，不会动你的视角）。");
+        }
+    }
+
+    /** 接管：按当前高度摆好边界 → 切 Pitch40 → 需要时打开鞘翅飞行。 */
+    private void engage(String why) {
+        boolean wasActive = elytraFly.isActive();
+        resetBounds(mc.player.getY());
+        boundsReady = true;
+        climb.reset();
+        if (elytraFly.flightMode.get() != ElytraFlightModes.Pitch40) {
+            elytraFly.flightMode.set(ElytraFlightModes.Pitch40);
+        }
+        if (!wasActive) {
+            elytraFly.enable();
+            weEnabledElytra = true;
+        }
+        engagedThisFlight = true;
+        info("%s：Pitch40 模式，上界 %.0f / 下界 %.0f。", why,
+            elytraFly.pitch40upperBounds.get(), elytraFly.pitch40lowerBounds.get());
+    }
+
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (fireworkCooldown > 0) fireworkCooldown--;
         if (noticeCooldown > 0) noticeCooldown--;
 
         if (mc.player == null || mc.world == null) {
-            wasFlying = elytraFly != null && elytraFly.isActive();
+            // 掉线/退世界：记下待续飞，回世界后再处理
+            if (initialized && elytraFly != null && (elytraFly.isActive() || weEnabledElytra)) {
+                pendingResume = resumeOnReconnect.get();
+            }
+            climb.reset();
             return;
         }
         if (elytraFly == null) return;
+        if (!initialized) initInWorld();
+
+        if (pendingResume && !tryResume()) return;
 
         if (!elytraFly.isActive()) {
-            handleResume();
+            climb.reset();
+            if (!mc.player.isGliding()) {
+                engagedThisFlight = false;
+                return;
+            }
+            if (autoStartFly.get() && !engagedThisFlight) {
+                engage("【P40】检测到正在滑翔，自动接管鞘翅飞行");
+            }
             return;
         }
 
-        wasFlying = true;
+        if (mc.player.isGliding()) engagedThisFlight = true;
 
         if (!boundsReady) {
             if (!mc.player.isGliding()) return;
@@ -215,63 +259,75 @@ public class FOPitch40Fix extends Module {
                 warning("鞘翅飞行已被切成别的模式，本模块暂停干预（切回 Pitch40 自动继续）。");
                 modeWarned = true;
             }
+            climb.reset();
             return;
         }
         modeWarned = false;
 
+        double y = mc.player.getY();
         double upper = elytraFly.pitch40upperBounds.get();
         double lower = elytraFly.pitch40lowerBounds.get();
-        double y = mc.player.getY();
-        boolean climbing = Pitch40FlightLogic.nextClimbing(y, lower, upper, prevClimbing);
 
+        // 1) 爬升阶段推进 + 到顶判定
+        if (climb.tick(y, lower)) {
+            if (autoBounds.get()) {
+                resetBounds(y);
+                if (debug.get()) info("【P40】到顶，边界抬到 Y=%.0f 附近。", y);
+            }
+            climb.finishClimb();
+            return;
+        }
+
+        // 2) 兜底：爬升阶段还跌破下界 30 格（没烟花/被卡住）→ 就地重设一轮，别让高度带往下滑
+        if (autoBounds.get() && climb.isClimbing() && Pitch40FlightLogic.shouldResetFallback(y, lower)) {
+            resetBounds(y);
+            climb.beginClimb(y);
+            if (debug.get()) info("【P40】跌破下界太多，边界就地重设到 Y=%.0f。", y);
+        }
+
+        // 3) 补烟花：爬升阶段 + 抬头够陡 + 掉速 + 冷却到点
         if (autoFirework.get()
-            && Pitch40FlightLogic.shouldBoost(climbing, y, upper, mc.player.getVelocity().y,
-                velocityThreshold.get(), fireworkCooldown)) {
+            && Pitch40FlightLogic.shouldBoost(climb.isClimbing(), mc.player.isGliding(), y, upper,
+                mc.player.getVelocity().y, mc.player.getPitch(), velocityThreshold.get(), fireworkCooldown)) {
             if (tryUseFirework()) {
                 fireworkCooldown = fireworkCooldownTicks.get();
                 if (debug.get()) {
-                    info("【P40】补烟花：Y=%.0f 上界=%.0f vy=%.2f", y, upper, mc.player.getVelocity().y);
+                    info("【P40】补烟花：Y=%.0f vy=%.2f pitch=%.0f", y, mc.player.getVelocity().y, mc.player.getPitch());
                 }
             } else {
                 fireworkCooldown = 20;
             }
         }
-
-        if (autoBounds.get()) {
-            if (Pitch40FlightLogic.shouldResetFallback(y, lower)) {
-                resetBounds(y);
-                climbing = Pitch40FlightLogic.nextClimbing(y, elytraFly.pitch40lowerBounds.get(),
-                    elytraFly.pitch40upperBounds.get(), climbing);
-            } else if (apex.tick(climbing, y, upper, Pitch40FlightLogic.APEX_SETTLE_TICKS)) {
-                resetBounds(y);
-                climbing = false;
-                if (debug.get()) info("【P40】到顶，边界抬到 Y=%.0f 附近。", y);
-            }
-        } else {
-            apex.reset();
-        }
-
-        prevClimbing = climbing;
     }
 
-    /** 排队/掉线恢复：只在真的在飞过、且槽里有鞘翅时动手，创造和旁观一律不碰。 */
-    private void handleResume() {
-        if (!resumeOnReconnect.get()) return;
+    /**
+     * 掉线重进 / 排队结束后的恢复。返回 false 表示还没到时候（还在排队、创造、死亡等），继续等。
+     */
+    private boolean tryResume() {
+        if (!pendingResume) return true;
+        if (!Pitch40FlightLogic.resumeGate(mc.player.isAlive(), mc.player.isCreative(),
+            mc.player.isSpectator(), mc.player.getAbilities().allowFlying)) {
+            return false;
+        }
+        pendingResume = false;
 
         boolean hasElytra = mc.player.getEquippedStack(EquipmentSlot.CHEST).getItem() == Items.ELYTRA;
-        boolean allowFlying = mc.player.getAbilities().allowFlying;
-
-        if (!Pitch40FlightLogic.mayResume(true, mc.player.isAlive(), mc.player.isCreative(),
-            mc.player.isSpectator(), allowFlying, hasElytra, wasFlying)) {
-            return;
+        if (!hasElytra) {
+            // 没穿鞘翅：放弃这次续飞；鞘翅飞行如果是咱们替用户开的，顺手关掉
+            if (weEnabledElytra && elytraFly.isActive()) elytraFly.disable();
+            return true;
         }
 
-        // 先按当前高度把边界摆好，再开模块，同样是为了过 Pitch40 的启动校验。
-        resetBounds(mc.player.getY());
-        boundsReady = true;
-        elytraFly.enable();
-        weEnabledElytra = true;
-        info("【P40】检测到已进入世界，自动续飞。");
+        if (elytraFly.isActive()) {
+            resetBounds(mc.player.getY());
+            boundsReady = true;
+            climb.reset();
+            info("【P40】重连后已重设边界：上界 %.0f / 下界 %.0f。",
+                elytraFly.pitch40upperBounds.get(), elytraFly.pitch40lowerBounds.get());
+        } else {
+            engage("【P40】重连后自动续飞");
+        }
+        return true;
     }
 
     private void resetBounds(double y) {
@@ -283,7 +339,6 @@ public class FOPitch40Fix extends Module {
         } catch (Throwable ignored) {
             return;
         }
-        apex.reset();
         if (debug.get()) info("【P40】重设边界：上界 %.0f / 下界 %.0f", upper, lower);
     }
 
@@ -310,6 +365,7 @@ public class FOPitch40Fix extends Module {
 
         if (fw.isOffhand()) {
             mc.interactionManager.interactItem(mc.player, Hand.OFF_HAND);
+            mc.player.swingHand(Hand.OFF_HAND);
         } else {
             InvUtils.swap(fw.slot(), true);
             mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);

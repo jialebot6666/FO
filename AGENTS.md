@@ -4,7 +4,7 @@
 
 FO — Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**（MC 1.21.11，模块统一带 `FO ` 前缀、全汉化）。
 - 代码根：`fo/`（包 `com.fo.addon`）；`ref-src/` 是本机外部参考源码目录，被 `.gitignore` 排除、不入库
-- 当前版本：`mod-version = 7.6p2`（**测试版**，见 `fo/gradle/libs.versions.toml`），产物名 = `FO-7.6p2-1.21.11.jar`
+- 当前版本：`mod-version = 7.6p3`（**测试版**，见 `fo/gradle/libs.versions.toml`），产物名 = `FO-7.6p3-1.21.11.jar`
   （测试版在正式版号后加 `pN`，如 `6.7p37`，产物名 `FO-6.7p37-1.21.11.jar`；详见「命名规范」）
 - 现有模块（全部注册在 `AddonTemplate.onInitialize()`，统一放进 `Category("FO")`，按注册顺序）：
   1. FO 鞘翅采集（`modules/ElytraCollector`）
@@ -28,7 +28,15 @@ FO — Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**（MC 1.2
   19. FO 紫颂果农场打印机（`modules/FOChorusFarmPrinter` + `utils/ChorusPrintLock` / `ChorusPlantRule`，6.9p35 新增；7.1p3 收紧判定：**上方只认空气或水**，紫颂植株 / 紫颂花 / 草 / 雪 / 熔岩一律跳过，范围默认 **2** 格、每轮默认 **1** 朵——内置「位置锁」同一格种成功后锁 3 分钟（可调 0.5~30），锁没到期一律跳过，专治紫颂花被随机刻长成植株后又补种的浪费；不读投影，按「下方末地石 + 上方空气/水」扫描；「水中也种」可关；间隔 2 tick；「显示冷却位置」可把还在锁里的格子画框）
   20. FO 自动上矿车（`modules/FOAutoMinecart` + `utils/MinecartAimLogic`，6.9p37 新增：静默瞬转（只发 `LookAndOnGround`，客户端画面不动）→ 按「看向矿车中心」与碰撞箱求交拿命中点 → `interactEntityAtLocation`（带命中点，和手动右键同链路）；fuyi/Miku 那两版发的是无命中点的 `interactEntity`，3c3u 直接丢；距离按眼睛到碰撞箱 ≤ 2.5 格；失败回退普通交互；掉车延迟 5 tick 重上；兼容 Via 降版本到 1.20.6 及以下）
   21. FO 古城平飞航线（`modules/FOAncientFlightRoute`，7.6p1 新增：**航线录制 / 空域扫描 / 航线回放**三选一；录制把「松手即停」的手动飞行压成航点表（偏航/俯仰/停留刻/烟花），开箱时另记样本；回放逐段飞、到点松手、限速转向、卡住自停；扫描逐层统计空腔并列出幽匿尖啸体与传感器，供「离尖啸体 10 格以上」的航线安全判定用；只写朝向与按键，不反射其它模组）
-  22. FO Pitch40修复版（`modules/FOPitch40Fix` + `utils/Pitch40FlightLogic`，7.6p2 新增：jefff `Pitch40Util` 全量移植——强制 Meteor 鞘翅飞行切 Pitch40、排队/掉线自动续飞、到顶自动抬边界、掉速自动补烟花；**判据重写**，不再用 `pitch == -40`（新版 Meteor 是 37.72/-54.77 浮点步进，等值永不成立），改成高度滞回 + 连续 3 刻没创新高＝到顶）
+  22. FO Pitch40修复版（`modules/FOPitch40Fix` + `utils/Pitch40FlightLogic`，7.6p2 新增、7.6p3 重写判定：jefff `Pitch40Util` 全量移植——强制 Meteor 鞘翅飞行切 Pitch40、滑翔中自动接管、排队/掉线自动续飞、到顶自动抬边界、掉速自动补烟花；不用 `pitch == -40`，按 1.21.11 Meteor 的 Pitch40 锯齿循环改成「跌到下界进爬升 → 记阶段低点 → 回升 0.5 格武装 → 连续 3 刻没新高＝到顶」，补烟花要求实际俯仰角 ≤ -10° 才算抬头）
+- ✅ 7.6p3 已完成：**「FO Pitch40修复版」重写判定，修 7.6p2 的 bug**（用户反馈“全是bug”）。
+  - **Bug1**：`nextClimbing` 用「y 越过上界才结束爬升」的旧滞回，但 1.21.11 Meteor 的 Pitch40 是锯齿循环（跌到下界→5.45°/刻 抬头到 -54.77° 立刻翻回 0.90°/刻 慢扫回 +37.72°，上界只在刚抬头那十几刻有效）→ 到顶判定永不触发 / 俯冲段仍在补烟花。**修法**：`ClimbTracker` 状态机——`y<=下界` 进爬升，记阶段低点，回升 0.5 格才武装，之后连续 3 刻不创新高＝到顶。
+  - **Bug2**：补烟花不看实际俯仰角，抬头过渡期（脸还朝下 37.72°）就放火箭把人往下推。**修法**：`pitch <= -10°`（至少抬头）才补。
+  - **Bug3**：兜底下界只给 10 格、重设后状态还算成俯冲 → 越飞越低。**修法**：兜底阈值放大到 30 格，兜底后用 `beginClimb(当前高度)` 重开一轮。
+  - **Bug4**：`wasFlying` 永远 true，手动关掉鞘翅飞行会被瞬间强行重开。**修法**：拆成 `pendingResume`（只在玩家对象消失/掉线时置位）与 `engagedThisFlight`（本次滑翔已接管过不再强行开）。
+  - **Bug5**：模块一开就直接切 Pitch40 + 开鞘翅飞行，地面/主菜单会被锁视角。**修法**：只有 `isGliding()` 才 `engage()`，地面只待命；主菜单激活延迟到进世界再初始化。
+  - **Bug6**：副手放烟花补 `swingHand(OFF_HAND)`；`shouldBoost` 补 `isGliding`；ElytraFly 本来就是自己开的（active）不算 `weEnabledElytra`，退出不关别人的。
+  - **测试**：`Pitch40FlightLogicTest` 重写为 18 条；全仓 **703 测试全绿**；产物 `FO-7.6p3-1.21.11.jar`。
 - ✅ 7.6p2 已完成：**新增「FO Pitch40修复版」**（用户口径：把 jefff 的 Pitch40 全量搬过来，还要能自动抬边界、自动补烟花）。
   - **根因**：`Pitch40Util` 0.10.1 与 0.16.7 字节码逻辑完全一致（常量池都只有 `-40.0f`），但 2025-04 起 Meteor 把 Pitch40 从「int 角度钉死 -40」改成「浮点步进 37.72/-54.77 + 随机」，`getPitch() == -40` 永不成立 → 自动烟花、顶点抬界一起失效（1.21.1 老 Meteor 上正常，1.21.11 上失效，同一份代码）。
   - **判据**：抬头/低头用 Meteor 同款高度滞回（`nextClimbing`）；到顶用「贴上界 5 格内 + 连续 3 刻没创新高」，烟花爆炸的抖动不会误判；掉到下界 10 格以下兜底重设。
