@@ -233,19 +233,11 @@ public class CorridorGeometryTest {
     }
 
     @Test
-    void backRowSkipsPlayerCellOnlyOnUpStep() {
+    void upStepHasNoProtrudingBackRowWhileFlatAndDownKeepThree() {
         CorridorGeometry.Face up = new CorridorGeometry.Face(
             CorridorGeometry.Axis.X, 1, 10, 5, 65, 64);
         List<int[]> upBack = CorridorGeometry.backRowBlocks(up);
-        assertEquals(2, upBack.size(), "上台阶背排中列是玩家站位，必须跳过");
-        Set<String> upKeys = new HashSet<>();
-        for (int[] b : upBack) {
-            upKeys.add(b[0] + "," + b[1] + "," + b[2]);
-            assertEquals(9, b[0]);
-            assertEquals(64, b[1], "背排在新地板同一层（footY-1）");
-        }
-        assertFalse(upKeys.contains("9,64,5"), "玩家站位那一格不能当地板目标");
-        assertTrue(upKeys.contains("9,64,4") && upKeys.contains("9,64,6"), "两侧两格保留当侧向支撑");
+        assertTrue(upBack.isEmpty(), "8.2p12：上台阶不再生成旧站位背排，左右两格凸起必须消失");
 
         CorridorGeometry.Face flat = new CorridorGeometry.Face(
             CorridorGeometry.Axis.X, 1, 10, 5, 64, 64);
@@ -289,7 +281,7 @@ public class CorridorGeometryTest {
                     "连续行走时下一面的站高必须等于上一面脚高：" + face);
                 assertTrue(Math.abs(face.footY() - face.standY()) <= 1);
                 List<int[]> air = CorridorGeometry.faceBlocks(face);
-                assertEquals(6, air.size(), "每面必须 3 宽 2 高");
+                assertTrue(air.size() >= 6, "每面至少有基础 3 宽 2 高，转弯面再追加外侧拐角补格");
                 // 中列两格都是要挖开的空气（宝库右列除外），保证玩家能过
                 boolean centerLow = false;
                 boolean centerHigh = false;
@@ -299,7 +291,7 @@ public class CorridorGeometryTest {
                     if (lateral == face.center() && b[1] == face.footY() + 1) centerHigh = true;
                 }
                 assertTrue(centerLow && centerHigh, "中列两格都必须在通道里");
-                assertEquals(3, CorridorGeometry.floorBlocks(face).size(), "每面必须有 3 格地板");
+                assertTrue(CorridorGeometry.floorBlocks(face).size() >= 3, "每面至少 3 格主地板，转弯面可追加缺失地板块");
                 if (face.footY() != face.standY()) {
                     assertFalse(CorridorGeometry.stepHeadroomBlocks(face).isEmpty(),
                         "上下台阶面必须补头顶净空");
@@ -328,7 +320,7 @@ public class CorridorGeometryTest {
             old.startX(), old.startZ(), old.startY(), old.vaultX(), old.vaultY(), old.vaultZ());
         Set<Long> protectedVaults = Set.of(CorridorGeometry.vaultKey(55611, -19, 103052));
         CorridorGeometry.Route suffix = CorridorGeometry.planRoute(55612, -18, 103053, 55606, -18, 103052,
-            List.of(CorridorGeometry.footprint(prefix)), protectedVaults);
+            List.of(CorridorGeometry.footprint(prefix)), protectedVaults, prefix.lastFace());
         assertNotNull(suffix, "从已施工前沿应能绕过阻挡宝库");
         assertTrue(suffix.faces().size() > 6, "绕障尾段比原来直走6面更长");
         assertTrue(suffix.lastFace().hasVaultOnRight(55606, 103052));
@@ -337,16 +329,25 @@ public class CorridorGeometryTest {
         assertNotNull(repaired);
         assertEquals(old.faces().subList(0, 40), repaired.faces().subList(0, 40), "已施工前40面一格都不能改");
         assertEquals(40 + suffix.faces().size(), repaired.faces().size());
+        boolean vaultReusedOnlyAsCornerFloor = false;
         for (int i = 40; i < repaired.faces().size(); i++) {
             CorridorGeometry.Face face = repaired.faces().get(i);
             for (List<int[]> cells : List.of(CorridorGeometry.faceBlocks(face), CorridorGeometry.stepHeadroomBlocks(face),
-                CorridorGeometry.floorBlocks(face), CorridorGeometry.backRowBlocks(face))) {
+                CorridorGeometry.backRowBlocks(face))) {
                 for (int[] b : cells) {
                     assertFalse(b[0] == 55611 && b[1] == -19 && b[2] == 103052,
-                        "新尾段不能再碰阻挡宝库");
+                        "新尾段的空气/净空/背排不能把阻挡宝库当目标挖掉或替换");
+                }
+            }
+            for (int[] b : CorridorGeometry.floorBlocks(face)) {
+                if (b[0] == 55611 && b[1] == -19 && b[2] == 103052) {
+                    assertTrue(CorridorGeometry.isCornerFloorCell(face, b[0], b[1], b[2]),
+                        "阻挡宝库只能作为拐角外侧补地板位被原样保留，不能当主地板/背排替换");
+                    vaultReusedOnlyAsCornerFloor = true;
                 }
             }
         }
+        assertTrue(vaultReusedOnlyAsCornerFloor, "该现场里阻挡宝库正好位于拐角外侧地板位，应被保留作支撑");
         assertArrayEquals(originalExit, repaired.exitStand(), "新尾段出口必须是旧出口，后续段锚点才不变");
         assertEquals(old.vaultX(), repaired.vaultX());
         assertEquals(old.vaultY(), repaired.vaultY());

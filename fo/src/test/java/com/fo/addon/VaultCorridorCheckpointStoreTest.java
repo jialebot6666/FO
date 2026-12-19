@@ -24,6 +24,11 @@ public class VaultCorridorCheckpointStoreTest {
             first.exitStand()[2], 30, 64, 0);
         assertNotNull(first);
         assertNotNull(second);
+        // 实际冻结图纸来自 CorridorPlan：跨段边界若换向也会带拐角补格，读回重算必须一致。
+        List<CorridorGeometry.Route> expectedRoutes =
+            CorridorGeometry.attachCornersAcrossRoutes(List.of(first, second));
+        first = expectedRoutes.get(0);
+        second = expectedRoutes.get(1);
         List<Node> nodes = List.of(new Node(0, 64, 0), new Node(10, 64, 0), new Node(30, 64, 0));
         List<Step> steps = List.of(new Step(0, 1, -1), new Step(1, 2, -1));
         VaultCorridorCheckpointStore.Data data = new VaultCorridorCheckpointStore.Data(
@@ -83,5 +88,26 @@ public class VaultCorridorCheckpointStoreTest {
             + "\"rootMarked\":false,\"stepIndex\":0,\"faceIndex\":0,\"cleanedEdge\":false,\"routeActive\":false},"
             + "\"nodes\":[[0,64,0]],\"steps\":[[0,1,-1]],\"routes\":[]}";
         assertNull(VaultCorridorCheckpointStore.fromJson(bad));
+    }
+
+    @Test
+    void turnCornerFillSurvivesCheckpointRoundTrip() {
+        CorridorGeometry.Route turn = CorridorGeometry.planRoute(0, 64, 0, 6, 64, 4);
+        assertNotNull(turn);
+        CorridorGeometry.Face turnFace = turn.faces().get(3);
+        assertEquals(4, turnFace.corner().air().size(), "转弯面应有外侧两列 × 两层空气补格");
+        assertEquals(1, turnFace.corner().floor().size(), "转弯面应补 (-1,63,4) 地板");
+
+        VaultCorridorCheckpointStore.Data data = new VaultCorridorCheckpointStore.Data(
+            "mc.example|minecraft:overworld", 1L, "sig",
+            0, 64, 0, 0, 1,
+            List.of(new Node(0, 64, 0), new Node(6, 64, 4)),
+            List.of(new Step(0, 1, -1)),
+            List.of(turn), List.of(), false, false, 0, 0, false, false);
+        VaultCorridorCheckpointStore.Data parsed = VaultCorridorCheckpointStore.fromJson(
+            VaultCorridorCheckpointStore.toJson(data));
+        assertNotNull(parsed);
+        assertEquals(turn.faces(), parsed.routes().get(0).faces(), "读回后拐角补格必须原样恢复");
+        assertEquals(turnFace.corner(), parsed.routes().get(0).faces().get(3).corner());
     }
 }

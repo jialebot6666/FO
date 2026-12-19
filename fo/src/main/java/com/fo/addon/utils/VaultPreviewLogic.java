@@ -39,13 +39,20 @@ public final class VaultPreviewLogic {
         out.add(new Box(x1, face.footY() - 1, z1, x2, face.footY(), z2, true));
         out.add(new Box(x1, face.footY(), z1, x2, face.footY() + 2, z2, false));
         // 脚底后方这一排也画出来：下台阶/开放空间靠它给新地板当侧向支撑；
-        // 上台阶时中列是玩家站位，施工不放，所以预览也不画（与 backRowBlocks 一致）。
+        // 8.2p12 起上台阶不再生成旧站位左右两格凸起，背排为空（与 backRowBlocks 一致）。
         for (int[] b : CorridorGeometry.backRowBlocks(face)) {
             out.add(new Box(b[0], b[1], b[2], b[0] + 1, b[1] + 1, b[2] + 1, true));
         }
         // 上台阶时 Builder 会多挖头顶一格，预演必须一起画，否则蓝框比实挖少。
         for (int[] b : CorridorGeometry.stepHeadroomBlocks(face)) {
             out.add(new Box(b[0], b[1], b[2], b[0] + 1, b[1] + 1, b[2] + 1, false));
+        }
+        // 8.2p12 直角转弯：外侧两列拐角补格不在主断面大框内，逐格画出空气/地板。
+        for (CorridorGeometry.CornerCell c : face.corner().air()) {
+            out.add(new Box(c.x(), c.y(), c.z(), c.x() + 1, c.y() + 1, c.z() + 1, false));
+        }
+        for (CorridorGeometry.CornerCell c : face.corner().floor()) {
+            out.add(new Box(c.x(), c.y(), c.z(), c.x() + 1, c.y() + 1, c.z() + 1, true));
         }
         return out;
     }

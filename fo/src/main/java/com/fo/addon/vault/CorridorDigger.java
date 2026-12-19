@@ -401,7 +401,7 @@ public final class CorridorDigger {
         java.util.List<BlockPos> placeCandidates = new java.util.ArrayList<>(6);
 
         // 先把脚底后方这一排纳入铺设；下台阶/开放空间里，新面地板没有直接支撑时，
-        // 这一排就是它的侧向支撑。上台阶时中列是玩家站位，backRowBlocks 会跳过它。
+        // 这一排就是它的侧向支撑。8.2p12 起上台阶不再铺旧站位背排，只保留新面三列齐平主地板。
         for (int[] b : CorridorGeometry.backRowBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (!allowed(pos)) {
@@ -433,6 +433,11 @@ public final class CorridorDigger {
 
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            // 8.2p12：外侧拐角地板位若正好是受保护的宝库本体，它本身就是实心地板支撑，
+            // 原样保留即可（不挖、不换），不能当成挡路暂停。
+            if (isCornerFloorSupport(w, pos)) {
+                continue;
+            }
             if (!allowed(pos)) {
                 pause("地板位置被保护方块挡住 " + pos.toShortString() + "，请手动处理");
                 return Result.PAUSED;
@@ -630,6 +635,9 @@ public final class CorridorDigger {
         }
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+            if (isCornerFloorSupport(w, pos)) {
+                continue;
+            }
             if (!allowed(pos)) {
                 return false;
             }
@@ -687,6 +695,13 @@ public final class CorridorDigger {
         BlockState state = mc.world.getBlockState(pos);
         String id = Registries.BLOCK.getId(state.getBlock()).toString();
         return !VaultGuardLogic.isForbiddenBlock(id);
+    }
+
+    /** 转弯外侧的补地板格正好是真实 VaultBlock：保留宝库本体当地板支撑。 */
+    private boolean isCornerFloorSupport(ClientWorld w, BlockPos pos) {
+        return face != null
+            && CorridorGeometry.isCornerFloorCell(face, pos.getX(), pos.getY(), pos.getZ())
+            && w.getBlockState(pos).getBlock() instanceof net.minecraft.block.VaultBlock;
     }
 
     /** 只有当前面右列脚格上的目标不祥宝库允许保留；其他宝库/容器/刷怪笼等挡路都算未完成。 */

@@ -197,6 +197,8 @@ public final class VaultCorridorCheckpointStore {
                 }
             }
             if (nodes.isEmpty() || routes.size() != steps.size()) return null;
+            // 8.2p12：拐角补格由面序列确定性重算；跨段边界也要把上一段末面当上一面，补格不能丢。
+            routes = new ArrayList<>(CorridorGeometry.attachCornersAcrossRoutes(routes));
             if (rootIndex < 0 || rootIndex >= nodes.size()) return null;
             if (stepIndex < 0 || stepIndex > steps.size()) return null;
             if (faceIndex < 0) return null;

@@ -26,7 +26,7 @@ public final class BaritoneBuildPlan {
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             out.add(new Cell(b[0], b[1], b[2], true));
         }
-        // 背排中列在上台阶时正好是玩家站位，放不上方块，所以由 backRowBlocks 统一跳过。
+        // 8.2p12 起上台阶背排整体不生成（去掉旧站位左右两格凸起），平/下台阶才铺三格背排。
         for (int[] b : CorridorGeometry.backRowBlocks(face)) {
             out.add(new Cell(b[0], b[1], b[2], true));
         }

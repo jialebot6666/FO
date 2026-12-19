@@ -78,6 +78,7 @@ public final class CorridorPlan {
         Map<Integer, int[]> anchors = new HashMap<>();
         anchors.put(rootIndex, new int[]{startX, startY, startZ});
         List<CorridorGeometry.Footprint> previous = new ArrayList<>();
+        CorridorGeometry.Face previousFace = null;
         Set<Long> vaultKeys = new HashSet<>();
         if (physicalVaults != null) {
             for (CorridorNetwork.Node v : physicalVaults) {
@@ -99,7 +100,7 @@ public final class CorridorPlan {
             CorridorNetwork.Node target = nodes.get(step.to());
             CorridorGeometry.Route route = from == null ? null
                 : CorridorGeometry.planRoute(from[0], from[1], from[2],
-                    target.x(), target.y(), target.z(), previous, vaultKeys);
+                    target.x(), target.y(), target.z(), previous, vaultKeys, previousFace);
             if (route == null || route.faces().isEmpty()) {
                 routes.add(null);
                 continue;
@@ -107,6 +108,7 @@ public final class CorridorPlan {
             routes.add(route);
             anchors.put(step.to(), route.exitStand());
             previous.add(CorridorGeometry.footprint(route));
+            previousFace = route.lastFace();
         }
         return new Plan(routes, startX, startY, startZ);
     }

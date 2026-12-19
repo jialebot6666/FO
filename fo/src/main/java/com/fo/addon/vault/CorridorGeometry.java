@@ -2,6 +2,7 @@ package com.fo.addon.vault;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -30,8 +31,45 @@ public final class CorridorGeometry {
         X, Z
     }
 
-    /** 一面墙：垂直于 axis、位于 plane，三列以 center 为中列，脚层 footY。 */
-    public record Face(Axis axis, int dir, int plane, int center, int footY, int standY) {
+    /** 拐角过渡格（坐标按方块层）。 */
+    public record CornerCell(int x, int y, int z) {
+        int[] array() {
+            return new int[]{x, y, z};
+        }
+    }
+
+    /**
+     * 8.2p12 直角转弯外侧补格：挂在转弯后的第一个面上，随该面一起挖/铺/预演/验收。
+     * air 是外侧两列缺失的通道空气（含台阶净空）；floor 是缺失的地板块。
+     * 坐标按方块层；NONE 表示不是转弯面或无需补格。
+     */
+    public record CornerFill(List<CornerCell> air, List<CornerCell> floor) {
+        public static final CornerFill NONE = new CornerFill(List.of(), List.of());
+
+        public CornerFill {
+            air = air == null ? List.of() : List.copyOf(air);
+            floor = floor == null ? List.of() : List.copyOf(floor);
+        }
+
+        public boolean isEmpty() {
+            return air.isEmpty() && floor.isEmpty();
+        }
+    }
+
+    /**
+     * 一面墙：垂直于 axis、位于 plane，三列以 center 为中列，脚层 footY。
+     * corner 只在直角转弯后的第一个面上非空，携带外侧缺失的两列空气/地板补格。
+     */
+    public record Face(Axis axis, int dir, int plane, int center, int footY, int standY, CornerFill corner) {
+
+        public Face {
+            corner = corner == null ? CornerFill.NONE : corner;
+        }
+
+        /** 普通单面（无拐角补格）；测试、现场证据和旧调用继续用这个构造器。 */
+        public Face(Axis axis, int dir, int plane, int center, int footY, int standY) {
+            this(axis, dir, plane, center, footY, standY, CornerFill.NONE);
+        }
 
         public int[] columns() {
             return new int[]{center - 1, center, center + 1};
@@ -173,7 +211,7 @@ public final class CorridorGeometry {
         combined.addAll(oldRoute.faces().subList(0, cut));
         combined.addAll(newSuffix.faces());
         List<Leg> legs = new ArrayList<>(newSuffix.legs());
-        return new Route(List.copyOf(legs), List.copyOf(combined),
+        return new Route(List.copyOf(legs), attachCorners(combined),
             oldRoute.startX(), oldRoute.startZ(), oldRoute.startY(),
             oldRoute.vaultX(), oldRoute.vaultY(), oldRoute.vaultZ());
     }
@@ -185,6 +223,15 @@ public final class CorridorGeometry {
      */
     public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
                                   List<Footprint> previous, Set<Long> protectedVaults) {
+        return planRoute(sx, sy, sz, vx, vy, vz, previous, protectedVaults, null);
+    }
+
+    /**
+     * 带“上一面”上下文的规划：新路线第一面如果和上一面垂直（跨段/跨路线/断点续修的交界），
+     * 先补上拐角两列再参与宝库避让与占用冲突检查；否则拼接后重新算出的补格可能压到受保护宝库。
+     */
+    public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
+                                  List<Footprint> previous, Set<Long> protectedVaults, Face previousFace) {
         List<Footprint> blocked = previous == null ? List.of() : previous;
         Set<Long> vaults = protectedVaults == null ? Set.of() : protectedVaults;
         int need = Math.abs(vy - sy);
@@ -209,7 +256,7 @@ public final class CorridorGeometry {
             // 离开上一段/根锚点先平走至多 2 格，避免第一级台阶的背排/地板压在上一段通道上；
             // 高差仍全部集中在靠起点一侧。
             int lead = Math.min(2, horizontal - need);
-            Route candidate = buildDirect(raw, sx, sy, sz, vx, vy, vz, lead);
+            Route candidate = attachLeadingCorner(buildDirect(raw, sx, sy, sz, vx, vy, vz, lead), previousFace);
             if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
                 || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
                 continue;
@@ -219,7 +266,8 @@ public final class CorridorGeometry {
             }
         }
         if (best == null && need > 0) {
-            for (Route candidate : towerCandidates(sx, sy, sz, vx, vy, vz)) {
+            for (Route rawCandidate : towerCandidates(sx, sy, sz, vx, vy, vz)) {
+                Route candidate = attachLeadingCorner(rawCandidate, previousFace);
                 if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
                     || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
                     continue;
@@ -232,7 +280,8 @@ public final class CorridorGeometry {
         if (best == null && need == 0) {
             // 平层直达 L 形被宝库实体挡住时的让行方案：先换到旁边的平行通道，
             // 绕过障碍后再回到目标右列对应的中列，最后一面照旧从右列开到宝库。
-            for (Route candidate : flatDetourCandidates(sx, sy, sz, vx, vz)) {
+            for (Route rawCandidate : flatDetourCandidates(sx, sy, sz, vx, vz)) {
+                Route candidate = attachLeadingCorner(rawCandidate, previousFace);
                 if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
                     || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
                     continue;
@@ -302,13 +351,29 @@ public final class CorridorGeometry {
                 if (vaults.contains(pack(b[0], b[1], b[2]))) return false;
             }
             for (int[] b : floorBlocks(face)) {
-                if (vaults.contains(pack(b[0], b[1], b[2]))) return false;
+                // 拐角外侧地板位若正好是受保护宝库本体，可把它原样当作地板支撑（不挖、不换）。
+                if (vaults.contains(pack(b[0], b[1], b[2])) && !isCornerFloorCell(face, b[0], b[1], b[2])) {
+                    return false;
+                }
             }
             for (int[] b : backRowBlocks(face)) {
                 if (vaults.contains(pack(b[0], b[1], b[2]))) return false;
             }
         }
         return true;
+    }
+
+    /** 该格是否只是 8.2p12 转弯面的外侧拐角补地板（不是基础主地板/背排）。 */
+    public static boolean isCornerFloorCell(Face face, int x, int y, int z) {
+        if (face == null) {
+            return false;
+        }
+        for (CornerCell cell : face.corner().floor()) {
+            if (cell.x() == x && cell.y() == y && cell.z() == z) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -345,7 +410,7 @@ public final class CorridorGeometry {
         for (Leg leg : raw) {
             legs.add(new Leg(leg.axis(), leg.dir(), leg.fixed(), leg.from(), leg.to(), sy, vy));
         }
-        return new Route(List.copyOf(legs), List.copyOf(faces), sx, sz, sy, vx, vy, vz);
+        return new Route(List.copyOf(legs), attachCorners(faces), sx, sz, sy, vx, vy, vz);
     }
 
     /**
@@ -382,7 +447,160 @@ public final class CorridorGeometry {
         for (Leg leg : legs) {
             appendFaces(faces, leg);
         }
-        return new Route(List.copyOf(legs), List.copyOf(faces), sx, sz, sy, vx, vy, vz);
+        return new Route(List.copyOf(legs), attachCorners(faces), sx, sz, sy, vx, vy, vz);
+    }
+
+    // ==================== 直角转弯补格（8.2p12） ====================
+
+    /**
+     * 按相邻两面的轴变化，给每个转弯后的第一个面挂上外侧拐角补格。
+     *
+     * <p>路线生成、断点读回、拼接尾段统一调用这一处，保证同一串面算出的补格一致；
+     * 输入面上已有的 corner 会被忽略并重新计算，因此可重复调用。
+     *
+     * <p>补格规则：把旧路最后一面沿旧方向再延续一层，取旧宽度中未被新方向第一面
+     * 覆盖的外侧两列，延续这一层的主空气/台阶净空/地板；再扣掉新面本身已经生成的格。
+     * 平层时正好是外侧两列空气（每列两层）+ 缺失地板；上下楼拐弯沿用旧路末面的高度剖面。
+     */
+    public static List<Face> attachCorners(List<Face> faces) {
+        if (faces == null || faces.isEmpty()) {
+            return List.of();
+        }
+        List<Face> out = new ArrayList<>(faces.size());
+        Face previous = null;
+        for (Face raw : faces) {
+            Face base = new Face(raw.axis(), raw.dir(), raw.plane(), raw.center(), raw.footY(), raw.standY());
+            CornerFill fill = previous == null ? CornerFill.NONE : cornerFillBetween(previous, base);
+            Face face = fill.isEmpty() ? base : new Face(base.axis(), base.dir(), base.plane(), base.center(),
+                base.footY(), base.standY(), fill);
+            out.add(face);
+            previous = base;
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * 把一条路线放在上一面之后重新计算拐角：第一面若与上一面垂直，就获得跨段/跨路线边界的拐角补格。
+     * previousFace 为 null 或路线为空时原样返回。
+     */
+    public static Route attachLeadingCorner(Route route, Face previousFace) {
+        if (route == null || route.faces().isEmpty()) {
+            return route;
+        }
+        if (previousFace == null) {
+            // 没有上一面时也要把本段内部的拐角重算出来（断点读回的面只有六个基础字段）。
+            return new Route(route.legs(), attachCorners(route.faces()),
+                route.startX(), route.startZ(), route.startY(),
+                route.vaultX(), route.vaultY(), route.vaultZ());
+        }
+        List<Face> combined = new ArrayList<>(route.faces().size() + 1);
+        combined.add(new Face(previousFace.axis(), previousFace.dir(), previousFace.plane(),
+            previousFace.center(), previousFace.footY(), previousFace.standY()));
+        combined.addAll(route.faces());
+        List<Face> cornered = attachCorners(combined);
+        List<Face> adjusted = new ArrayList<>(cornered.subList(1, cornered.size()));
+        return new Route(route.legs(), List.copyOf(adjusted),
+            route.startX(), route.startZ(), route.startY(),
+            route.vaultX(), route.vaultY(), route.vaultZ());
+    }
+
+    /**
+     * 把一串分段路线按施工顺序串起来重算拐角：上一段的最后一面会作为下一段第一面的前驱，
+     * 这样跨段边界是直角转弯时也能补齐外侧两列。null 路线原样保留。
+     */
+    public static List<Route> attachCornersAcrossRoutes(List<Route> routes) {
+        if (routes == null || routes.isEmpty()) {
+            return routes == null ? List.of() : List.copyOf(routes);
+        }
+        List<Route> out = new ArrayList<>(routes.size());
+        Face previousFace = null;
+        for (Route route : routes) {
+            if (route == null) {
+                out.add(null);
+                previousFace = null;
+                continue;
+            }
+            Route adjusted = attachLeadingCorner(route, previousFace);
+            out.add(adjusted);
+            previousFace = adjusted.faces().isEmpty() ? null : adjusted.lastFace();
+        }
+        return List.copyOf(out);
+    }
+
+    private static CornerFill cornerFillBetween(Face previous, Face next) {
+        if (previous.axis() == next.axis()) {
+            return CornerFill.NONE;
+        }
+        // 旧路最后一面沿旧方向多延续一层，得到理论上的外侧拐角完整剖面。
+        Face extended = new Face(previous.axis(), previous.dir(), previous.plane() + previous.dir(),
+            previous.center(), previous.footY(), previous.standY());
+
+        Set<Long> nextWork = new HashSet<>();
+        Set<String> nextMainColumns = new HashSet<>();
+        for (int[] b : baseFaceBlocks(next)) {
+            nextWork.add(pack(b[0], b[1], b[2]));
+            nextMainColumns.add(b[0] + "," + b[2]);
+        }
+        for (int[] b : stepHeadroomBlocks(next)) {
+            nextWork.add(pack(b[0], b[1], b[2]));
+        }
+        for (int[] b : baseFloorBlocks(next)) {
+            nextWork.add(pack(b[0], b[1], b[2]));
+            nextMainColumns.add(b[0] + "," + b[2]);
+        }
+        for (int[] b : backRowBlocks(next)) {
+            nextWork.add(pack(b[0], b[1], b[2]));
+        }
+
+        // 旧宽度三列里，新方向第一面主断面没覆盖到的那两列才是外侧拐角。
+        List<int[]> cornerColumns = new ArrayList<>(2);
+        for (int col : previous.columns()) {
+            int x = extended.axis() == Axis.X ? extended.plane() : col;
+            int z = extended.axis() == Axis.X ? col : extended.plane();
+            if (!nextMainColumns.contains(x + "," + z)) {
+                cornerColumns.add(new int[]{x, z});
+            }
+        }
+        if (cornerColumns.isEmpty()) {
+            return CornerFill.NONE;
+        }
+
+        LinkedHashSet<CornerCell> air = new LinkedHashSet<>();
+        LinkedHashSet<CornerCell> floor = new LinkedHashSet<>();
+        // 延续层的主空气（3 宽 × 2 高）。
+        for (int[] b : baseFaceBlocks(extended)) {
+            addCornerIfMissing(air, cornerColumns, nextWork, b);
+        }
+        // 延续层的头顶净空只取新面那一层（旧站位那层已由原末面自己生成）。
+        int nextPlane = extended.plane();
+        for (int[] b : stepHeadroomBlocks(extended)) {
+            int along = extended.axis() == Axis.X ? b[0] : b[2];
+            if (along == nextPlane) {
+                addCornerIfMissing(air, cornerColumns, nextWork, b);
+            }
+        }
+        for (int[] b : baseFloorBlocks(extended)) {
+            addCornerIfMissing(floor, cornerColumns, nextWork, b);
+        }
+        if (air.isEmpty() && floor.isEmpty()) {
+            return CornerFill.NONE;
+        }
+        return new CornerFill(new ArrayList<>(air), new ArrayList<>(floor));
+    }
+
+    private static void addCornerIfMissing(LinkedHashSet<CornerCell> out, List<int[]> cornerColumns,
+                                           Set<Long> nextWork, int[] b) {
+        boolean inCornerColumn = false;
+        for (int[] col : cornerColumns) {
+            if (col[0] == b[0] && col[1] == b[2]) {
+                inCornerColumn = true;
+                break;
+            }
+        }
+        if (!inCornerColumn || nextWork.contains(pack(b[0], b[1], b[2]))) {
+            return;
+        }
+        out.add(new CornerCell(b[0], b[1], b[2]));
     }
 
     /** 检查路线高差连续（每面最多 1 格、前后站/脚衔接）且终点宝库在右列。 */
@@ -788,8 +1006,8 @@ public final class CorridorGeometry {
         return ((long) (x & 0x1FFFFF) << 42) | ((long) (y & 0x1FFFFF) << 21) | (z & 0x1FFFFF);
     }
 
-    /** 面里 6 个待挖方块的坐标（x,y,z 三元组），顺序：上排三块、下排三块。 */
-    public static List<int[]> faceBlocks(Face face) {
+    /** 本面基础 3×2 待挖方块（不含拐角补格）；供 cornerFillBetween 计算补格时避免递归。 */
+    private static List<int[]> baseFaceBlocks(Face face) {
         List<int[]> out = new ArrayList<>(6);
         for (int dy = HEIGHT - 1; dy >= 0; dy--) {
             for (int col : face.columns()) {
@@ -801,13 +1019,34 @@ public final class CorridorGeometry {
         return out;
     }
 
-    /** 面下方 3 个地板方块。 */
-    public static List<int[]> floorBlocks(Face face) {
+    /**
+     * 面里待挖成空气的方块坐标（x,y,z 三元组）：基础 3×2（顺序上排三块、下排三块），
+     * 转弯面再追加 {@link Face#corner()} 里外侧两列的拐角空气（含台阶净空）。
+     */
+    public static List<int[]> faceBlocks(Face face) {
+        List<int[]> out = baseFaceBlocks(face);
+        for (CornerCell cell : face.corner().air()) {
+            out.add(cell.array());
+        }
+        return out;
+    }
+
+    /** 本面基础 3 格主地板（不含拐角补格）。 */
+    private static List<int[]> baseFloorBlocks(Face face) {
         List<int[]> out = new ArrayList<>(WIDTH);
         for (int col : face.columns()) {
             int x = face.axis() == Axis.X ? face.plane() : col;
             int z = face.axis() == Axis.X ? col : face.plane();
             out.add(new int[]{x, face.footY() - 1, z});
+        }
+        return out;
+    }
+
+    /** 面下方主地板 3 格；转弯面再追加 {@link Face#corner()} 里缺失的外侧地板块。 */
+    public static List<int[]> floorBlocks(Face face) {
+        List<int[]> out = baseFloorBlocks(face);
+        for (CornerCell cell : face.corner().floor()) {
+            out.add(cell.array());
         }
         return out;
     }
@@ -851,19 +1090,20 @@ public final class CorridorGeometry {
     }
 
     /**
-     * 本面脚底后方那一排 3 格地板（给新地板当侧向支撑）。
+     * 本面脚底后方那一排地板（给新地板当侧向支撑）。
      *
-     * <p>上台阶时 {@code footY-1 == standY}，中列那格正好是玩家当前站位：
-     * 玩家不离开就放不上方块，所以跳过中列，只保留两侧两格。
-     * 平地/下台阶的背排都在玩家脚底以下，三格全部保留。
+     * <p>8.2p12：上台阶时旧站位左右两格（footY-1 == standY）会在地面上各凸起一块，
+     * 让预演/成品看起来高-低-高。现在上台阶完全不再生成/铺设背排，只保留新面三列齐平的主地板；
+     * 空腔里新地板需要支撑时由施工侧按需临时搭支撑，不再作为永久目标。
+     * 平地和下台阶的背排都在玩家脚底以下，三格仍全部保留。
      */
     public static List<int[]> backRowBlocks(Face face) {
+        if (face.footY() > face.standY()) {
+            return List.of();
+        }
         List<int[]> out = new ArrayList<>(3);
         int back = face.plane() - face.dir();
         for (int column : face.columns()) {
-            if (face.footY() > face.standY() && column == face.center()) {
-                continue;
-            }
             int x = face.axis() == Axis.X ? back : column;
             int z = face.axis() == Axis.X ? column : back;
             out.add(new int[]{x, face.footY() - 1, z});

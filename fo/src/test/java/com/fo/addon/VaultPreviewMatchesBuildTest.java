@@ -37,8 +37,8 @@ public class VaultPreviewMatchesBuildTest {
         CorridorGeometry.Face face = new CorridorGeometry.Face(
             CorridorGeometry.Axis.X, 1, 10, 5, 65, 64);
         assertFaceMatches(face);
-        // 上台阶：通道 6 + 地板 3 + 侧向支撑 2（中列是玩家站位，跳过）+ 头顶净空 12（两层 3 宽 × 前后两处）
-        assertEquals(23, BaritoneBuildPlan.faceCells(face).size());
+        // 8.2p12 上台阶：通道 6 + 地板 3 + 背排 0（旧站位左右凸起不再生成）+ 头顶净空 12
+        assertEquals(21, BaritoneBuildPlan.faceCells(face).size());
     }
 
     @Test
@@ -57,6 +57,9 @@ public class VaultPreviewMatchesBuildTest {
         boolean targetsPlayerCell = BaritoneBuildPlan.faceCells(face).stream()
             .anyMatch(c -> c.x() == 9 && c.y() == 64 && c.z() == 5);
         assertFalse(targetsPlayerCell, "上台阶背排中列是玩家站位，不能给 Builder/回退挖放目标");
+        boolean targetsAnyOldPlaneFloor = BaritoneBuildPlan.faceCells(face).stream()
+            .anyMatch(c -> c.x() == 9 && c.z() >= 4 && c.z() <= 6 && c.y() == 64 && c.floor());
+        assertFalse(targetsAnyOldPlaneFloor, "上台阶旧站位的左右两格凸起也不能再作为地板目标");
     }
 
     @Test

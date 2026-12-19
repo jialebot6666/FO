@@ -2677,6 +2677,10 @@ public class FOVaultCorridor extends Module {
         if (allowedTargetCell(face, pos)) {
             return;
         }
+        // 8.2p12：外侧拐角补地板位上的真实宝库可原样当地板支撑，不算挡路。
+        if (CorridorGeometry.isCornerFloorCell(face, b[0], b[1], b[2])) {
+            return;
+        }
         if (mc.world.getBlockState(pos).getBlock() instanceof VaultBlock) {
             out.add(CorridorGeometry.vaultKey(b[0], b[1], b[2]));
         }
@@ -2724,8 +2728,9 @@ public class FOVaultCorridor extends Module {
                 route.vaultX(), route.vaultY(), route.vaultZ());
             previous.add(CorridorGeometry.footprint(prefixRoute));
         }
+        CorridorGeometry.Face previousFace = faceIndex > 0 ? faces.get(faceIndex - 1) : null;
         CorridorGeometry.Route suffix = CorridorGeometry.planRoute(frontier[0], frontier[1], frontier[2],
-            targetNode.x(), targetNode.y(), targetNode.z(), previous, protectedKeys);
+            targetNode.x(), targetNode.y(), targetNode.z(), previous, protectedKeys, previousFace);
         CorridorGeometry.Route spliced = CorridorGeometry.spliceSuffix(route, faceIndex, suffix);
         if (spliced == null) {
             if (debugMode.get()) {
@@ -2797,7 +2802,7 @@ public class FOVaultCorridor extends Module {
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (isProtected(pos)) {
-                if (!allowedTargetCell(face, pos)) {
+                if (!allowedTargetCell(face, pos) && !allowedCornerVaultSupport(face, pos)) {
                     return "地板位置被保护方块挡住 " + pos.toShortString() + " " + blockId(pos);
                 }
                 continue;
@@ -2852,7 +2857,7 @@ public class FOVaultCorridor extends Module {
         for (int[] b : CorridorGeometry.floorBlocks(face)) {
             BlockPos pos = new BlockPos(b[0], b[1], b[2]);
             if (isProtected(pos)) {
-                if (!allowedTargetCell(face, pos)) return false;
+                if (!allowedTargetCell(face, pos) && !allowedCornerVaultSupport(face, pos)) return false;
                 continue;
             }
             if (!isPlacedFloor(pos)) return false;
@@ -2873,6 +2878,13 @@ public class FOVaultCorridor extends Module {
         return targetNode != null
             && pos.getX() == targetNode.x() && pos.getY() == targetNode.y() && pos.getZ() == targetNode.z()
             && face.hasVaultOnRight(targetNode.x(), targetNode.z());
+    }
+
+    /** 8.2p12：直角转弯外侧补地板位若已是真实不祥/普通宝库方块，保留本体当作地板支撑，不挖不换。 */
+    private boolean allowedCornerVaultSupport(CorridorGeometry.Face face, BlockPos pos) {
+        return mc.world != null
+            && CorridorGeometry.isCornerFloorCell(face, pos.getX(), pos.getY(), pos.getZ())
+            && mc.world.getBlockState(pos).getBlock() instanceof VaultBlock;
     }
 
     private boolean isProtected(BlockPos pos) {
