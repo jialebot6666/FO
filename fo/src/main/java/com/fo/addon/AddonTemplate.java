@@ -286,6 +286,7 @@ public class AddonTemplate extends MeteorAddon {
         Modules.get().add(new com.fo.addon.modules.FOAutoBrewer());
         Modules.get().add(new FOChorusFarmPrinter());
         Modules.get().add(new FOAutoMinecart());
+        Modules.get().add(new com.fo.addon.modules.FOWindBurstSynthesis());
     }
 
     @Override
