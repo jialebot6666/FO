@@ -31,6 +31,15 @@ public final class CorridorGeometry {
         X, Z
     }
 
+    /**
+     * 路线终点类型：
+     * VAULT = 宝库落在最后一面右列脚格（历史规则）；
+     * MANUAL_LANTERN = 8.2p13 手动接入点，最后一面以目标地板方块 P1 为中心、脚高为 P1.y+1。
+     */
+    public enum TargetMode {
+        VAULT, MANUAL_LANTERN
+    }
+
     /** 拐角过渡格（坐标按方块层）。 */
     public record CornerCell(int x, int y, int z) {
         int[] array() {
@@ -108,8 +117,31 @@ public final class CorridorGeometry {
         }
     }
 
+    /**
+     * 一段路线。历史字段 vaultX/Y/Z 表示终点参考坐标：对宝库是宝库方块坐标，
+     * 对手动接入点是 P1 上方落脚点坐标（vaultY = 目标脚高 = P1.y + 1）。
+     */
     public record Route(List<Leg> legs, List<Face> faces, int startX, int startZ, int startY,
-                        int vaultX, int vaultY, int vaultZ) {
+                        int vaultX, int vaultY, int vaultZ, TargetMode targetMode) {
+
+        public Route {
+            targetMode = targetMode == null ? TargetMode.VAULT : targetMode;
+        }
+
+        /** 普通宝库路线（旧 8 参构造器；旧测试/断点默认都是宝库目标）。 */
+        public Route(List<Leg> legs, List<Face> faces, int startX, int startZ, int startY,
+                     int vaultX, int vaultY, int vaultZ) {
+            this(legs, faces, startX, startZ, startY, vaultX, vaultY, vaultZ, TargetMode.VAULT);
+        }
+
+        public boolean targetsManualLantern() {
+            return targetMode == TargetMode.MANUAL_LANTERN;
+        }
+
+        /** 最后一面平着到达的目标脚高（宝库为宝库 Y；手动点为灯方块上方一格）。 */
+        public int targetFootY() {
+            return vaultY;
+        }
 
         public int length() {
             return faces.size();
@@ -207,13 +239,16 @@ public final class CorridorGeometry {
             || newSuffix.vaultZ() != oldRoute.vaultZ()) {
             return null;
         }
+        if (newSuffix.targetMode() != oldRoute.targetMode()) {
+            return null;
+        }
         List<Face> combined = new ArrayList<>(cut + newSuffix.faces().size());
         combined.addAll(oldRoute.faces().subList(0, cut));
         combined.addAll(newSuffix.faces());
         List<Leg> legs = new ArrayList<>(newSuffix.legs());
         return new Route(List.copyOf(legs), attachCorners(combined),
             oldRoute.startX(), oldRoute.startZ(), oldRoute.startY(),
-            oldRoute.vaultX(), oldRoute.vaultY(), oldRoute.vaultZ());
+            oldRoute.vaultX(), oldRoute.vaultY(), oldRoute.vaultZ(), oldRoute.targetMode());
     }
 
     /**
@@ -232,16 +267,41 @@ public final class CorridorGeometry {
      */
     public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
                                   List<Footprint> previous, Set<Long> protectedVaults, Face previousFace) {
+        return planRouteMode(sx, sy, sz, vx, vy, vz, previous, protectedVaults, previousFace, TargetMode.VAULT);
+    }
+
+    /**
+     * 8.2p13 手动接入点规划：目标 P=(px,py,pz) 是脚下的地板方块。
+     * 最后一面在 P 的这一层，中心柱正对 P，脚高 py+1；P 本身留在中心地板格原地不动。
+     */
+    public static Route planRouteToLantern(int sx, int sy, int sz, int px, int py, int pz,
+                                           List<Footprint> previous, Set<Long> protectedVaults, Face previousFace) {
+        return planRouteMode(sx, sy, sz, px, py + 1, pz, previous, protectedVaults, previousFace,
+            TargetMode.MANUAL_LANTERN);
+    }
+
+    public static Route planRouteToLantern(int sx, int sy, int sz, int px, int py, int pz) {
+        return planRouteToLantern(sx, sy, sz, px, py, pz, List.of(), Set.of(), null);
+    }
+
+    public static Route planRouteToLantern(int sx, int sy, int sz, int px, int py, int pz,
+                                           List<Footprint> previous, Set<Long> protectedVaults) {
+        return planRouteToLantern(sx, sy, sz, px, py, pz, previous, protectedVaults, null);
+    }
+
+    private static Route planRouteMode(int sx, int sy, int sz, int vx, int vy, int vz,
+                                       List<Footprint> previous, Set<Long> protectedVaults, Face previousFace,
+                                       TargetMode mode) {
         List<Footprint> blocked = previous == null ? List.of() : previous;
         Set<Long> vaults = protectedVaults == null ? Set.of() : protectedVaults;
         int need = Math.abs(vy - sy);
         if (sx == vx && sz == vz && need == 0) {
-            return new Route(List.of(), List.of(), sx, sz, sy, vx, vy, vz);
+            return new Route(List.of(), List.of(), sx, sz, sy, vx, vy, vz, mode);
         }
 
         List<Option> direct = new ArrayList<>(2);
-        Option fx = optionFinalX(sx, sz, vx, vz);
-        Option fz = optionFinalZ(sx, sz, vx, vz);
+        Option fx = optionFinalX(sx, sz, vx, vz, mode);
+        Option fz = optionFinalZ(sx, sz, vx, vz, mode);
         if (fx != null) direct.add(fx);
         if (fz != null) direct.add(fz);
         direct.sort((a, b) -> Integer.compare(a.totalLength(), b.totalLength()));
@@ -256,7 +316,7 @@ public final class CorridorGeometry {
             // 离开上一段/根锚点先平走至多 2 格，避免第一级台阶的背排/地板压在上一段通道上；
             // 高差仍全部集中在靠起点一侧。
             int lead = Math.min(2, horizontal - need);
-            Route candidate = attachLeadingCorner(buildDirect(raw, sx, sy, sz, vx, vy, vz, lead), previousFace);
+            Route candidate = attachLeadingCorner(buildDirect(raw, sx, sy, sz, vx, vy, vz, lead, mode), previousFace);
             if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
                 || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
                 continue;
@@ -266,7 +326,7 @@ public final class CorridorGeometry {
             }
         }
         if (best == null && need > 0) {
-            for (Route rawCandidate : towerCandidates(sx, sy, sz, vx, vy, vz)) {
+            for (Route rawCandidate : towerCandidates(sx, sy, sz, vx, vy, vz, mode)) {
                 Route candidate = attachLeadingCorner(rawCandidate, previousFace);
                 if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
                     || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
@@ -280,7 +340,7 @@ public final class CorridorGeometry {
         if (best == null && need == 0) {
             // 平层直达 L 形被宝库实体挡住时的让行方案：先换到旁边的平行通道，
             // 绕过障碍后再回到目标右列对应的中列，最后一面照旧从右列开到宝库。
-            for (Route rawCandidate : flatDetourCandidates(sx, sy, sz, vx, vz)) {
+            for (Route rawCandidate : flatDetourCandidates(sx, sy, sz, vx, vy, vz, mode)) {
                 Route candidate = attachLeadingCorner(rawCandidate, previousFace);
                 if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
                     || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
@@ -294,13 +354,13 @@ public final class CorridorGeometry {
         return best;
     }
 
-    /** 平层绕障候选：终点右列规则不变，只在前面多走一条平行“让行车道”。 */
-    private static List<Route> flatDetourCandidates(int sx, int sy, int sz, int vx, int vz) {
+    /** 平层绕障候选：终点规则不变（宝库右列 / 手动点居中），只在前面多走一条平行“让行车道”。 */
+    private static List<Route> flatDetourCandidates(int sx, int sy, int sz, int vx, int vy, int vz, TargetMode mode) {
         List<Route> out = new ArrayList<>();
         int[] offsets = {4, -4, 6, -6, 8, -8};
         for (int f = -1; f <= 1; f += 2) {
-            // 最后一面朝 X：中列为右列让出宝库 z。
-            int centerZ = rightCenter(Axis.X, f, vz);
+            // 最后一面朝 X：宝库让出右列；手动点直接用 P 的 z 作为中列。
+            int centerZ = finalCenter(Axis.X, f, vz, mode);
             int nearX = vx - f;
             for (int offset : offsets) {
                 int laneZ = centerZ + offset;
@@ -309,10 +369,10 @@ public final class CorridorGeometry {
                 addLeg(legs, Axis.X, sx, nearX, laneZ, sy);
                 addLeg(legs, Axis.Z, laneZ, centerZ, nearX, sy);
                 legs.add(new Leg(Axis.X, f, centerZ, nearX, vx, sy, sy));
-                out.add(routeFromLegs(legs, sx, sy, sz, vx, sy, vz));
+                out.add(routeFromLegs(legs, sx, sy, sz, vx, vy, vz, mode));
             }
-            // 最后一面朝 Z：中列为右列让出宝库 x。
-            int centerX = rightCenter(Axis.Z, f, vx);
+            // 最后一面朝 Z：宝库让出右列；手动点直接用 P 的 x 作为中列。
+            int centerX = finalCenter(Axis.Z, f, vx, mode);
             int nearZ = vz - f;
             for (int offset : offsets) {
                 int laneX = centerX + offset;
@@ -321,10 +381,14 @@ public final class CorridorGeometry {
                 addLeg(legs, Axis.Z, sz, nearZ, laneX, sy);
                 addLeg(legs, Axis.X, laneX, centerX, nearZ, sy);
                 legs.add(new Leg(Axis.Z, f, centerX, nearZ, vz, sy, sy));
-                out.add(routeFromLegs(legs, sx, sy, sz, vx, sy, vz));
+                out.add(routeFromLegs(legs, sx, sy, sz, vx, vy, vz, mode));
             }
         }
         return out;
+    }
+
+    private static int finalCenter(Axis axis, int dir, int targetLateral, TargetMode mode) {
+        return mode == TargetMode.MANUAL_LANTERN ? targetLateral : rightCenter(axis, dir, targetLateral);
     }
 
     private static void addLeg(List<Leg> legs, Axis axis, int from, int to, int fixed, int y) {
@@ -343,8 +407,8 @@ public final class CorridorGeometry {
             Face face = faces.get(i);
             for (int[] b : faceBlocks(face)) {
                 if (!vaults.contains(pack(b[0], b[1], b[2]))) continue;
-                boolean targetFoot = i == lastIndex && b[1] == route.vaultY()
-                    && face.hasVaultOnRight(route.vaultX(), route.vaultZ());
+                boolean targetFoot = route.targetMode() == TargetMode.VAULT && i == lastIndex
+                    && b[1] == route.vaultY() && face.hasVaultOnRight(route.vaultX(), route.vaultZ());
                 if (!targetFoot) return false;
             }
             for (int[] b : stepHeadroomBlocks(face)) {
@@ -381,7 +445,7 @@ public final class CorridorGeometry {
      * 不再把高差按比例摊到整段；Leg 列表仅用于调试/测试参考，实际以 faces 为准。
      */
     private static Route buildDirect(List<Leg> raw, int sx, int sy, int sz,
-                                     int vx, int vy, int vz, int lead) {
+                                     int vx, int vy, int vz, int lead, TargetMode mode) {
         int need = Math.abs(vy - sy);
         int sign = Integer.signum(vy - sy);
         List<Face> faces = new ArrayList<>();
@@ -410,7 +474,7 @@ public final class CorridorGeometry {
         for (Leg leg : raw) {
             legs.add(new Leg(leg.axis(), leg.dir(), leg.fixed(), leg.from(), leg.to(), sy, vy));
         }
-        return new Route(List.copyOf(legs), attachCorners(faces), sx, sz, sy, vx, vy, vz);
+        return new Route(List.copyOf(legs), attachCorners(faces), sx, sz, sy, vx, vy, vz, mode);
     }
 
     /**
@@ -438,16 +502,21 @@ public final class CorridorGeometry {
             return null;
         }
         List<Leg> legs = withStairsFirst(raw, sy, vy);
-        return routeFromLegs(legs, sx, sy, sz, vx, vy, vz);
+        return routeFromLegs(legs, sx, sy, sz, vx, vy, vz, TargetMode.VAULT);
     }
 
     private static Route routeFromLegs(List<Leg> legs, int sx, int sy, int sz,
                                        int vx, int vy, int vz) {
+        return routeFromLegs(legs, sx, sy, sz, vx, vy, vz, TargetMode.VAULT);
+    }
+
+    private static Route routeFromLegs(List<Leg> legs, int sx, int sy, int sz,
+                                       int vx, int vy, int vz, TargetMode mode) {
         List<Face> faces = new ArrayList<>();
         for (Leg leg : legs) {
             appendFaces(faces, leg);
         }
-        return new Route(List.copyOf(legs), attachCorners(faces), sx, sz, sy, vx, vy, vz);
+        return new Route(List.copyOf(legs), attachCorners(faces), sx, sz, sy, vx, vy, vz, mode);
     }
 
     // ==================== 直角转弯补格（8.2p12） ====================
@@ -491,7 +560,7 @@ public final class CorridorGeometry {
             // 没有上一面时也要把本段内部的拐角重算出来（断点读回的面只有六个基础字段）。
             return new Route(route.legs(), attachCorners(route.faces()),
                 route.startX(), route.startZ(), route.startY(),
-                route.vaultX(), route.vaultY(), route.vaultZ());
+                route.vaultX(), route.vaultY(), route.vaultZ(), route.targetMode());
         }
         List<Face> combined = new ArrayList<>(route.faces().size() + 1);
         combined.add(new Face(previousFace.axis(), previousFace.dir(), previousFace.plane(),
@@ -501,7 +570,7 @@ public final class CorridorGeometry {
         List<Face> adjusted = new ArrayList<>(cornered.subList(1, cornered.size()));
         return new Route(route.legs(), List.copyOf(adjusted),
             route.startX(), route.startZ(), route.startY(),
-            route.vaultX(), route.vaultY(), route.vaultZ());
+            route.vaultX(), route.vaultY(), route.vaultZ(), route.targetMode());
     }
 
     /**
@@ -624,14 +693,21 @@ public final class CorridorGeometry {
             previousFoot = face.footY();
         }
         Face last = route.lastFace();
-        return previousFoot == vy && last.footY() == vy && last.hasVaultOnRight(vx, vz);
+        if (previousFoot != vy || last.footY() != vy) {
+            return false;
+        }
+        if (route.targetMode() == TargetMode.MANUAL_LANTERN) {
+            int targetCenter = last.axis() == Axis.X ? vz : vx;
+            return last.center() == targetCenter;
+        }
+        return last.hasVaultOnRight(vx, vz);
     }
 
     /**
      * 起点/终点高差大、水平不够摊时的 3 宽折返楼梯塔：
      * 从起点沿某轴直上/直下 L 级 → 3 格平台 180° 折返 → 沿平行 3 宽梯段再上下 → 塔顶出。
      */
-    private static List<Route> towerCandidates(int sx, int sy, int sz, int vx, int vy, int vz) {
+    private static List<Route> towerCandidates(int sx, int sy, int sz, int vx, int vy, int vz, TargetMode mode) {
         int need = Math.abs(vy - sy);
         if (need == 0) {
             return List.of();
@@ -651,8 +727,8 @@ public final class CorridorGeometry {
                         ? new Leg(Axis.X, dir, sz, sx, ax, sy, sy)
                         : new Leg(Axis.Z, dir, sx, sz, az, sy, sy);
                     List<Option> tails = new ArrayList<>(2);
-                    Option tx = optionFinalX(qx, qz, vx, vz);
-                    Option tz = optionFinalZ(qx, qz, vx, vz);
+                    Option tx = optionFinalX(qx, qz, vx, vz, mode);
+                    Option tz = optionFinalZ(qx, qz, vx, vz, mode);
                     if (tx != null) tails.add(tx);
                     if (tz != null) tails.add(tz);
                     for (Option tail : tails) {
@@ -662,7 +738,7 @@ public final class CorridorGeometry {
                         for (Leg leg : tail.legs()) {
                             all.add(new Leg(leg.axis(), leg.dir(), leg.fixed(), leg.from(), leg.to(), vy, vy));
                         }
-                        Route candidate = routeFromLegs(all, sx, sy, sz, vx, vy, vz);
+                        Route candidate = routeFromLegs(all, sx, sy, sz, vx, vy, vz, mode);
                         if (validRoute(candidate, sx, sy, sz, vx, vy, vz)) {
                             out.add(candidate);
                         }
@@ -843,11 +919,15 @@ public final class CorridorGeometry {
     }
 
     private static Option optionFinalX(int sx, int sz, int vx, int vz) {
+        return optionFinalX(sx, sz, vx, vz, TargetMode.VAULT);
+    }
+
+    private static Option optionFinalX(int sx, int sz, int vx, int vz, TargetMode mode) {
         int dirX = Integer.compare(vx, sx);
         if (dirX == 0) {
             return null;
         }
-        int centerZ = rightCenter(Axis.X, dirX, vz);
+        int centerZ = finalCenter(Axis.X, dirX, vz, mode);
         List<Leg> legs = new ArrayList<>(2);
         if (centerZ != sz) {
             legs.add(new Leg(Axis.Z, Integer.compare(centerZ, sz), sx, sz, centerZ, 0, 0));
@@ -857,11 +937,15 @@ public final class CorridorGeometry {
     }
 
     private static Option optionFinalZ(int sx, int sz, int vx, int vz) {
+        return optionFinalZ(sx, sz, vx, vz, TargetMode.VAULT);
+    }
+
+    private static Option optionFinalZ(int sx, int sz, int vx, int vz, TargetMode mode) {
         int dirZ = Integer.compare(vz, sz);
         if (dirZ == 0) {
             return null;
         }
-        int centerX = rightCenter(Axis.Z, dirZ, vx);
+        int centerX = finalCenter(Axis.Z, dirZ, vx, mode);
         List<Leg> legs = new ArrayList<>(2);
         if (centerX != sx) {
             legs.add(new Leg(Axis.X, Integer.compare(centerX, sx), sz, sx, centerX, 0, 0));

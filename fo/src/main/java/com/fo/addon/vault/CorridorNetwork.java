@@ -16,7 +16,37 @@ public final class CorridorNetwork {
     /** 同一层允许的最大高度差（格）；超过就分到不同层。 */
     public static final int SAME_LAYER_GAP = 4;
 
-    public record Node(int x, int y, int z) {
+    /** 路线节点类型：普通宝库目标，或 8.2p13 手动接驳的出发点/接入点。 */
+    public enum NodeKind {
+        VAULT, MANUAL_START, MANUAL_END
+    }
+
+    /**
+     * 路线访问节点。VAULT 的 (x,y,z) 是宝库方块坐标；
+     * MANUAL_START / MANUAL_END 的 (x,y,z) 是玩家脚下那格地板方块坐标（脚高 = y+1）。
+     * 保留 3 参构造器，旧调用与旧存档默认都是 VAULT。
+     */
+    public record Node(int x, int y, int z, NodeKind kind) {
+
+        public Node {
+            kind = kind == null ? NodeKind.VAULT : kind;
+        }
+
+        public Node(int x, int y, int z) {
+            this(x, y, z, NodeKind.VAULT);
+        }
+
+        public boolean isVault() {
+            return kind == NodeKind.VAULT;
+        }
+
+        public boolean isManualStart() {
+            return kind == NodeKind.MANUAL_START;
+        }
+
+        public boolean isManualEnd() {
+            return kind == NodeKind.MANUAL_END;
+        }
     }
 
     /** 施工顺序里的一步：从 from 沿新挖通道走到 to。链式没有树的边，edgeIndex 恒为 -1。 */

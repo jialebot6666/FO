@@ -23,6 +23,7 @@ import com.fo.addon.utils.StashStats;
 import com.fo.addon.utils.StashStatsSetting;
 import com.fo.addon.utils.StealStatsSetting;
 import com.fo.addon.utils.TrialChamberListSetting;
+import com.fo.addon.utils.ManualDockSetting;
 import com.fo.addon.utils.VaultOpenedSetting;
 import com.fo.addon.utils.StringMapSetting;
 import com.fo.addon.vault.TrialChamberStore;
@@ -162,6 +163,53 @@ public class AddonTemplate extends MeteorAddon {
                     s.clearAll();
                     refresh[0].run();
                 };
+            };
+            refresh[0].run();
+        });
+
+        // 8.2p13：手动出发点 / 手动接入点 —— 两张操作卡 + 实时路线摘要。
+        SettingsWidgetFactory.registerCustomFactory(ManualDockSetting.class, theme -> (table, setting) -> {
+            ManualDockSetting s = (ManualDockSetting) setting;
+            String tooltip = table.getRow(table.rowI()).get(0).widget().tooltip;
+            table.removeRow(table.rowI());
+            // 同 TrialChamberListSetting：removeRow 会让行游标减一，删完必须补一次 row()。
+            table.row();
+            WTable grid = table.add(theme.table()).expandCellX().marginTop(6).widget();
+            Runnable[] refresh = new Runnable[1];
+            refresh[0] = () -> {
+                grid.clear();
+
+                WLabel startLabel = grid.add(theme.label("手动出发点  ·  " + s.startStatus())).expandCellX().widget();
+                startLabel.tooltip = "新隧道从这里出发：站在旧隧道的海晶灯上点记录，P0 外侧一格才开始新格。";
+                WButton recordStart = grid.add(theme.button(s.startSelected() ? "重新记录" : "记录脚下地板")).widget();
+                WButton clearStart = grid.add(theme.button("清除")).widget();
+                grid.row();
+                recordStart.action = () -> {
+                    s.recordStart();
+                    refresh[0].run();
+                };
+                clearStart.action = () -> {
+                    s.clearStart();
+                    refresh[0].run();
+                };
+
+                WLabel endLabel = grid.add(theme.label("手动接入点  ·  " + s.endStatus())).expandCellX().widget();
+                endLabel.tooltip = "新隧道最后接到这里：P1 是最后一面中心地板，走进旧隧道后停止，不重挖不清理。";
+                WButton recordEnd = grid.add(theme.button(s.endSelected() ? "重新记录" : "记录脚下地板")).widget();
+                WButton clearEnd = grid.add(theme.button("清除")).widget();
+                grid.row();
+                recordEnd.action = () -> {
+                    s.recordEnd();
+                    refresh[0].run();
+                };
+                clearEnd.action = () -> {
+                    s.clearEnd();
+                    refresh[0].run();
+                };
+
+                WLabel summary = grid.add(theme.label("当前路线：" + s.summary())).expandCellX().widget();
+                summary.tooltip = tooltip;
+                grid.row();
             };
             refresh[0].run();
         });

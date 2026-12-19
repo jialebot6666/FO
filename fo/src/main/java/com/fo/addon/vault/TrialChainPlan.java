@@ -90,19 +90,44 @@ public final class TrialChainPlan {
      *                       规划时所有候选路线都不得挖到/穿过这些宝库，只有本段目标宝库的右列脚格例外。
      */
     public static Plan build(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults) {
+        return build(inputs, physicalVaults, null, null);
+    }
+
+    /**
+     * 8.2p13：可带手动出发点 P0 / 手动接入点 P1。两个都为 null 时保持旧规划逐字不变。
+     *
+     * @param manualStart 手动出发点节点（kind=MANUAL_START，坐标为脚下地板方块）；null=自动起点
+     * @param manualEnd   手动接入点节点（kind=MANUAL_END，坐标为脚下地板方块）；null=自动接驳
+     */
+    public static Plan build(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults,
+                             CorridorNetwork.Node manualStart, CorridorNetwork.Node manualEnd) {
+        List<ChamberInput> safeInputs = inputs == null ? List.of() : inputs;
+        CorridorNetwork.Node start = normalize(manualStart, CorridorNetwork.NodeKind.MANUAL_START);
+        CorridorNetwork.Node end = normalize(manualEnd, CorridorNetwork.NodeKind.MANUAL_END);
+        if (start == null && end == null) {
+            return buildLegacy(safeInputs, physicalVaults);
+        }
+        return buildManual(safeInputs, physicalVaults, start, end);
+    }
+
+    private static CorridorNetwork.Node normalize(CorridorNetwork.Node node, CorridorNetwork.NodeKind kind) {
+        return node == null ? null : new CorridorNetwork.Node(node.x(), node.y(), node.z(), kind);
+    }
+
+    private static Plan buildLegacy(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults) {
         if (inputs == null || inputs.isEmpty()) {
             return Plan.empty();
         }
         Set<Long> vaultKeys = new HashSet<>();
         if (physicalVaults != null) {
             for (CorridorNetwork.Node v : physicalVaults) {
-                if (v != null) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+                if (v != null && v.isVault()) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
             }
         }
         for (ChamberInput input : inputs) {
             if (input == null) continue;
             for (CorridorNetwork.Node v : input.vaults()) {
-                vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+                if (v != null && v.isVault()) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
             }
         }
         List<CorridorNetwork.Node> visit = new ArrayList<>();
@@ -186,6 +211,156 @@ public final class TrialChainPlan {
         }
 
         if (visit.isEmpty()) {
+            return Plan.empty();
+        }
+        List<CorridorNetwork.Step> steps = new ArrayList<>();
+        for (int i = 0; i + 1 < visit.size(); i++) {
+            steps.add(new CorridorNetwork.Step(i, i + 1, -1));
+        }
+        return new Plan(visit, steps, 0, anchorX, anchorY, anchorZ, entries);
+    }
+
+    private static Plan buildManual(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults,
+                                    CorridorNetwork.Node start, CorridorNetwork.Node end) {
+        if (start != null && end != null
+            && start.x() == end.x() && start.y() == end.y() && start.z() == end.z()) {
+            return Plan.empty();
+        }
+        Set<Long> vaultKeys = new HashSet<>();
+        if (physicalVaults != null) {
+            for (CorridorNetwork.Node v : physicalVaults) {
+                if (v != null && v.isVault()) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+            }
+        }
+        for (ChamberInput input : inputs) {
+            if (input == null) continue;
+            for (CorridorNetwork.Node v : input.vaults()) {
+                if (v != null && v.isVault()) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+            }
+        }
+
+        List<CorridorNetwork.Node> visit = new ArrayList<>();
+        List<Entry> entries = new ArrayList<>();
+        List<CorridorGeometry.Footprint> previous = new ArrayList<>();
+        int anchorX = 0;
+        int anchorY = 0;
+        int anchorZ = 0;
+        int[] currentAnchor = null;
+        if (start != null) {
+            visit.add(start);
+            anchorX = start.x();
+            anchorY = start.y() + 1;
+            anchorZ = start.z();
+            currentAnchor = new int[]{anchorX, anchorY, anchorZ};
+        }
+        boolean firstAutoChamber = start == null;
+        boolean firstAfterManualStart = start != null;
+
+        for (ChamberInput input : inputs) {
+            if (input == null || input.vaults().isEmpty()) continue;
+            List<CorridorNetwork.Node> vaults = new ArrayList<>();
+            for (CorridorNetwork.Node v : input.vaults()) {
+                if (v != null && v.isVault()) vaults.add(v);
+            }
+            if (vaults.isEmpty()) continue;
+            // 手动接入点生效时，它是本次唯一终点；内部已连完的自动接驳站不再另选宝库接入。
+            if (end != null && input.dockingOnly()) continue;
+
+            if (firstAutoChamber) {
+                CorridorNetwork.Node entry = chooseFirstEntry(input);
+                boolean keptPreferred = input.preferredEntry() == null || entry.equals(input.preferredEntry());
+                if (keptPreferred) {
+                    anchorX = input.anchorX();
+                    anchorY = input.anchorY();
+                    anchorZ = input.anchorZ();
+                } else {
+                    anchorX = entry.x() + 1;
+                    anchorY = entry.y();
+                    anchorZ = entry.z();
+                }
+                currentAnchor = new int[]{anchorX, anchorY, anchorZ};
+                entries.add(new Entry(input.number(), entry, visit.size(), input.dockingOnly() ? 0 : vaults.size()));
+                visit.add(entry);
+                firstAutoChamber = false;
+                if (input.dockingOnly()) continue;
+                List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
+                remaining.remove(entry);
+                Order order = greedyOrder(currentAnchor, remaining, previous, vaultKeys);
+                if (order != null) {
+                    visit.addAll(order.nodes());
+                    currentAnchor = order.finalAnchor();
+                    previous.addAll(order.added());
+                } else {
+                    visit.addAll(remaining);
+                }
+                continue;
+            }
+
+            if (input.dockingOnly()) {
+                Docking docking = shortestDocking(vaults, currentAnchor, previous, vaultKeys);
+                if (docking == null) continue;
+                entries.add(new Entry(input.number(), docking.node(), visit.size(), 0));
+                visit.add(docking.node());
+                currentAnchor = docking.exitStand();
+                previous.addAll(docking.added());
+                continue;
+            }
+
+            if (firstAfterManualStart) {
+                firstAfterManualStart = false;
+                // 手动出发点启用后，第一座试炼之地的入口宝库不再是“无到达面的根”，而是正常目标。
+                CorridorNetwork.Node entry = chooseFirstEntry(input);
+                CorridorGeometry.Route first = route(currentAnchor, entry, previous, vaultKeys);
+                if (first != null && !first.faces().isEmpty()) {
+                    entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
+                    visit.add(entry);
+                    previous.add(CorridorGeometry.footprint(first));
+                    currentAnchor = first.exitStand();
+                    List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
+                    remaining.remove(entry);
+                    Order internal = greedyOrder(currentAnchor, remaining, previous, vaultKeys);
+                    if (internal != null) {
+                        visit.addAll(internal.nodes());
+                        currentAnchor = internal.finalAnchor();
+                        previous.addAll(internal.added());
+                    } else {
+                        visit.addAll(remaining);
+                    }
+                    continue;
+                }
+            }
+
+            ChamberOrder chosen = shortestChamber(vaults, currentAnchor, previous, vaultKeys);
+            if (chosen == null) {
+                CorridorNetwork.Node entry = nearest(vaults, node(currentAnchor));
+                entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
+                visit.add(entry);
+                List<CorridorNetwork.Node> rest = new ArrayList<>(vaults);
+                rest.remove(entry);
+                visit.addAll(rest);
+            } else {
+                entries.add(new Entry(input.number(), chosen.entry(), visit.size(), vaults.size()));
+                visit.add(chosen.entry());
+                visit.addAll(chosen.order());
+                currentAnchor = chosen.finalAnchor();
+                previous.addAll(chosen.added());
+            }
+        }
+
+        if (end != null) {
+            if (currentAnchor == null) {
+                return Plan.empty();
+            }
+            CorridorGeometry.Route route = route(currentAnchor, end, previous, vaultKeys);
+            if (route == null || route.faces().isEmpty()) {
+                return Plan.empty();
+            }
+            visit.add(end);
+            previous.add(CorridorGeometry.footprint(route));
+            currentAnchor = route.exitStand();
+        }
+        // 只设了出发点、却没有宝库/接入点目标：不伪造路线。
+        if (visit.size() < 2) {
             return Plan.empty();
         }
         List<CorridorNetwork.Step> steps = new ArrayList<>();
@@ -304,6 +479,10 @@ public final class TrialChainPlan {
 
     private static CorridorGeometry.Route route(int[] anchor, CorridorNetwork.Node target,
                                                 List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys) {
+        if (target.isManualEnd()) {
+            return CorridorGeometry.planRouteToLantern(anchor[0], anchor[1], anchor[2],
+                target.x(), target.y(), target.z(), previous, vaultKeys, null);
+        }
         return CorridorGeometry.planRoute(anchor[0], anchor[1], anchor[2],
             target.x(), target.y(), target.z(), previous, vaultKeys);
     }

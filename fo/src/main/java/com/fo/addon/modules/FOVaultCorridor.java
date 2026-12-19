@@ -6,6 +6,7 @@ import com.fo.addon.ancient.core.AncientSeedStore;
 import com.fo.addon.pathing.IPathManager;
 import com.fo.addon.pathing.PathManagers;
 import com.fo.addon.utils.FoStopKey;
+import com.fo.addon.utils.ManualDockSetting;
 import com.fo.addon.utils.TrialChamberListSetting;
 import com.fo.addon.utils.VaultEspLogic;
 import com.fo.addon.utils.VaultPreviewLogic;
@@ -15,6 +16,7 @@ import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
 import com.fo.addon.vault.FaceRetryLogic;
+import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
 import com.fo.addon.vault.TrialChamberRecord;
 import com.fo.addon.vault.TrialChamberFieldScan;
@@ -84,6 +86,7 @@ public class FOVaultCorridor extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgTrials = settings.createGroup("试炼之地");
+    private final SettingGroup sgDock = settings.createGroup("手动接驳");
     private final SettingGroup sgDig = settings.createGroup("挖掘");
     private final SettingGroup sgSeed = settings.createGroup("种子");
     private final SettingGroup sgRender = settings.createGroup("渲染");
@@ -355,9 +358,12 @@ public class FOVaultCorridor extends Module {
     private final CorridorDigger digger = new CorridorDigger();
     private VaultCorridorStore store = new VaultCorridorStore();
     private TrialChamberStore chamberStore = new TrialChamberStore();
+    private ManualDockStore dockStore = new ManualDockStore();
     /** 本份全局图纸里被识别为“内部已完工接驳站”的宝库坐标；到站不重复记账/清理。 */
     private final Set<Long> dockingStationKeys = new HashSet<>();
     private final TrialChamberListSetting trialList;
+    private final ManualDockSetting manualDock;
+    private ManualDockStore.Anchors manualAnchors = ManualDockStore.Anchors.NONE;
 
     private Stage stage = Stage.RECORDING;
     private List<CorridorNetwork.Node> nodes = new ArrayList<>();
@@ -419,6 +425,7 @@ public class FOVaultCorridor extends Module {
 
         store = VaultCorridorStore.load();
         chamberStore = TrialChamberStore.load();
+        dockStore = ManualDockStore.load();
         trialList = sgTrials.add(new TrialChamberListSetting.Builder()
             .name("试炼之地列表")
             .description("依次到 1~10 号试炼之地加载区块后点「确定当前位置」；每记录一座自动预演，每行右侧的「删除」可删任意号。")
@@ -429,6 +436,20 @@ public class FOVaultCorridor extends Module {
             .removeAtAction(this::removeChamberAt)
             .removeLastAction(this::removeLastChamber)
             .clearAction(this::clearChamberList)
+            .build());
+
+        manualDock = sgDock.add(new ManualDockSetting.Builder()
+            .name("手动接驳点")
+            .description("可选：站在海晶灯（当前地板方块）上记录手动出发点或手动接入点。两个都不选时沿用自动接驳；按服务器+维度保存，并随冻结图纸/断点恢复。")
+            .startSelected(() -> dockStore.anchors(currentScope()).hasStart())
+            .endSelected(() -> dockStore.anchors(currentScope()).hasEnd())
+            .startStatus(() -> manualPointStatus(dockStore.anchors(currentScope()).hasStart()))
+            .endStatus(() -> manualPointStatus(dockStore.anchors(currentScope()).hasEnd()))
+            .summary(this::manualRouteSummary)
+            .recordStart(this::recordManualStart)
+            .clearStart(this::clearManualStart)
+            .recordEnd(this::recordManualEnd)
+            .clearEnd(this::clearManualEnd)
             .build());
 
         FoStopKey.install(this);
@@ -467,6 +488,7 @@ public class FOVaultCorridor extends Module {
     public void onActivate() {
         store = VaultCorridorStore.load();
         chamberStore = TrialChamberStore.load();
+        dockStore = ManualDockStore.load();
         loadSeed();
         resetAll();
         lastDimension = mc.world == null ? null : mc.world.getRegistryKey();
@@ -476,7 +498,8 @@ public class FOVaultCorridor extends Module {
                 return;
             }
         }
-        if (mc.world != null && !chamberStore.chambers(currentScope()).isEmpty()) {
+        if (mc.world != null && (!chamberStore.chambers(currentScope()).isEmpty()
+            || dockStore.hasAny(currentScope()))) {
             rebuildManualPlan();
         } else {
             stage = Stage.RECORDING;
@@ -498,6 +521,7 @@ public class FOVaultCorridor extends Module {
         saveCheckpoint(true);
         store.saveIfDirty();
         chamberStore.saveIfDirty();
+        dockStore.saveIfDirty();
         stage = Stage.RECORDING;
     }
 
@@ -581,6 +605,7 @@ public class FOVaultCorridor extends Module {
         previewTunnels.clear();
         previewKeys.clear();
         dockingStationKeys.clear();
+        manualAnchors = ManualDockStore.Anchors.NONE;
         plannedRoutes.clear();
         planAnchor = null;
         planFrozen = false;
@@ -1579,6 +1604,121 @@ public class FOVaultCorridor extends Module {
         stage = Stage.RECORDING;
         notify("已清空 %d 座试炼之地列表%s；请到 1 号试炼之地重新记录。",
             removed, saved ? "" : "（保存失败，本次有效）");
+        ManualDockStore.Anchors a = dockStore.anchors(scope);
+        if (a.hasStart() && a.hasEnd() && !a.samePoint()) {
+            rebuildManualPlan();
+        }
+    }
+
+    // ==================== 手动接驳点（8.2p13） ====================
+
+    /** 设置页卡片状态：普通界面不显示坐标，只显示是否已选择与脚下方块名。 */
+    private String manualPointStatus(boolean selected) {
+        return selected ? "已选择 · 脚下：" + floorShortName() : "未选择";
+    }
+
+    private String floorShortName() {
+        String id = floorBlock.get() == null ? "minecraft:sea_lantern" : floorBlock.get().trim();
+        return "minecraft:sea_lantern".equals(id) ? "海晶灯" : id;
+    }
+
+    private String manualRouteSummary() {
+        ManualDockStore.Anchors a = dockStore.anchors(currentScope());
+        boolean s = a.hasStart();
+        boolean e = a.hasEnd();
+        if (!s && !e) {
+            return "自动接驳（不启用手动点，完全沿用现在）";
+        }
+        if (s && e) {
+            return "P0 手动出发 → 试炼之地 / 宝库 → P1 手动接入" + (a.samePoint() ? "（两点不能相同）" : "");
+        }
+        return s ? "P0 手动出发 → 试炼之地 / 宝库 → 自动接入"
+            : "自动起点 / 宝库 → P1 手动接入";
+    }
+
+    private boolean onConfiguredFloor(BlockPos pos) {
+        if (mc.world == null || pos == null) {
+            return false;
+        }
+        String want = floorBlock.get() == null ? "" : floorBlock.get().trim();
+        String actual = Registries.BLOCK.getId(mc.world.getBlockState(pos).getBlock()).toString();
+        return !want.isEmpty() && want.equals(actual);
+    }
+
+    private void recordManualAnchor(boolean start) {
+        String label = start ? "手动出发点" : "手动接入点";
+        if (!isActive()) {
+            notify("请先开启模块再记录%s。", label);
+            return;
+        }
+        if (mc.world == null || mc.player == null) {
+            notify("世界或玩家不可用，无法记录%s。", label);
+            return;
+        }
+        String scope = currentScope();
+        if (scope == null) {
+            notify("当前作用域不可用，无法记录%s。", label);
+            return;
+        }
+        BlockPos under = mc.player.getBlockPos().down();
+        if (!onConfiguredFloor(under)) {
+            notify("请先站在%s（当前地板方块）上，再点「记录脚下地板」。", floorShortName());
+            return;
+        }
+        boolean changed = start
+            ? dockStore.setStart(scope, under.getX(), under.getY(), under.getZ())
+            : dockStore.setEnd(scope, under.getX(), under.getY(), under.getZ());
+        boolean saved = dockStore.saveIfDirty();
+        if (!changed) {
+            notify("这个位置已经是当前%s。", label);
+        } else if (debugMode.get()) {
+            debugInfo("已记录%s (%d,%d,%d)，脚下方块 %s%s。", label,
+                under.getX(), under.getY(), under.getZ(), floorShortName(), saved ? "" : "（保存失败，本次有效）");
+        } else {
+            notify("已记录%s。", label);
+        }
+        ManualDockStore.Anchors a = dockStore.anchors(scope);
+        if (a.samePoint()) {
+            notify("注意：手动出发点和手动接入点不能是同一盏灯；请重新记录其中一个。");
+        }
+        rebuildManualPlan();
+    }
+
+    private void recordManualStart() {
+        recordManualAnchor(true);
+    }
+
+    private void recordManualEnd() {
+        recordManualAnchor(false);
+    }
+
+    private void clearManualAnchor(boolean start) {
+        String label = start ? "手动出发点" : "手动接入点";
+        if (!isActive()) {
+            notify("请先开启模块再清除%s。", label);
+            return;
+        }
+        String scope = currentScope();
+        if (scope == null) {
+            notify("当前作用域不可用，无法清除%s。", label);
+            return;
+        }
+        boolean changed = start ? dockStore.clearStart(scope) : dockStore.clearEnd(scope);
+        if (!changed) {
+            notify("当前没有%s可清除。", label);
+            return;
+        }
+        boolean saved = dockStore.saveIfDirty();
+        notify("已清除%s%s。", label, saved ? "" : "（保存失败，本次有效）");
+        rebuildManualPlan();
+    }
+
+    private void clearManualStart() {
+        clearManualAnchor(true);
+    }
+
+    private void clearManualEnd() {
+        clearManualAnchor(false);
     }
 
     /**
@@ -1597,35 +1737,59 @@ public class FOVaultCorridor extends Module {
         if (scope == null) {
             return;
         }
+        manualAnchors = dockStore.anchors(scope);
         List<TrialChamberRecord> records = chamberStore.chambers(scope);
-        if (records.isEmpty()) {
-            return;
-        }
-        Long seed = currentSeed();
-        if (seed == null) {
-            notify("没有可用的世界种子；请先在「种子」里填好并点「应用种子」。");
-            return;
-        }
-        Long storedSeed = chamberStore.seed(scope);
-        if (storedSeed == null || storedSeed.longValue() != seed.longValue()) {
-            notify("当前种子与已记录的试炼之地列表不一致；请恢复原种子或点「清空列表」重新记录。");
-            return;
-        }
-
-        // 8.2p10：先实扫纠正旧记录；未核对完的旧记录只留在存档里等待，绝不进入输入节点。
-        ReconciledChambers reconciled = reconcileLegacyChambers(scope);
-        List<UsableChamber> usable = reconciled.usable();
-        records = usable.stream().map(UsableChamber::record).toList();
-        if (reconciled.waitingForField() > 0) {
-            legacyRecheckTicks = 40;
-        }
-        if (records.isEmpty()) {
-            if (reconciled.waitingForField() > 0) {
-                notify("已记录的旧试炼之地含未核实的推演点，需加载对应区域完成现场实扫核对后才会出图纸；当前不生成路线。");
-            } else {
-                notify("已记录的试炼之地都已失效（现场没有真实不祥宝库），不生成路线。");
+        boolean hasManualStart = manualAnchors.hasStart();
+        boolean hasManualEnd = manualAnchors.hasEnd();
+        boolean directManual = records.isEmpty() && hasManualStart && hasManualEnd && !manualAnchors.samePoint();
+        if (records.isEmpty() && !directManual) {
+            if (manualAnchors.samePoint()) {
+                notify("手动出发点和手动接入点不能是同一盏灯；请重新记录其中一个。");
+            } else if (hasManualStart && !hasManualEnd) {
+                notify("只设置了手动出发点，还没有连接目标；请记录试炼之地，或同时设置手动接入点直接接驳两段旧隧道。");
+            } else if (!hasManualStart && hasManualEnd) {
+                notify("只设置了手动接入点，还没有起点；请先记录试炼之地，或同时设置手动出发点直接接驳两段旧隧道。");
             }
             return;
+        }
+        if (manualAnchors.samePoint()) {
+            notify("手动出发点和手动接入点不能是同一盏灯；请重新记录其中一个。");
+            return;
+        }
+        ReconciledChambers reconciled = new ReconciledChambers(List.of(), 0, false);
+        List<UsableChamber> usable = List.of();
+        if (!records.isEmpty()) {
+            Long seed = currentSeed();
+            if (seed == null) {
+                notify("没有可用的世界种子；请先在「种子」里填好并点「应用种子」。");
+                return;
+            }
+            Long storedSeed = chamberStore.seed(scope);
+            if (storedSeed == null || storedSeed.longValue() != seed.longValue()) {
+                notify("当前种子与已记录的试炼之地列表不一致；请恢复原种子或点「清空列表」重新记录。");
+                return;
+            }
+
+            // 8.2p10：先实扫纠正旧记录；未核对完的旧记录只留在存档里等待，绝不进入输入节点。
+            reconciled = reconcileLegacyChambers(scope);
+            usable = reconciled.usable();
+            records = usable.stream().map(UsableChamber::record).toList();
+            if (reconciled.waitingForField() > 0) {
+                legacyRecheckTicks = 40;
+            }
+            if (records.isEmpty()) {
+                if (hasManualStart && hasManualEnd) {
+                    // 旧记录已全部失效，但两盏手动灯都还在：仍允许直连，不伪造旧宝库路线。
+                    directManual = true;
+                } else {
+                    if (reconciled.waitingForField() > 0) {
+                        notify("已记录的旧试炼之地含未核实的推演点，需加载对应区域完成现场实扫核对后才会出图纸；当前不生成路线。");
+                    } else {
+                        notify("已记录的试炼之地都已失效（现场没有真实不祥宝库），不生成路线。");
+                    }
+                    return;
+                }
+            }
         }
 
         List<TrialChainPlan.ChamberInput> inputs = new ArrayList<>();
@@ -1666,15 +1830,24 @@ public class FOVaultCorridor extends Module {
                 r.anchorX(), r.anchorY(), r.anchorZ(), dockingOnly));
         }
         store.saveIfDirty();
-        if (inputs.isEmpty()) {
+        if (inputs.isEmpty() && !directManual) {
             notify("已记录的试炼之地里没有可接入的宝库（可能都已经放弃）。");
             return;
         }
         boolean hasPendingVaults = inputs.stream().anyMatch(input -> !input.dockingOnly());
         List<CorridorNetwork.Node> physicalVaults = recordedVaultNodes();
-        TrialChainPlan.Plan plan = TrialChainPlan.build(inputs, physicalVaults);
+        TrialChainPlan.Plan plan = TrialChainPlan.build(inputs, physicalVaults,
+            manualAnchors.startNode(), manualAnchors.endNode());
         if (plan.isEmpty()) {
-            notify("全局链为空，无法预演。");
+            if (hasManualStart && !hasManualEnd && inputs.isEmpty()) {
+                notify("只设置了手动出发点，没有待连接宝库或手动接入点；请记录试炼之地，或设置手动接入点直连。");
+            } else if (!hasManualStart && hasManualEnd && inputs.isEmpty()) {
+                notify("只设置了手动接入点，没有自动起点或待连接宝库；请记录试炼之地，或设置手动出发点直连。");
+            } else if (hasManualStart || hasManualEnd) {
+                notify("手动接驳路线规划失败：可能被宝库/障碍挡住或两盏灯位置不可达，请调整手动点或补记录宝库。");
+            } else {
+                notify("全局链为空，无法预演。");
+            }
             return;
         }
         CorridorNetwork.Node plannedRoot = plan.nodes().get(plan.rootIndex());
@@ -1682,17 +1855,17 @@ public class FOVaultCorridor extends Module {
         int plannedRootX = plannedRoot.x();
         int plannedRootY = plannedRoot.y();
         int plannedRootZ = plannedRoot.z();
-        TrialChamberRecord firstRecord = records.stream()
+        TrialChamberRecord firstRecord = plannedRoot.isVault() ? records.stream()
             .filter(r -> r.entryX() == plannedRootX && r.entryY() == plannedRootY && r.entryZ() == plannedRootZ)
-            .findFirst().orElse(null);
+            .findFirst().orElse(null) : null;
         // 首选入口还在时沿用记录时的真实站位，保证和成本比较/预演使用同一锚点；
         // 首选入口已被连完/放弃而换了根节点时，旧锚点不可再用：按新根在真实世界里找落脚点，
         // 并把“首选入口=新根、锚点=新站位”回填给纯逻辑规划器重新排一次，避免排序与施工图纸起点头不一致。
-        boolean recordedAnchorStillApplies = firstRecord != null
+        boolean recordedAnchorStillApplies = plannedRoot.isManualStart() || (firstRecord != null
             && plannedAnchor.getX() == firstRecord.anchorX()
             && plannedAnchor.getY() == firstRecord.anchorY()
-            && plannedAnchor.getZ() == firstRecord.anchorZ();
-        if (!recordedAnchorStillApplies) {
+            && plannedAnchor.getZ() == firstRecord.anchorZ());
+        if (!recordedAnchorStillApplies && plannedRoot.isVault()) {
             BlockPos rootPos = new BlockPos(plannedRoot.x(), plannedRoot.y(), plannedRoot.z());
             BlockPos safe = safeStandNear(rootPos);
             if (safe != null && !safe.equals(rootPos) && !safe.equals(plannedAnchor)) {
@@ -1703,7 +1876,8 @@ public class FOVaultCorridor extends Module {
                     plannedRoot, safe.getX(), safe.getY(), safe.getZ(), original.dockingOnly());
                 List<TrialChainPlan.ChamberInput> adjusted = new ArrayList<>(inputs);
                 adjusted.set(0, pinned);
-                TrialChainPlan.Plan replanned = TrialChainPlan.build(adjusted, physicalVaults);
+                TrialChainPlan.Plan replanned = TrialChainPlan.build(adjusted, physicalVaults,
+                    manualAnchors.startNode(), manualAnchors.endNode());
                 if (!replanned.isEmpty()) {
                     plan = replanned;
                     plannedRoot = plan.nodes().get(plan.rootIndex());
@@ -1765,6 +1939,20 @@ public class FOVaultCorridor extends Module {
         return sb.toString();
     }
 
+    /** 图纸指纹 = 试炼之地列表 + 手动接驳点；没有手动点时保持旧指纹逐字不变，旧断点仍可恢复。 */
+    private String planSignature(String scope, List<TrialChamberRecord> records) {
+        String base = chamberSignature(scope, records);
+        ManualDockStore.Anchors a = dockStore.anchors(scope);
+        if (a.isEmpty()) {
+            return base;
+        }
+        return base + "|manualStart:" + pointSig(a.start()) + "|manualEnd:" + pointSig(a.end());
+    }
+
+    private static String pointSig(ManualDockStore.Point p) {
+        return p == null ? "-" : p.x() + "," + p.y() + "," + p.z();
+    }
+
     /**
      * 保存当前冻结图纸与施工进度。每 tick 仅在关键字段变化时写盘；关闭模块时强制保存。
      * 路线只在“建造/用户修改列表”时计算一次，重开模块只恢复本快照，不再按剩余宝库重算。
@@ -1782,10 +1970,11 @@ public class FOVaultCorridor extends Module {
             return;
         }
         List<TrialChamberRecord> records = chamberStore.chambers(scope);
-        if (records.isEmpty()) {
+        ManualDockStore.Anchors anchors = dockStore.anchors(scope);
+        if (records.isEmpty() && !(anchors.hasStart() && anchors.hasEnd())) {
             return;
         }
-        String chamberSig = chamberSignature(scope, records);
+        String chamberSig = planSignature(scope, records);
         boolean routeActive = route != null && targetNode != null && !faces.isEmpty()
             && faceIndex >= 0 && faceIndex < faces.size();
         String stateSig = scope + "|" + seed + "|" + chamberSig + "|" + planAnchor + "|" + rootIndex
@@ -1811,8 +2000,13 @@ public class FOVaultCorridor extends Module {
         if (scope == null || seed == null || !scope.equals(cp.scope()) || seed.longValue() != cp.seed()) {
             return false;
         }
+        manualAnchors = dockStore.anchors(scope);
         List<TrialChamberRecord> records = chamberStore.chambers(scope);
-        if (records.isEmpty() || !chamberSignature(scope, records).equals(cp.signature())) {
+        if (!planSignature(scope, records).equals(cp.signature())) {
+            return false;
+        }
+        ManualDockStore.Anchors anchors = dockStore.anchors(scope);
+        if (records.isEmpty() && !(anchors.hasStart() && anchors.hasEnd())) {
             return false;
         }
         // 含未核实推演点的旧记录不允许用旧 checkpoint 直接复活假图纸；必须先经现场实扫纠正。
@@ -2351,8 +2545,11 @@ public class FOVaultCorridor extends Module {
         if (planned == null) {
             // 图纸缺失（预演就规划失败）：只能按现场站位补一张，从这一段起不再是严格照图。
             BlockPos start = mc.player.getBlockPos();
-            planned = CorridorGeometry.planRoute(start.getX(), start.getY(), start.getZ(),
-                target.x(), target.y(), target.z());
+            planned = target.isManualEnd()
+                ? CorridorGeometry.planRouteToLantern(start.getX(), start.getY(), start.getZ(),
+                    target.x(), target.y(), target.z())
+                : CorridorGeometry.planRoute(start.getX(), start.getY(), start.getZ(),
+                    target.x(), target.y(), target.z());
             if (planned == null) {
                 targetNode = target;
                 route = null;
@@ -2692,7 +2889,7 @@ public class FOVaultCorridor extends Module {
      * 新尾段出口必须仍是原出口，才能保证后续段锚点不变。成功后原位替换当前 plannedRoutes[stepIndex]。
      */
     private boolean tryRepairBlockedSuffix(String reason) {
-        if (route == null || targetNode == null || faceIndex < 0 || faceIndex >= faces.size()
+        if (route == null || targetNode == null || !targetNode.isVault() || faceIndex < 0 || faceIndex >= faces.size()
             || stepIndex < 0 || stepIndex >= plannedRoutes.size() || plannedRoutes.get(stepIndex) == null
             || suffixRepairAttempts >= 3) {
             return false;
@@ -2875,7 +3072,7 @@ public class FOVaultCorridor extends Module {
 
     /** 只有当前目标的宝库本体允许占着右列格不被挖；其他保护方块出现在通道里都要暂停。 */
     private boolean allowedTargetCell(CorridorGeometry.Face face, BlockPos pos) {
-        return targetNode != null
+        return targetNode != null && targetNode.isVault()
             && pos.getX() == targetNode.x() && pos.getY() == targetNode.y() && pos.getZ() == targetNode.z()
             && face.hasVaultOnRight(targetNode.x(), targetNode.z());
     }
@@ -2901,6 +3098,22 @@ public class FOVaultCorridor extends Module {
 
     private void endEdge() {
         if (targetNode != null) {
+            if (targetNode.isManualEnd()) {
+                cleanedEdge = false;
+                if (debugMode.get()) {
+                    debugInfo("已接入手动海晶灯接驳点 (%d,%d,%d)；旧隧道原地保留，不重挖、不清理、不记账宝库。",
+                        targetNode.x(), targetNode.y(), targetNode.z());
+                } else {
+                    notify("已接入手动海晶灯接驳点；旧隧道原地保留，不重挖、不清理。");
+                }
+                advanceEdge();
+                return;
+            }
+            if (!targetNode.isVault()) {
+                cleanedEdge = false;
+                advanceEdge();
+                return;
+            }
             if (mc.world != null
                 && mc.world.getChunkManager().isChunkLoaded(targetNode.x() >> 4, targetNode.z() >> 4)
                 && !(mc.world.getBlockState(new BlockPos(targetNode.x(), targetNode.y(), targetNode.z()))
@@ -2983,7 +3196,7 @@ public class FOVaultCorridor extends Module {
     }
 
     private void markConnected(CorridorNetwork.Node node) {
-        if (node == null) {
+        if (node == null || !node.isVault()) {
             return;
         }
         predicted.remove(BlockPos.asLong(node.x(), node.y(), node.z()));
@@ -3041,7 +3254,8 @@ public class FOVaultCorridor extends Module {
 
     private CorridorDigger.Options options() {
         return new CorridorDigger.Options(reach.get(), pickPercent.get(), stuckTicks.get(),
-            autoWalk.get(), stepMode.get(), floorBlock.get(), minFloor.get(), vaultKeys(), targetNode);
+            autoWalk.get(), stepMode.get(), floorBlock.get(), minFloor.get(), vaultKeys(),
+            targetNode != null && targetNode.isVault() ? targetNode : null);
     }
 
     private Set<Long> vaultKeys() {
@@ -3059,7 +3273,9 @@ public class FOVaultCorridor extends Module {
             }
         }
         for (CorridorNetwork.Node node : nodes) {
-            keys.add(BlockPos.asLong(node.x(), node.y(), node.z()));
+            if (node.isVault()) {
+                keys.add(BlockPos.asLong(node.x(), node.y(), node.z()));
+            }
         }
         return keys;
     }
@@ -3263,6 +3479,26 @@ public class FOVaultCorridor extends Module {
         }
         if (renderRoute.get()) {
             renderPreviewTunnels(event);
+            renderManualAnchors(event);
+        }
+    }
+
+    /** 手动点标记：出发点绿色框、接入点琥珀色框，标在脚下那格地板方块上（原地不挖）。 */
+    private void renderManualAnchors(Render3DEvent event) {
+        if (manualAnchors == null) {
+            return;
+        }
+        if (manualAnchors.start() != null) {
+            ManualDockStore.Point p = manualAnchors.start();
+            SettingColor color = new SettingColor(52, 211, 153, 255);
+            event.renderer.box(p.x(), p.y(), p.z(), p.x() + 1, p.y() + 1, p.z() + 1,
+                color, color, ShapeMode.Lines, 0);
+        }
+        if (manualAnchors.end() != null) {
+            ManualDockStore.Point p = manualAnchors.end();
+            SettingColor color = new SettingColor(251, 191, 36, 255);
+            event.renderer.box(p.x(), p.y(), p.z(), p.x() + 1, p.y() + 1, p.z() + 1,
+                color, color, ShapeMode.Lines, 0);
         }
     }
 

@@ -82,12 +82,12 @@ public final class CorridorPlan {
         Set<Long> vaultKeys = new HashSet<>();
         if (physicalVaults != null) {
             for (CorridorNetwork.Node v : physicalVaults) {
-                if (v != null) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+                if (v != null && v.isVault()) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
             }
         }
         if (nodes != null) {
             for (CorridorNetwork.Node v : nodes) {
-                if (v != null) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
+                if (v != null && v.isVault()) vaultKeys.add(CorridorGeometry.vaultKey(v.x(), v.y(), v.z()));
             }
         }
 
@@ -98,9 +98,14 @@ public final class CorridorPlan {
                 continue;
             }
             CorridorNetwork.Node target = nodes.get(step.to());
-            CorridorGeometry.Route route = from == null ? null
-                : CorridorGeometry.planRoute(from[0], from[1], from[2],
-                    target.x(), target.y(), target.z(), previous, vaultKeys, previousFace);
+            CorridorGeometry.Route route = null;
+            if (from != null && target != null && !target.isManualStart()) {
+                route = target.isManualEnd()
+                    ? CorridorGeometry.planRouteToLantern(from[0], from[1], from[2],
+                        target.x(), target.y(), target.z(), previous, vaultKeys, previousFace)
+                    : CorridorGeometry.planRoute(from[0], from[1], from[2],
+                        target.x(), target.y(), target.z(), previous, vaultKeys, previousFace);
+            }
             if (route == null || route.faces().isEmpty()) {
                 routes.add(null);
                 continue;

@@ -4,7 +4,9 @@ import com.fo.addon.ancient.core.AncientJson;
 import com.fo.addon.vault.CorridorGeometry.Axis;
 import com.fo.addon.vault.CorridorGeometry.Face;
 import com.fo.addon.vault.CorridorGeometry.Route;
+import com.fo.addon.vault.CorridorGeometry.TargetMode;
 import com.fo.addon.vault.CorridorNetwork.Node;
+import com.fo.addon.vault.CorridorNetwork.NodeKind;
 import com.fo.addon.vault.CorridorNetwork.Step;
 import net.fabricmc.loader.api.FabricLoader;
 
@@ -108,7 +110,11 @@ public final class VaultCorridorCheckpointStore {
         for (int i = 0; i < d.nodes().size(); i++) {
             Node n = d.nodes().get(i);
             if (i > 0) sb.append(',');
-            sb.append('[').append(n.x()).append(',').append(n.y()).append(',').append(n.z()).append(']');
+            sb.append('[').append(n.x()).append(',').append(n.y()).append(',').append(n.z());
+            if (!n.isVault()) {
+                sb.append(",\"").append(n.kind().name()).append('"');
+            }
+            sb.append(']');
         }
         sb.append("],\"steps\":[");
         for (int i = 0; i < d.steps().size(); i++) {
@@ -122,7 +128,11 @@ public final class VaultCorridorCheckpointStore {
             Route r = d.routes().get(i);
             sb.append("{\"start\":[").append(r.startX()).append(',').append(r.startY()).append(',').append(r.startZ())
                 .append("],\"vault\":[").append(r.vaultX()).append(',').append(r.vaultY()).append(',').append(r.vaultZ())
-                .append("],\"faces\":[");
+                .append("]");
+            if (r.targetMode() != TargetMode.VAULT) {
+                sb.append(",\"target\":\"").append(r.targetMode().name()).append('"');
+            }
+            sb.append(",\"faces\":[");
             for (int j = 0; j < r.faces().size(); j++) {
                 Face f = r.faces().get(j);
                 if (j > 0) sb.append(',');
@@ -163,9 +173,9 @@ public final class VaultCorridorCheckpointStore {
             List<Node> nodes = new ArrayList<>();
             if (root.get("nodes") instanceof List<?> rawNodes) {
                 for (Object raw : rawNodes) {
-                    int[] a = ints(raw, 3);
-                    if (a == null) return null;
-                    nodes.add(new Node(a[0], a[1], a[2]));
+                    Node node = node(raw);
+                    if (node == null) return null;
+                    nodes.add(node);
                 }
             }
             List<Step> steps = new ArrayList<>();
@@ -183,6 +193,11 @@ public final class VaultCorridorCheckpointStore {
                     int[] start = ints(rm.get("start"), 3);
                     int[] vault = ints(rm.get("vault"), 3);
                     if (start == null || vault == null || !(rm.get("faces") instanceof List<?> rawFaces)) return null;
+                    TargetMode targetMode = TargetMode.VAULT;
+                    if (rm.containsKey("target")) {
+                        if (!(rm.get("target") instanceof String targetName)) return null;
+                        targetMode = TargetMode.valueOf(targetName);
+                    }
                     List<Face> faces = new ArrayList<>();
                     for (Object rawFace : rawFaces) {
                         if (!(rawFace instanceof List<?> lf) || lf.size() != 6 || !(lf.get(0) instanceof String axisName)) {
@@ -193,7 +208,7 @@ public final class VaultCorridorCheckpointStore {
                             (int) num(lf.get(3)), (int) num(lf.get(4)), (int) num(lf.get(5))));
                     }
                     routes.add(new Route(List.of(), List.copyOf(faces), start[0], start[2], start[1],
-                        vault[0], vault[1], vault[2]));
+                        vault[0], vault[1], vault[2], targetMode));
                 }
             }
             if (nodes.isEmpty() || routes.size() != steps.size()) return null;
@@ -213,6 +228,21 @@ public final class VaultCorridorCheckpointStore {
     private static long num(Object value) {
         if (value instanceof Number n) return n.longValue();
         throw new IllegalArgumentException("not a number");
+    }
+
+    /** 旧存档节点只有 [x,y,z]（默认宝库）；新存档手动锚点多一个类型字符串。 */
+    private static Node node(Object raw) {
+        if (!(raw instanceof List<?> list) || list.size() < 3 || list.size() > 4) {
+            return null;
+        }
+        NodeKind kind = NodeKind.VAULT;
+        if (list.size() == 4) {
+            if (!(list.get(3) instanceof String kindName)) {
+                return null;
+            }
+            kind = NodeKind.valueOf(kindName);
+        }
+        return new Node((int) num(list.get(0)), (int) num(list.get(1)), (int) num(list.get(2)), kind);
     }
 
     private static boolean bool(Object value) {
