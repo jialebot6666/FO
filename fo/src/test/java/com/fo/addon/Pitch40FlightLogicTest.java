@@ -20,9 +20,11 @@ class Pitch40FlightLogicTest {
     }
 
     @Test
-    void upperIsClampedToWorldHeight() {
-        assertEquals(Pitch40FlightLogic.MAX_UPPER, Pitch40FlightLogic.upperFor(400), 1e-9);
-        assertEquals(Pitch40FlightLogic.MIN_UPPER, Pitch40FlightLogic.upperFor(-200), 1e-9);
+    void upperIsNotClampedAtHighAltitude() {
+        // jefff 不钳制：1000 格开就是上界 995，不能像 7.6p2/p3 那样被钳回 320
+        assertEquals(995.0, Pitch40FlightLogic.upperFor(1000), 1e-9);
+        assertEquals(4995.0, Pitch40FlightLogic.upperFor(5000), 1e-9);
+        assertEquals(-205.0, Pitch40FlightLogic.upperFor(-200), 1e-9);
     }
 
     @Test
@@ -30,61 +32,75 @@ class Pitch40FlightLogicTest {
         assertEquals(41.0, Pitch40FlightLogic.gapOf(40), 1e-9);
         assertEquals(41.0, Pitch40FlightLogic.gapOf(10), 1e-9);
         assertEquals(60.0, Pitch40FlightLogic.gapOf(60), 1e-9);
-        assertEquals(200.0, Pitch40FlightLogic.gapOf(999), 1e-9);
+        assertEquals(999.0, Pitch40FlightLogic.gapOf(999), 1e-9);
+        assertEquals(Pitch40FlightLogic.MAX_GAP, Pitch40FlightLogic.gapOf(5000), 1e-9);
     }
 
     @Test
     void lowerFollowsUpperAndGap() {
         double upper = Pitch40FlightLogic.upperFor(300);
         assertEquals(235.0, Pitch40FlightLogic.lowerFor(upper, 60), 1e-9);
+        // 1000 格高开：上界 995、下界 935（跟 jefff 一致）
+        assertEquals(935.0, Pitch40FlightLogic.lowerFor(Pitch40FlightLogic.upperFor(1000), 60), 1e-9);
         // 间距填 0 也按 41 算，保证“离下界 40 格”的启动校验能过
         assertEquals(upper - 41.0, Pitch40FlightLogic.lowerFor(upper, 0), 1e-9);
     }
 
-    // ---- 补烟花（必须真抬头） ----
+    // ---- 补烟花（必须大幅抬头 + 每轮限量） ----
 
     @Test
-    void boostsWhenClimbingLookingUpAndFallingSlowly() {
-        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.06, -30f, -0.05, 0));
+    void boostsWhenClimbingLookingSteeplyUpAndFallingSlowly() {
+        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.06, -45f, -0.05, 0, 0, 1));
     }
 
     @Test
     void doesNotBoostWhileCooldown() {
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.5, -30f, -0.05, 3));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.5, -45f, -0.05, 3, 0, 2));
     }
 
     @Test
     void doesNotBoostWhenNotClimbing() {
-        assertFalse(Pitch40FlightLogic.shouldBoost(false, true, 280, 295, -0.5, -30f, -0.05, 0));
+        assertFalse(Pitch40FlightLogic.shouldBoost(false, true, 280, 295, -0.5, -45f, -0.05, 0, 0, 1));
     }
 
     @Test
     void doesNotBoostWhenNotGliding() {
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, false, 280, 295, -0.5, -30f, -0.05, 0));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, false, 280, 295, -0.5, -45f, -0.05, 0, 0, 1));
     }
 
     @Test
     void doesNotBoostAboveUpperBound() {
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 295, 295, -0.5, -30f, -0.05, 0));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 295, 295, -0.5, -45f, -0.05, 0, 0, 1));
     }
 
     @Test
-    void doesNotBoostWhileStillFacingDown() {
-        // 新版 Meteor 跌到下界后要十几刻才把头转到 -54.77°，这期间放烟花等于沿视线往下推
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, 37.72f, -0.05, 0));
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, 0f, -0.05, 0));
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, -5f, -0.05, 0));
+    void doesNotBoostWhenNotSteeplyUp() {
+        // 新版 Meteor 跌到下界后要十几刻才把头转到 -54.77°，这期间放烟花等于沿视线往下推；
+        // 扫回一半（-35° 以上）再补推力方向已经不够陡了，也不补。
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, 37.72f, -0.05, 0, 0, 1));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, 0f, -0.05, 0, 0, 1));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, -20f, -0.05, 0, 0, 1));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, -34.9f, -0.05, 0, 0, 1));
     }
 
     @Test
     void boostPitchGateIsInclusive() {
-        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, Pitch40FlightLogic.BOOST_MAX_PITCH, -0.05, 0));
+        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, Pitch40FlightLogic.BOOST_MAX_PITCH, -0.05, 0, 0, 1));
+    }
+
+    @Test
+    void doesNotBoostAfterPerClimbCapReached() {
+        // 本轮已经补过 1 发（上限 1）→ 后面仰角再陡、速度再掉也不补
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, -50f, -0.05, 0, 1, 1));
+        // 上限调到 2 就还能补第二发
+        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, -50f, -0.05, 0, 1, 2));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 230, 295, -0.9, -50f, -0.05, 0, 2, 2));
     }
 
     @Test
     void thresholdIsStrict() {
-        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.05, -30f, -0.05, 0));
-        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.0501, -30f, -0.05, 0));
+        assertFalse(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.05, -45f, -0.05, 0, 0, 1));
+        assertTrue(Pitch40FlightLogic.shouldBoost(true, true, 280, 295, -0.0501, -45f, -0.05, 0, 0, 1));
     }
 
     // ---- 掉界兜底 ----

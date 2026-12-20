@@ -20,7 +20,7 @@ import net.minecraft.item.Items;
 import net.minecraft.util.Hand;
 
 /**
- * FO Pitch40 修复版（7.6p3 重写判定，修 7.6p2 的一堆逻辑 bug）。
+ * FO Pitch40 修复版（7.6p3 重写判定；7.6p4 去掉上下界钳制 + 补烟花收窄到陡抬头段并限制每轮发数）。
  *
  * <p>把 jefff 的 {@code Pitch40Util} 搬过来：强制 Meteor 鞘翅飞行切 Pitch40、滑翔中自动接管、
  * 掉线/排队后自动续飞、到顶自动抬边界、掉速自动补烟花。
@@ -43,9 +43,9 @@ public class FOPitch40Fix extends Module {
 
     private final Setting<Double> boundGap = sgGeneral.add(new DoubleSetting.Builder()
         .name("边界间距")
-        .description("上下界差多少格，也就是每轮俯冲多深。建议 41~60：新版 Meteor 的抬头周期有限，填太大每轮爬不回来反而越飞越低。")
+        .description("上下界差多少格，也就是每轮俯冲多深。跟 jefff 一样默认 60；新版 Meteor 的抬头周期有限，填太大每轮可能爬不回来。")
         .defaultValue(60)
-        .min(41).max(200)
+        .min(41).max(1000)
         .sliderMin(41).sliderMax(100)
         .visible(autoBounds::get)
         .build());
@@ -71,6 +71,15 @@ public class FOPitch40Fix extends Module {
         .defaultValue(10)
         .min(0).max(100)
         .sliderMin(0).sliderMax(60)
+        .visible(autoFirework::get)
+        .build());
+
+    private final Setting<Integer> maxFireworksPerClimb = sgGeneral.add(new IntSetting.Builder()
+        .name("每轮最多补几发")
+        .description("一次爬升里最多放几发烟花。新版 Meteor 抬头段很长，照 jefff 原判据会一轮连放 5~6 发；默认 1 发，嫌升得慢可调到 2~3。")
+        .defaultValue(1)
+        .min(1).max(10)
+        .sliderMin(1).sliderMax(5)
         .visible(autoFirework::get)
         .build());
 
@@ -118,6 +127,8 @@ public class FOPitch40Fix extends Module {
 
     private int fireworkCooldown;
     private int noticeCooldown;
+    /** 本轮爬升已经补了几发烟花（一轮最多「每轮最多补几发」）。 */
+    private int climbFireworks;
 
     private final Pitch40FlightLogic.ClimbTracker climb = new Pitch40FlightLogic.ClimbTracker();
 
@@ -153,6 +164,7 @@ public class FOPitch40Fix extends Module {
         engagedThisFlight = false;
         fireworkCooldown = 0;
         noticeCooldown = 0;
+        climbFireworks = 0;
         climb.reset();
 
         if (mc.player != null && mc.world != null) {
@@ -190,6 +202,7 @@ public class FOPitch40Fix extends Module {
     private void initInWorld() {
         initialized = true;
         boundsReady = false;
+        climbFireworks = 0;
         climb.reset();
         if (autoStartFly.get() && mc.player.isGliding()) {
             engage("【P40】检测到正在滑翔，自动接管鞘翅飞行");
@@ -203,6 +216,7 @@ public class FOPitch40Fix extends Module {
         boolean wasActive = elytraFly.isActive();
         resetBounds(mc.player.getY());
         boundsReady = true;
+        climbFireworks = 0;
         climb.reset();
         if (elytraFly.flightMode.get() != ElytraFlightModes.Pitch40) {
             elytraFly.flightMode.set(ElytraFlightModes.Pitch40);
@@ -269,12 +283,16 @@ public class FOPitch40Fix extends Module {
         double lower = elytraFly.pitch40lowerBounds.get();
 
         // 1) 爬升阶段推进 + 到顶判定
-        if (climb.tick(y, lower)) {
+        boolean wasClimbing = climb.isClimbing();
+        boolean apex = climb.tick(y, lower);
+        if (!wasClimbing && climb.isClimbing()) climbFireworks = 0; // 新一轮爬升开始，补烟花计数清零
+        if (apex) {
             if (autoBounds.get()) {
                 resetBounds(y);
                 if (debug.get()) info("【P40】到顶，边界抬到 Y=%.0f 附近。", y);
             }
             climb.finishClimb();
+            climbFireworks = 0;
             return;
         }
 
@@ -282,17 +300,21 @@ public class FOPitch40Fix extends Module {
         if (autoBounds.get() && climb.isClimbing() && Pitch40FlightLogic.shouldResetFallback(y, lower)) {
             resetBounds(y);
             climb.beginClimb(y);
+            climbFireworks = 0;
             if (debug.get()) info("【P40】跌破下界太多，边界就地重设到 Y=%.0f。", y);
         }
 
-        // 3) 补烟花：爬升阶段 + 抬头够陡 + 掉速 + 冷却到点
+        // 3) 补烟花：爬升阶段 + 仰角够陡 + 掉速 + 冷却到点 + 本轮没补满
         if (autoFirework.get()
             && Pitch40FlightLogic.shouldBoost(climb.isClimbing(), mc.player.isGliding(), y, upper,
-                mc.player.getVelocity().y, mc.player.getPitch(), velocityThreshold.get(), fireworkCooldown)) {
+                mc.player.getVelocity().y, mc.player.getPitch(), velocityThreshold.get(), fireworkCooldown,
+                climbFireworks, maxFireworksPerClimb.get())) {
             if (tryUseFirework()) {
                 fireworkCooldown = fireworkCooldownTicks.get();
+                climbFireworks++;
                 if (debug.get()) {
-                    info("【P40】补烟花：Y=%.0f vy=%.2f pitch=%.0f", y, mc.player.getVelocity().y, mc.player.getPitch());
+                    info("【P40】补烟花（本轮第 %d 发）：Y=%.0f vy=%.2f pitch=%.0f",
+                        climbFireworks, y, mc.player.getVelocity().y, mc.player.getPitch());
                 }
             } else {
                 fireworkCooldown = 20;
@@ -321,6 +343,7 @@ public class FOPitch40Fix extends Module {
         if (elytraFly.isActive()) {
             resetBounds(mc.player.getY());
             boundsReady = true;
+            climbFireworks = 0;
             climb.reset();
             info("【P40】重连后已重设边界：上界 %.0f / 下界 %.0f。",
                 elytraFly.pitch40upperBounds.get(), elytraFly.pitch40lowerBounds.get());

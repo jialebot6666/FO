@@ -15,8 +15,8 @@ package com.fo.addon.utils;
  *       先记阶段最低点，从低点回升 {@link #ARM_RISE} 格才“武装”到顶计时；之后连续
  *       {@link #APEX_SETTLE_TICKS} 刻没创出新高（容差 {@link #NEW_HIGH_EPS}）才判到顶。</li>
  *   <li><b>到顶</b>：上界 = 当前高度 - 5，下界 = 上界 - 间距（间距钳在 [{@link #MIN_GAP}, {@link #MAX_GAP}]）。</li>
- *   <li><b>补烟花</b>：爬升阶段 + 正在滑翔 + 实际俯仰角已经抬头（&le; {@link #BOOST_MAX_PITCH}，
- *       否则烟花沿视线会把人往下推）+ 未到上界 + 竖直速度低于阈值 + 冷却到点。</li>
+ *   <li><b>补烟花</b>：爬升阶段 + 正在滑翔 + 实际俯仰角已经大幅抬头（&le; {@link #BOOST_MAX_PITCH}，
+ *       否则烟花沿视线会把人往下推）+ 未到上界 + 竖直速度低于阈值 + 冷却到点 + 本轮没补满（默认每轮 1 发）。</li>
  *   <li><b>兜底</b>：爬升阶段跌破下界 {@link #FALLBACK_DROP} 格（没烟花/被卡住）就地重设一轮。</li>
  * </ul>
  */
@@ -28,12 +28,8 @@ public final class Pitch40FlightLogic {
     /** 边界间距下限：Meteor 要求“离下界至少 40 格”，40 正好卡边界，41 才稳。 */
     public static final double MIN_GAP = 41.0;
 
-    /** 边界间距上限，防手滑填个几千把区块拉爆。 */
-    public static final double MAX_GAP = 200.0;
-
-    /** 上界允许范围（世界高度 -64 ~ 320）。 */
-    public static final double MIN_UPPER = -64.0;
-    public static final double MAX_UPPER = 320.0;
+    /** 边界间距上限，只防手滑填个天文数字。 */
+    public static final double MAX_GAP = 1000.0;
 
     /** 到顶判定：连续多少刻没创出新高。 */
     public static final int APEX_SETTLE_TICKS = 3;
@@ -47,18 +43,24 @@ public final class Pitch40FlightLogic {
     /** 爬升阶段跌破下界这么多格就兜底重设（新 Meteor 抬头过渡期本来就会往下掉十来格，别设小了）。 */
     public static final double FALLBACK_DROP = 30.0;
 
-    /** 补烟花要求实际俯仰角不高于这个值（即至少抬头 10°）。 */
-    public static final float BOOST_MAX_PITCH = -10.0f;
+    /**
+     * 补烟花要求实际俯仰角不高于这个值（至少抬头 35°）。
+     *
+     * <p>新版锯齿的仰角从 -54.77° 以 0.90°/刻 慢慢扫回 +37.72°，全程约 100 刻；
+     * 若门槛放到 -10°，「虽然仰着但已经接近平飞」的几十刻也会补，火箭推力大半变水平、一轮连补好几发。
+     * 收到 -35° 后只在刚抬头、最陡的那 ~22 刻（真正把推力换成高度）里补。
+     */
+    public static final float BOOST_MAX_PITCH = -35.0f;
 
     private Pitch40FlightLogic() {
     }
 
-    /** 上界 = 当前高度 - 5，钳在世界高度内。 */
+    /** 上界 = 当前高度 - 5（跟 jefff 一样不做世界高度钳制：1000 格高开就是 995，要能飞到哪就设到哪）。 */
     public static double upperFor(double y) {
-        return clamp(y - UPPER_OFFSET, MIN_UPPER, MAX_UPPER);
+        return y - UPPER_OFFSET;
     }
 
-    /** 间距钳位：不到 41 一律按 41，超 200 按 200。 */
+    /** 间距钳位：不到 41 一律按 41（Meteor 的启动校验），上限只防手滑。 */
     public static double gapOf(double requested) {
         return clamp(requested, MIN_GAP, MAX_GAP);
     }
@@ -69,15 +71,20 @@ public final class Pitch40FlightLogic {
     }
 
     /**
-     * 补烟花判据：爬升阶段 + 正在滑翔 + 冷却好了 + 还没到上界 + 玩家真的抬着头（pitch &le; -10°）+ 掉速。
+     * 补烟花判据：爬升阶段 + 正在滑翔 + 冷却好了 + 本轮还没补满 + 还没到上界 + 玩家真的在大幅抬头
+     * （pitch &le; -35°）+ 掉速。
      *
      * <p>抬头门槛是这次重写的关键：新 Meteor 跌到下界后要十几刻才能把头从 +37.72° 转到 -54.77°，
-     * 这期间 vy 还是负的，若照 jefff 老规则立刻放烟花，玩家脸朝下，火箭沿视线把人越推越低。
+     * 这期间 vy 还是负的，若照 jefff 老规则立刻放烟花，玩家脸朝下，火箭沿视线把人越推越低；
+     * 而扫回了一半（低头到 -10° 以上）再补，推力方向已经不够陡，纯浪费。
+     * 配合每轮上限（默认 1 发）把次数压回 jefff 那种「偶尔补一发」。
      */
     public static boolean shouldBoost(boolean climbing, boolean gliding, double y, double upper,
-                                      double vy, float pitch, double threshold, int cooldownTicks) {
+                                      double vy, float pitch, double threshold, int cooldownTicks,
+                                      int shotsThisClimb, int maxShotsPerClimb) {
         if (!climbing || !gliding) return false;
         if (cooldownTicks > 0) return false;
+        if (shotsThisClimb >= maxShotsPerClimb) return false;
         if (y >= upper) return false;
         if (pitch > BOOST_MAX_PITCH) return false;
         return vy < threshold;
