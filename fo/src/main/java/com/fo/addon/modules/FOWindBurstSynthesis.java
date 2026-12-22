@@ -9,11 +9,11 @@ import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.EnumSetting;
-import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
+import meteordevelopment.meteorclient.systems.modules.combat.KillAura;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
@@ -46,7 +46,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * FO 风暴三合成 —— 自动把风爆 I / II 附魔书在铁砧合成为风爆 III 附魔书（Lotus 2 代附魔平台）。
+ * FO 风暴三合成 —— 自动把风爆 I / II 附魔书在铁砧合成为风爆 III 附魔书。
  *
  * <p><b>平台</b>（借鉴 xiaohe66-meteor-lotus 的 AutoEnchantment 平台识别）：
  * <ul>
@@ -57,7 +57,7 @@ import java.util.List;
  *
  * <p><b>流程</b>：扫描平台 → 背包有风爆 III 就送输出箱；有成对的 I/II 就上铁砧合；
  * 凑不成对就开输入箱按「优先补 II、再补 I、一次最多补 2 本」拿书；
- * 铁砧等级不够就去补经验（附魔之瓶 或 开 FO 杀戮光环刷经验塔）；
+ * 铁砧等级不够就去补经验（自动开彗星端杀戮光环刷经验塔）；
  * 背包剩下凑不成对的余书会塞回输入箱，最后没有可合的自动关闭（可在设置里关掉，改成每 5 秒回看输入箱）。
  *
  * <p><b>铁砧花费预检</b>：开铁砧界面之前先用一个影子 {@link AnvilScreenHandler} 算好这次要花几级，
@@ -91,8 +91,7 @@ public class FOWindBurstSynthesis extends Module {
     // ==================== 设置 ====================
 
     public enum XpSource {
-        BOTTLES("附魔之瓶"),
-        KILL_AURA("经验塔（杀戮光环）");
+        KILL_AURA("杀戮光环");
 
         private final String cn;
 
@@ -108,18 +107,8 @@ public class FOWindBurstSynthesis extends Module {
 
     private final Setting<XpSource> xpSource = sgGeneral.add(new EnumSetting.Builder<XpSource>()
         .name("经验来源")
-        .description("铁砧等级不够时怎么补经验：扔附魔之瓶，或者开 FO 杀戮光环刷经验塔。")
-        .defaultValue(XpSource.BOTTLES)
-        .build());
-
-    private final Setting<Integer> xpThrowDelay = sgGeneral.add(new IntSetting.Builder()
-        .name("丢瓶延迟")
-        .description("扔附魔之瓶的间隔（刻）。")
-        .defaultValue(5)
-        .min(0)
-        .max(40)
-        .sliderRange(0, 20)
-        .visible(() -> xpSource.get() == XpSource.BOTTLES)
+        .description("铁砧等级不够时怎么补经验：开杀戮光环补经验。")
+        .defaultValue(XpSource.KILL_AURA)
         .build());
 
     private final Setting<Boolean> autoReplaceAnvil = sgGeneral.add(new BoolSetting.Builder()
@@ -155,7 +144,6 @@ public class FOWindBurstSynthesis extends Module {
         RETURN_GO,
         RETURN_OPEN,
         RETURN_PUT,
-        XP_BOTTLES,
         XP_KILL,
         WAIT,
         DONE
@@ -199,13 +187,11 @@ public class FOWindBurstSynthesis extends Module {
 
     // 经验
     private int neededCost;
-    private int xpLastLevel;
-    private int xpNoProgressTicks;
     private boolean killAuraOwned;
 
     public FOWindBurstSynthesis() {
         super(AddonTemplate.CATEGORY, "FO 风暴三合成",
-            "自动把风爆 I/II 附魔书在铁砧合成成风爆 III 附魔书（Lotus 2 代附魔平台）。");
+            "自动把风爆 I/II 附魔书在铁砧合成成风爆 III 附魔书。");
         FoStopKey.install(this);
     }
 
@@ -239,8 +225,6 @@ public class FOWindBurstSynthesis extends Module {
         recallStep = 0;
         recallFailMessage = null;
         neededCost = 0;
-        xpLastLevel = -1;
-        xpNoProgressTicks = 0;
         killAuraOwned = false;
     }
 
@@ -277,11 +261,10 @@ public class FOWindBurstSynthesis extends Module {
         if (state != lastState) {
             lastState = state;
             stateTicks = 0;
-        } else if (state != State.SCAN && state != State.WAIT && state != State.DONE
-                && state != State.XP_BOTTLES) {
+        } else if (state != State.SCAN && state != State.WAIT && state != State.DONE) {
             if (++stateTicks > watchdogLimit()) {
                 fail(state == State.XP_KILL
-                    ? "等了 2 分钟等级还不够（经验塔没在刷？）"
+                    ? "等了 2 分钟等级还不够（杀戮光环没在打怪？）"
                     : "卡住了超过 30 秒，已自动停止");
                 return;
             }
@@ -306,7 +289,6 @@ public class FOWindBurstSynthesis extends Module {
             case RETURN_GO -> tickReturnGo();
             case RETURN_OPEN -> tickReturnOpen();
             case RETURN_PUT -> tickReturnPut();
-            case XP_BOTTLES -> tickXpBottles();
             case XP_KILL -> tickXpKill();
             case WAIT -> tickWait();
             case DONE -> {
@@ -1044,53 +1026,13 @@ public class FOWindBurstSynthesis extends Module {
     // ==================== 补经验 ====================
 
     private void beginXpReplenish() {
-        if (xpSource.get() == XpSource.BOTTLES) {
-            xpLastLevel = mc.player.experienceLevel;
-            xpNoProgressTicks = 0;
-            state = State.XP_BOTTLES;
-            return;
-        }
+        if (xpSource.get() != XpSource.KILL_AURA) return;
         if (!enableKillAura()) {
-            fail("找不到 FO 杀戮光环模块，没法刷经验塔");
+            fail("找不到杀戮光环模块，没法补经验");
             return;
         }
-        info("等级不够（需要 %d 级），已开 FO 杀戮光环刷经验塔", neededCost);
+        info("等级不够（需要 %d 级），已开杀戮光环补经验", neededCost);
         state = State.XP_KILL;
-    }
-
-    private void tickXpBottles() {
-        if (mc.player.experienceLevel >= neededCost) {
-            state = State.ANVIL_GO;
-            return;
-        }
-        if (mc.player.experienceLevel != xpLastLevel) {
-            xpLastLevel = mc.player.experienceLevel;
-            xpNoProgressTicks = 0;
-        } else if (++xpNoProgressTicks > 20 * 30) {
-            fail("扔了 30 秒附魔之瓶等级没涨（检查背包里有没有附魔之瓶）");
-            return;
-        }
-
-        FindItemResult hotbar = InvUtils.findInHotbar(Items.EXPERIENCE_BOTTLE);
-        if (hotbar.found()) {
-            if (mc.player.getInventory().getSelectedSlot() != hotbar.slot()) {
-                selectSlot(hotbar.slot());
-            }
-            mc.player.setPitch(90.0f);
-            if (!mc.player.getMainHandStack().isOf(Items.EXPERIENCE_BOTTLE)) return;
-            mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
-            actionWait = Math.max(3, xpThrowDelay.get());
-            return;
-        }
-        FindItemResult bag = InvUtils.find(Items.EXPERIENCE_BOTTLE);
-        if (bag.found()) {
-            int empty = findEmptyHotbarSlot();
-            int target = empty >= 0 ? empty : mc.player.getInventory().getSelectedSlot();
-            InvUtils.move().from(bag.slot()).toHotbar(target);
-            actionWait = 2;
-            return;
-        }
-        fail("缺少附魔之瓶（背包和快捷栏里都没找到）");
     }
 
     private void tickXpKill() {
@@ -1100,13 +1042,13 @@ public class FOWindBurstSynthesis extends Module {
             return;
         }
         if (killAuraOwned) {
-            FOKillAura ka = Modules.get().get(FOKillAura.class);
+            KillAura ka = Modules.get().get(KillAura.class);
             if (ka != null && !ka.isActive()) ka.toggle();
         }
     }
 
     private boolean enableKillAura() {
-        FOKillAura ka = Modules.get().get(FOKillAura.class);
+        KillAura ka = Modules.get().get(KillAura.class);
         if (ka == null) return false;
         if (!ka.isActive()) {
             ka.toggle();
@@ -1120,7 +1062,7 @@ public class FOWindBurstSynthesis extends Module {
     private void releaseKillAura() {
         if (!killAuraOwned) return;
         killAuraOwned = false;
-        FOKillAura ka = Modules.get().get(FOKillAura.class);
+        KillAura ka = Modules.get().get(KillAura.class);
         if (ka != null && ka.isActive()) ka.toggle();
     }
 
