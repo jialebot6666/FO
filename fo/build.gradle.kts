@@ -34,6 +34,15 @@ repositories {
         name = "seedfinding"
         url = uri("https://maven.seedfinding.com/")
     }
+    // REI 1.21.11（FO 搜索高亮模块编译期依赖，见下方 modCompileOnly）
+    maven {
+        name = "shedaniel"
+        url = uri("https://maven.shedaniel.me/")
+    }
+    maven {
+        name = "architectury"
+        url = uri("https://maven.architectury.dev/")
+    }
     mavenCentral()
 }
 
@@ -51,6 +60,9 @@ dependencies {
 
     // Baritone API（icehack-2 鞘翅套件编译期依赖；modCompileOnly 让 loom remap 到 yarn 命名空间，运行时由 baritone mod 提供）
     modCompileOnly(files("libs/baritone-api-fabric-1.21.11-SNAPSHOT.jar"))
+
+    // REI 1.21.11（只编译期引用，不打包；运行期玩家装了 REI 才生效，没装时模块自动跳过）
+    modCompileOnly("me.shedaniel:RoughlyEnoughItems-fabric:21.11.816")
 
     // V6.8 起古城模块已全程自写（纯 Java），不再打包 libs/fo-ancient-blackbox.jar。
     // 该黑盒里的 657 个类已被 ancient/ 下的自写实现替代；只剩两个 Windows DLL 还在用
