@@ -6,7 +6,7 @@ public class PathManagers {
     private static IPathManager instance = new NopPathManager();
 
     static {
-        if (BaritonePathManager.isAvailable()) {
+        if (BaritonePathManager.isBaritonePresent()) {
             try {
                 instance = new BaritonePathManager();
                 Debug.info("[FO] Baritone 已连接，防卡住寻路可用。");

@@ -2,6 +2,7 @@
 package com.fo.addon.modules;
 
 import com.fo.addon.AddonTemplate;
+import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.elytra.pure.EndLocator;
 import com.fo.addon.pathing.PathManagers;
 import com.seedfinding.mcbiome.source.BiomeSource;
@@ -410,6 +411,8 @@ extends Module {
         this.resupplyRescan = false;
         this.standingMovedOff = false;
         this.debugLock = new Object();
+
+        FoStopKey.install(this);
     }
 
     public WWidget getWidget(GuiTheme theme) {

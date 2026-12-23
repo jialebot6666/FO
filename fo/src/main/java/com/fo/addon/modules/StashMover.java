@@ -4,6 +4,7 @@ import com.fo.addon.AddonTemplate;
 import com.fo.addon.pathing.PathManagers;
 import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.utils.FacingLogic;
+import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.PeerMessageLogic;
 import com.fo.addon.utils.StashMoveLogic;
 import com.fo.addon.utils.StashMoveLogic.BoxSide;
@@ -1086,6 +1087,8 @@ public class StashMover extends Module {
         super(AddonTemplate.CATEGORY, "FO 自动搬运",
             "珍珠超穿自动搬运：双号搬运/拉珍珠、三号模式（1搬运+2拉珍珠）。"
                 + "⚠️ 双号搬运模式的出生点必须设在待搬运箱旁边（箱子搜索半径最大 20 格）。");
+
+        FoStopKey.install(this);
     }
 
     // ==================== 生命周期 ====================

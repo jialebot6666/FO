@@ -22,9 +22,9 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class AncientTemplate {
 
-    /** 一个 jigsaw 方块：局部坐标 + 朝向 + 名称/目标/池/连接方式/放置优先级。 */
+    /** 一个 jigsaw 方块：局部坐标 + 朝向 + 名称/目标/池/连接方式/选择优先级/放置优先级。 */
     public record JigsawBlock(int[] pos, String orientation, String name, String target,
-                              String pool, String joint, int placementPriority) {
+                              String pool, String joint, int selectionPriority, int placementPriority) {
     }
 
     public final int[] size;
@@ -112,6 +112,7 @@ public final class AncientTemplate {
                 str(nbtData.get("target"), ""),
                 str(nbtData.get("pool"), ""),
                 str(nbtData.get("joint"), "rollable"),
+                nbtData.get("selection_priority") instanceof Number n ? n.intValue() : 0,
                 nbtData.get("placement_priority") instanceof Number n ? n.intValue() : 0
             ));
         }

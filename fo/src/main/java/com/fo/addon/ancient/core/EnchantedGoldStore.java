@@ -33,6 +33,7 @@ public final class EnchantedGoldStore {
     public static final String REASON_NO_SAFE_MOUTH = "无安全井口";
     public static final String REASON_WARDEN = "监守者附近";
     public static final String REASON_TARGET_MISSING = "目标缺失";
+    public static final String REASON_TIMEOUT = "单箱超时";
 
     /** 城市黑名单匹配半径（格）。 */
     public static final int CITY_MATCH_RADIUS = 128;

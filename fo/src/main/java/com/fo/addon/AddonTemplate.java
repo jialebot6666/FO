@@ -5,6 +5,7 @@ import com.fo.addon.ancient.core.StealStatsFile;
 import com.fo.addon.ancient.modules.FOAncientCitySearch;
 import com.fo.addon.gui.EnchantLevelMapSettingScreen;
 import com.fo.addon.modules.AutoLog;
+import com.fo.addon.modules.FOVaultCorridor;
 import com.fo.addon.modules.AutoMineSand;
 import com.fo.addon.modules.AutoMining;
 import com.fo.addon.modules.AutoTrash;
@@ -21,8 +22,11 @@ import com.fo.addon.utils.FoSectionSetting;
 import com.fo.addon.utils.StashStats;
 import com.fo.addon.utils.StashStatsSetting;
 import com.fo.addon.utils.StealStatsSetting;
+import com.fo.addon.utils.TrialChamberListSetting;
+import com.fo.addon.utils.ManualDockSetting;
 import com.fo.addon.utils.VaultOpenedSetting;
 import com.fo.addon.utils.StringMapSetting;
+import com.fo.addon.vault.TrialChamberStore;
 import com.mojang.logging.LogUtils;
 import meteordevelopment.meteorclient.addons.GithubRepo;
 import meteordevelopment.meteorclient.addons.MeteorAddon;
@@ -42,6 +46,9 @@ import com.fo.addon.modules.FOChorusFarmPrinter;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import net.minecraft.client.MinecraftClient;
 import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class AddonTemplate extends MeteorAddon {
     public static final Logger LOG = LogUtils.getLogger();
@@ -106,6 +113,107 @@ public class AddonTemplate extends MeteorAddon {
                 s.clearRecords();
                 label.set(s.statusText());
             };
+        });
+
+        // 8.2p1：手动选择试炼之地 —— 1~10 号列表 + 记录/删除/清空按钮。
+        SettingsWidgetFactory.registerCustomFactory(TrialChamberListSetting.class, theme -> (table, setting) -> {
+            TrialChamberListSetting s = (TrialChamberListSetting) setting;
+            String tooltip = table.getRow(table.rowI()).get(0).widget().tooltip;
+            table.removeRow(table.rowI());
+            // removeRow 会把行游标减一，删完必须补一次 row() 把游标移回来（6.31 崩溃教训）。
+            table.row();
+
+            WTable grid = table.add(theme.table()).expandCellX().marginTop(6).widget();
+            // 8.2p8：每一号单独带「删除」按钮，任意中间号都能删；删后重新编号并重画整张表。
+            Runnable[] refresh = new Runnable[1];
+            refresh[0] = () -> {
+                grid.clear();
+                WLabel header = grid.add(theme.label(s.headerText())).expandCellX().widget();
+                header.tooltip = tooltip;
+                grid.row();
+
+                List<String> lines = s.rowLines();
+                for (int i = 0; i < lines.size(); i++) {
+                    grid.add(theme.label(lines.get(i))).expandCellX().widget();
+                    WButton delete = grid.add(theme.button("删除")).widget();
+                    int index = i;
+                    delete.action = () -> {
+                        s.removeAt(index);
+                        refresh[0].run();
+                    };
+                    grid.row();
+                }
+
+                WLabel footer = grid.add(theme.label(s.footerText())).expandCellX().widget();
+                footer.tooltip = tooltip;
+                grid.row();
+
+                WButton confirm = grid.add(theme.button("确定当前位置（记录下一号）")).widget();
+                WButton removeLast = grid.add(theme.button("删除最后一号")).widget();
+                WButton clear = grid.add(theme.button("清空列表")).widget();
+                grid.row();
+
+                confirm.action = () -> {
+                    s.confirmCurrent();
+                    refresh[0].run();
+                };
+                removeLast.action = () -> {
+                    s.removeLast();
+                    refresh[0].run();
+                };
+                clear.action = () -> {
+                    s.clearAll();
+                    refresh[0].run();
+                };
+            };
+            refresh[0].run();
+        });
+
+        // 8.2p13：手动出发点 / 手动接入点 —— 两张操作卡 + 实时路线摘要。
+        SettingsWidgetFactory.registerCustomFactory(ManualDockSetting.class, theme -> (table, setting) -> {
+            ManualDockSetting s = (ManualDockSetting) setting;
+            String tooltip = table.getRow(table.rowI()).get(0).widget().tooltip;
+            table.removeRow(table.rowI());
+            // 同 TrialChamberListSetting：removeRow 会让行游标减一，删完必须补一次 row()。
+            table.row();
+            WTable grid = table.add(theme.table()).expandCellX().marginTop(6).widget();
+            Runnable[] refresh = new Runnable[1];
+            refresh[0] = () -> {
+                grid.clear();
+
+                WLabel startLabel = grid.add(theme.label("手动出发点  ·  " + s.startStatus())).expandCellX().widget();
+                startLabel.tooltip = "新隧道从这里出发：站在旧隧道的海晶灯上点记录，P0 外侧一格才开始新格。";
+                WButton recordStart = grid.add(theme.button(s.startSelected() ? "重新记录" : "记录脚下地板")).widget();
+                WButton clearStart = grid.add(theme.button("清除")).widget();
+                grid.row();
+                recordStart.action = () -> {
+                    s.recordStart();
+                    refresh[0].run();
+                };
+                clearStart.action = () -> {
+                    s.clearStart();
+                    refresh[0].run();
+                };
+
+                WLabel endLabel = grid.add(theme.label("手动接入点  ·  " + s.endStatus())).expandCellX().widget();
+                endLabel.tooltip = "新隧道最后接到这里：P1 是最后一面中心地板，走进旧隧道后停止，不重挖不清理。";
+                WButton recordEnd = grid.add(theme.button(s.endSelected() ? "重新记录" : "记录脚下地板")).widget();
+                WButton clearEnd = grid.add(theme.button("清除")).widget();
+                grid.row();
+                recordEnd.action = () -> {
+                    s.recordEnd();
+                    refresh[0].run();
+                };
+                clearEnd.action = () -> {
+                    s.clearEnd();
+                    refresh[0].run();
+                };
+
+                WLabel summary = grid.add(theme.label("当前路线：" + s.summary())).expandCellX().widget();
+                summary.tooltip = tooltip;
+                grid.row();
+            };
+            refresh[0].run();
         });
 
         // V6.7：珍珠点映射设置（miku 珍珠大管家同款表格：用户名 | 坐标 | 删除；底部 重置 | 加号）
@@ -175,12 +283,15 @@ public class AddonTemplate extends MeteorAddon {
         Modules.get().add(new com.fo.addon.modules.FOEatLift());
         Modules.get().add(new FOVaultEsp());
         Modules.get().add(new FOVaultLoot());
+        Modules.get().add(new FOVaultCorridor());
         Modules.get().add(new FOHellFlight());
         Modules.get().add(new com.fo.addon.modules.FOAutoBrewer());
         Modules.get().add(new FOChorusFarmPrinter());
         Modules.get().add(new FOAutoMinecart());
-        Modules.get().add(new FOAncientFlightRoute());
+Modules.get().add(new FOAncientFlightRoute());
         Modules.get().add(new FOPitch40Fix());
+        Modules.get().add(new com.fo.addon.modules.FOWindBurstSynthesis());
+        Modules.get().add(new com.fo.addon.modules.FOSearchHighlight());
     }
 
     @Override

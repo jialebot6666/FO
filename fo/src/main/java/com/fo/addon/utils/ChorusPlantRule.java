@@ -31,20 +31,20 @@ public final class ChorusPlantRule {
     /**
      * @param locked           这格是否还在冷却锁里
      * @param aboveAirOrWater  上方那格是不是空气或水（硬白名单，其它方块一律不算）
-     * @param aboveIsFluid     上方那格是否有水（水源或流动水）
+     * @param aboveIsWater     上方那格是不是水方块（水源或流动水）
      * @param waterAllowed     设置项「水中也种」是否打开
      * @param belowIsEndStone  下方那格是不是末地石
      * @param inRange          是否在种植范围内
      */
     public static Result decide(boolean locked,
                                 boolean aboveAirOrWater,
-                                boolean aboveIsFluid,
+                                boolean aboveIsWater,
                                 boolean waterAllowed,
                                 boolean belowIsEndStone,
                                 boolean inRange) {
         if (locked) return Result.LOCKED;
         if (!aboveAirOrWater) return Result.ABOVE_OCCUPIED;
-        if (aboveIsFluid && !waterAllowed) return Result.ABOVE_WATER_DISABLED;
+        if (aboveIsWater && !waterAllowed) return Result.ABOVE_WATER_DISABLED;
         if (!belowIsEndStone) return Result.BELOW_NOT_END_STONE;
         if (!inRange) return Result.OUT_OF_RANGE;
         return Result.PLANT;

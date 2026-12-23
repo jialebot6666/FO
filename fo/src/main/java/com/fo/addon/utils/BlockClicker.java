@@ -240,6 +240,19 @@ public final class BlockClicker {
     }
 
     /**
+     * 8.2p14 自写 1.21.11 空中放置包：目标格是空气/可替换格本身，命中点=目标格中心，
+     * side 取朝向反方向（只给放置上下文用），不找支撑面、不检查视线遮挡。
+     * 调用方先转头（CorridorDigger.look 发 LookAndOnGround），随后挥手并读取方块更新确认。
+     */
+    public static void airPlace(BlockPos target, Hand hand) {
+        if (target == null || mc.player == null || mc.world == null || mc.getNetworkHandler() == null) return;
+        Vec3d center = Vec3d.ofCenter(target);
+        Direction side = mc.player.getMovementDirection().getOpposite();
+        swingHand(hand);
+        sendSequencedPacket(hand, new BlockHitResult(center, side, target, false));
+    }
+
+    /**
      * 选一个“够得着”的面：优先水平四个侧面，其次顶面，<b>绝不选底面</b>。
      *
      * <p>旧实现直接 {@code Direction.getFacing(eye - center)}：玩家站在箱子斜上方时会选顶面，

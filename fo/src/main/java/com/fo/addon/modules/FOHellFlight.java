@@ -1,6 +1,7 @@
 package com.fo.addon.modules;
 
 import com.fo.addon.AddonTemplate;
+import com.fo.addon.utils.FoStopKey;
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.process.IElytraProcess;
@@ -196,6 +197,8 @@ public class FOHellFlight extends Module {
 
     public FOHellFlight() {
         super(AddonTemplate.CATEGORY, "FO 地狱飞行", "XP 模式：可调补给、Baritone 鞘翅寻路、经验瓶修复与分段续飞。");
+
+        FoStopKey.install(this);
     }
 
     @Override
@@ -268,7 +271,7 @@ public class FOHellFlight extends Module {
             start.set(false);
             return;
         }
-        if (!BaritonePathManager.isAvailable()) {
+        if (!BaritonePathManager.isBaritonePresent()) {
             error("未检测到 Baritone，无法执行地面补给与起飞寻路");
             start.set(false);
             return;
