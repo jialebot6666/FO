@@ -163,13 +163,7 @@ void flightTick() {
     if (chunkLoadTick()) return;
 
     if (elytraNearlyBroken()) {
-        if (!mc.world.getBiome(mc.player.getBlockPos()).matchesKey(NETHER_WASTES)) {
-            throw new IllegalStateException("鞘翅耐久过低，只能在地狱荒野修复");
-        }
-        elytraProcess().pathTo(mc.player.getBlockPos());
-        machine.requestRepair();
-        phaseTicks = 0;
-        info("鞘翅耐久不足，准备经验瓶修复");
+        requestBaritoneLanding("3 把鞘翅耐久不足，准备着陆补给并修复");
         return;
     }
     if (HellFlightLogic.shouldLandForSupply(
@@ -305,9 +299,6 @@ void escapeLava() {
 
 void landingSearchTick() {
     releaseKeys();
-    if (!mc.world.getBiome(mc.player.getBlockPos()).matchesKey(NETHER_WASTES)) {
-        throw new IllegalStateException("只有地狱荒野可执行安全着陆补给");
-    }
     if (elytraProcess().isActive()) {
         if (phaseTicks > 600) throw new IllegalStateException("Baritone 着陆超时");
         return;

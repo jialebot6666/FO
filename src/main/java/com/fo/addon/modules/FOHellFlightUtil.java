@@ -13,6 +13,7 @@ import com.fo.addon.elytra.hell.HellFlightStateMachine.RepairStep;
 import com.fo.addon.elytra.hell.HellFlightStateMachine.SupplyStep;
 import com.fo.addon.pathing.BaritonePathManager;
 import com.fo.addon.pathing.PathManagers;
+import com.fo.addon.utils.FacingLogic;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.gui.GuiTheme;
@@ -41,6 +42,9 @@ import net.minecraft.entity.EntityType;
 import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.mob.Monster;
+import net.minecraft.enchantment.Enchantment;
+import net.minecraft.enchantment.EnchantmentHelper;
+import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.projectile.FireballEntity;
 import net.minecraft.entity.projectile.FireworkRocketEntity;
 import net.minecraft.entity.mob.ZombifiedPiglinEntity;
@@ -137,6 +141,8 @@ void addNeighbor(PriorityQueue<BlockPos> queue, Set<BlockPos> visited, BlockPos 
 }
 
 void protectFireball() {
+    // 补给只监控“低血量且图腾不足”，普通掉血（骷髅箭、摔落等）不退出；同步基准线避免旧判定误触发。
+    if (mc.player != null) supplyHealthBaseline = (int) Math.floor(mc.player.getHealth());
     if (!fireballProtect.get()) return;
     double range = mc.player.getAttributeValue(net.minecraft.entity.attribute.EntityAttributes.ENTITY_INTERACTION_RANGE) + 1;
     Box box = new Box(
@@ -173,7 +179,7 @@ void useFirework(boolean force) {
     if (slot < 0) {
         FindItemResult found = InvUtils.find(Items.FIREWORK_ROCKET);
         if (!found.found()) throw new IllegalStateException("没有烟花");
-        InvUtils.move().from(found.slot()).toHotbar(1);
+        InvUtils.move().from(found.slot()).toHotbar(HellFlightLogic.SUPPLY_SLOT);
         slot = findHotbar(Items.FIREWORK_ROCKET);
     }
     if (slot < 0) throw new IllegalStateException("无法把烟花放到快捷栏");
@@ -184,13 +190,61 @@ void useFirework(boolean force) {
 
 boolean elytraNearlyBroken() {
     ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
-    return chest.isOf(Items.ELYTRA) && chest.getDamage() > chest.getMaxDamage() - 40;
+    if (!chest.isOf(Items.ELYTRA)) return true;
+    int current = elytraRemaining(chest);
+    int spareSlot = -1;
+    int spareRemaining = current;
+    for (int slot = 0; slot < 36; slot++) {
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (!stack.isOf(Items.ELYTRA)) continue;
+        int remaining = elytraRemaining(stack);
+        if (remaining > spareRemaining) {
+            spareRemaining = remaining;
+            spareSlot = slot;
+        }
+    }
+    if (spareSlot >= 0 && HellFlightLogic.shouldRotateElytra(current, spareRemaining)) {
+        InvUtils.move().from(spareSlot).toArmor(2);
+        info("鞘翅耐久不足，已切换备用鞘翅（剩余 " + spareRemaining + "）");
+        return false;
+    }
+    return current <= HellFlightLogic.ELYTRA_ROTATE_REMAINING;
+}
+
+int elytraRemaining(ItemStack stack) {
+    if (!stack.isOf(Items.ELYTRA)) return 0;
+    return Math.max(0, stack.getMaxDamage() - stack.getDamage());
+}
+
+int countElytras() {
+    ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+    int count = chest.isOf(Items.ELYTRA) ? 1 : 0;
+    for (int slot = 0; slot < 36; slot++) {
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (stack.isOf(Items.ELYTRA)) count += stack.getCount();
+    }
+    return count;
+}
+
+boolean anyElytraNeedsRepair() {
+    ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+    if (chest.isOf(Items.ELYTRA) && HellFlightLogic.elytraNeedsRepair(chest.getDamage(), chest.getMaxDamage())) {
+        return true;
+    }
+    for (int slot = 0; slot < 36; slot++) {
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (stack.isOf(Items.ELYTRA) && HellFlightLogic.elytraNeedsRepair(stack.getDamage(), stack.getMaxDamage())) {
+            return true;
+        }
+    }
+    return false;
 }
 
 BlockPos findPlaceSpot(BlockPos exclude) {
     BlockPos origin = mc.player.getBlockPos();
-    for (int dx = -1; dx <= 1; dx++) {
-        for (int dy = -1; dy <= 1; dy++) {
+    int[] dyOrder = {0, -1, 1};
+    for (int dy : dyOrder) {
+        for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 if (dx == 0 && dz == 0) continue;
                 BlockPos pos = origin.add(dx, dy, dz);
@@ -198,6 +252,8 @@ BlockPos findPlaceSpot(BlockPos exclude) {
                 if (!mc.world.getBlockState(pos).isAir() && !mc.world.getBlockState(pos).isReplaceable()) continue;
                 if (!mc.world.getBlockState(pos.down()).isSolidBlock(mc.world, pos.down())) continue;
                 if (!mc.world.getBlockState(pos.up()).isAir()) continue;
+                // 避开玩家碰撞箱，避免放在脚边却与角色重叠导致放不下
+                if (new Box(pos).intersects(mc.player.getBoundingBox().expand(0.05))) continue;
                 return pos;
             }
         }
@@ -291,10 +347,32 @@ void prepareItemAt(BlockPos pos, int inventorySlot) {
 void placeBlockAt(BlockPos pos) {
     BlockPos support = pos.down();
     Vec3d hitPos = Vec3d.ofCenter(support).add(0, 0.5, 0);
+    lookAt(hitPos);
     BlockHitResult hit = new BlockHitResult(hitPos, Direction.UP, support, false);
     mc.player.swingHand(Hand.MAIN_HAND);
     ActionResult result = mc.interactionManager.interactBlock(mc.player, Hand.MAIN_HAND, hit);
     if (!result.isAccepted()) throw new IllegalStateException("方块放置被拒绝");
+}
+
+void lookAt(Vec3d target) {
+    mc.player.setYaw(yawTo(mc.player.getEyePos(), target));
+    mc.player.setPitch(pitchTo(mc.player.getEyePos(), target));
+    mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+        mc.player.getYaw(), mc.player.getPitch(), mc.player.isOnGround(), mc.player.horizontalCollision));
+}
+
+/** 定点发包挖掘，不走 Baritone 寻路；适合站着挖脚下/旁边的末影箱和潜影盒。 */
+boolean mineBlockFixed(BlockPos pos) {
+    if (mc.world.getBlockState(pos).isAir()) return true;
+    selectSlot(1);
+    face(pos);
+    int faceIdx = FacingLogic.bestFaceIndex(
+        mc.player.getEyePos().x, mc.player.getEyePos().y, mc.player.getEyePos().z,
+        pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+    Direction face = Direction.values()[faceIdx];
+    mc.player.swingHand(Hand.MAIN_HAND);
+    mc.interactionManager.updateBlockBreakingProgress(pos, face);
+    return mc.world.getBlockState(pos).isAir();
 }
 
 BlockPos findNearbyFire() {
@@ -427,5 +505,145 @@ void updateStatusWidgets() {
     speedLabel.set(String.format(Locale.CHINA, "%.1f 格/秒", averageSpeed));
     etaLabel.set(averageSpeed < 0.1 ? "未知" : HellFlightLogic.formatDuration((int) (remaining / averageSpeed * 20)));
 }
+boolean isPickaxeItem(Item item) {
+    return item == Items.DIAMOND_PICKAXE || item == Items.NETHERITE_PICKAXE;
+}
+
+boolean isSwordItem(Item item) {
+    return item == Items.DIAMOND_SWORD || item == Items.NETHERITE_SWORD;
+}
+
+boolean hasEnchantment(ItemStack stack, RegistryKey<Enchantment> key) {
+    if (mc.world == null || stack == null || stack.isEmpty()) return false;
+    var reg = mc.world.getRegistryManager().getOrThrow(RegistryKeys.ENCHANTMENT);
+    var entry = reg.getEntry(reg.get(key));
+    return EnchantmentHelper.getLevel(entry, stack) > 0;
+}
+
+boolean hasSilkTouchPickaxe() {
+    for (int slot = 0; slot < 36; slot++) {
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (isPickaxeItem(stack.getItem()) && hasEnchantment(stack, Enchantments.SILK_TOUCH)) return true;
+    }
+    return false;
+}
+
+int countItemExcludingSlot(Item item, int excludedSlot) {
+    int count = 0;
+    for (int slot = 0; slot < 36; slot++) {
+        if (slot == excludedSlot) continue;
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (stack.isOf(item)) count += stack.getCount();
+    }
+    if (mc.player.getOffHandStack().isOf(item)) count += mc.player.getOffHandStack().getCount();
+    return count;
+}
+
+int supplyKind(Item item) {
+    if (item == Items.FIREWORK_ROCKET) return 0;
+    if (item == Items.EXPERIENCE_BOTTLE) return 1;
+    if (item == foodItem()) return 2;
+    if (item == Items.TOTEM_OF_UNDYING) return 3;
+    return -1;
+}
+
+int effectiveFireworkStacks() {
+    return HellFlightLogic.effectiveFireworkStacks(fireworkStacks.get(), HellFlightLogic.SPARE_ELYTRA_COUNT);
+}
+
+HellFlightLogic.Needs currentNeeds() {
+    return HellFlightLogic.needs(
+        countItem(Items.FIREWORK_ROCKET),
+        countItem(Items.EXPERIENCE_BOTTLE),
+        countItem(foodItem()),
+        countItem(Items.TOTEM_OF_UNDYING),
+        effectiveFireworkStacks(), xpStacks.get(), foodStacks.get(), totemTarget.get()
+    );
+}
+
+void validateSupplySetup() {
+    int elytras = countElytras();
+    if (elytras != HellFlightLogic.ELYTRA_COUNT) {
+        throw new IllegalStateException("需要恰好 3 把鞘翅（胸甲位 1 把 + 备用 2 把），当前 " + elytras + " 把");
+    }
+    if (!hasSilkTouchPickaxe()) throw new IllegalStateException("需要一把带精准采集的钻石镐或合金镐");
+    if (countItem(Items.ENDER_CHEST) < 3) throw new IllegalStateException("至少需要 3 个末影箱");
+    if (!hasSwordItem()) throw new IllegalStateException("需要钻石剑或合金剑");
+}
+
+boolean hasSwordItem() {
+    return countItem(Items.DIAMOND_SWORD) > 0 || countItem(Items.NETHERITE_SWORD) > 0;
+}
+
+// ===== 快捷栏精确布局：0剑 1精准采集镐 2末影箱 3/4图腾 5食物 6/7经验瓶 8补给空格 =====
+
+final Set<Integer> sortSkipped = new HashSet<>();
+int sortClearSlot8Tries;
+
+void resetSortStep() {
+    sortSkipped.clear();
+    sortClearSlot8Tries = 0;
+}
+
+boolean stackMatchesHotbarSlot(int slot, ItemStack stack) {
+    if (stack.isEmpty()) return false;
+    return switch (slot) {
+        case 0 -> isSwordItem(stack.getItem());
+        case 1 -> isPickaxeItem(stack.getItem()) && hasEnchantment(stack, Enchantments.SILK_TOUCH);
+        case 2 -> stack.isOf(Items.ENDER_CHEST);
+        case 3, 4 -> stack.isOf(Items.TOTEM_OF_UNDYING);
+        case 5 -> stack.isOf(foodItem());
+        case 6, 7 -> stack.isOf(Items.EXPERIENCE_BOTTLE);
+        default -> false;
+    };
+}
+
+boolean hotbarSlotOk(int slot) {
+    if (slot == HellFlightLogic.SUPPLY_SLOT) return mc.player.getInventory().getStack(slot).isEmpty();
+    return stackMatchesHotbarSlot(slot, mc.player.getInventory().getStack(slot));
+}
+
+boolean allHotbarSlotsOk() {
+    for (int slot = 0; slot < 9; slot++) {
+        if (!hotbarSlotOk(slot)) return false;
+    }
+    return true;
+}
+
+int findHotbarSource(int targetSlot) {
+    for (int slot = 9; slot < 36; slot++) {
+        if (stackMatchesHotbarSlot(targetSlot, mc.player.getInventory().getStack(slot))) return slot;
+    }
+    for (int slot = 0; slot < 8; slot++) {
+        if (slot == targetSlot || hotbarSlotOk(slot)) continue;
+        if (stackMatchesHotbarSlot(targetSlot, mc.player.getInventory().getStack(slot))) return slot;
+    }
+    return -1;
+}
+
+/** 每 tick 最多做一次背包整理动作，返回 true 表示布局整理完成。 */
+boolean sortInventoryStep() {
+    ItemStack slot8 = mc.player.getInventory().getStack(HellFlightLogic.SUPPLY_SLOT);
+    if (!slot8.isEmpty()) {
+        InvUtils.shiftClick().slot(HellFlightLogic.SUPPLY_SLOT);
+        sortClearSlot8Tries++;
+        if (sortClearSlot8Tries > 4) {
+            throw new IllegalStateException("快捷栏第 9 格无法清空，请给背包留出 1 格空位");
+        }
+        return false;
+    }
+    for (int target = 0; target < 8; target++) {
+        if (sortSkipped.contains(target) || hotbarSlotOk(target)) continue;
+        int source = findHotbarSource(target);
+        if (source < 0) {
+            sortSkipped.add(target);
+            continue;
+        }
+        InvUtils.move().from(source).toHotbar(target);
+        return false;
+    }
+    return true;
+}
+
     abstract boolean isSupplyItem(Item item);
 }

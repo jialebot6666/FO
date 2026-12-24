@@ -113,23 +113,23 @@ Setting<Boolean> stop = sgGeneral.add(new BoolSetting.Builder()
 Setting<Boolean> debug = sgGeneral.add(new BoolSetting.Builder()
     .name("调试日志").description("输出状态切换和超时诊断信息。").defaultValue(false).build());
 Setting<HellFlightLogic.Food> food = sgGeneral.add(new EnumSetting.Builder<HellFlightLogic.Food>()
-    .name("食物").description("自动进食和补给使用的食物。").defaultValue(HellFlightLogic.Food.GOLDEN_CARROT).build());
+    .name("食物").description("自动进食和补给使用的食物，默认金苹果。").defaultValue(HellFlightLogic.DEFAULT_FOOD).build());
 
 Setting<Boolean> autoLog = sgSafety.add(new BoolSetting.Builder()
     .name("自动退出").description("后续段失败时断开服务器，避免角色继续遇险。").defaultValue(true).build());
 Setting<Boolean> firstSegmentAutoLog = sgSafety.add(new BoolSetting.Builder()
     .name("第一段自动退出").description("第一段失败时也断开服务器。").defaultValue(false).build());
 Setting<Boolean> inspectArmor = sgSafety.add(new BoolSetting.Builder()
-    .name("检查盔甲").description("启动前要求钻石或合金头盔、护腿、靴子和鞘翅。").defaultValue(false).build());
+    .name("检查盔甲").description("启动前检查护甲与鞘翅（默认关闭）。").defaultValue(false).build());
 Setting<Boolean> fireballProtect = sgSafety.add(new BoolSetting.Builder()
     .name("火球保护").description("补给时自动击退靠近的恶魂火球。").defaultValue(true).build());
 
 SettingGroup sgSupply = settings.createGroup("补给");
 Setting<Integer> fireworkStacks = sgSupply.add(new IntSetting.Builder()
-    .name("烟花组数").description("目标烟花库存，1 组为 64 个。").defaultValue(HellFlightLogic.DEFAULT_FIREWORK_STACKS)
+    .name("烟花组数").description("目标烟花库存，1 组为 64 个；背包给 2 把备用鞘翅留位后最多按 25 组计算。").defaultValue(HellFlightLogic.DEFAULT_FIREWORK_STACKS)
     .range(0, 64).sliderRange(0, 40).build());
 Setting<Integer> xpStacks = sgSupply.add(new IntSetting.Builder()
-    .name("经验瓶组数").description("目标经验瓶库存，1 组为 64 个。").defaultValue(HellFlightLogic.DEFAULT_XP_STACKS)
+    .name("经验瓶组数").description("目标经验瓶库存，1 组为 64 个；默认 2 组用于修复 3 把鞘翅。").defaultValue(HellFlightLogic.DEFAULT_XP_STACKS)
     .range(0, 64).sliderRange(0, 20).build());
 Setting<Integer> foodStacks = sgSupply.add(new IntSetting.Builder()
     .name("食物组数").description("目标食物库存，1 组为 64 个。").defaultValue(HellFlightLogic.DEFAULT_FOOD_STACKS)

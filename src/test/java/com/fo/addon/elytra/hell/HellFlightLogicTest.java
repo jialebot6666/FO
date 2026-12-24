@@ -12,6 +12,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HellFlightLogicTest {
     @Test
+    void threeElytraLayoutDefaultsAndCapacity() {
+        assertEquals(27, HellFlightLogic.DEFAULT_FIREWORK_STACKS);
+        assertEquals(2, HellFlightLogic.DEFAULT_XP_STACKS);
+        assertEquals(HellFlightLogic.Food.GOLDEN_APPLE, HellFlightLogic.DEFAULT_FOOD);
+        assertEquals(3, HellFlightLogic.ELYTRA_COUNT);
+        assertEquals(8, HellFlightLogic.SUPPLY_SLOT);
+        assertEquals(25, HellFlightLogic.effectiveFireworkStacks(27, 2));
+        assertEquals(23, HellFlightLogic.effectiveFireworkStacks(23, 2));
+        assertEquals(0, HellFlightLogic.effectiveFireworkStacks(-1, 2));
+    }
+
+    @Test
+    void elytraRotationAndRepairRules() {
+        assertTrue(HellFlightLogic.shouldRotateElytra(20, 200));
+        assertFalse(HellFlightLogic.shouldRotateElytra(21, 200));
+        assertFalse(HellFlightLogic.shouldRotateElytra(20, 10));
+        assertTrue(HellFlightLogic.elytraNeedsRepair(3, 432));
+        assertFalse(HellFlightLogic.elytraNeedsRepair(2, 432));
+        assertTrue(HellFlightLogic.elytraRepairDone(2));
+        assertFalse(HellFlightLogic.elytraRepairDone(3));
+    }
+
+    @Test
     void supplyNeedsMatchXpModeTargets() {
         HellFlightLogic.Needs needs = HellFlightLogic.needs(1408, 128, 32, 1, 23, 3, 1, 2);
         assertEquals(64, needs.fireworks());

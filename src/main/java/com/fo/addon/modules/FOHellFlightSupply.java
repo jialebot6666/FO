@@ -36,6 +36,7 @@ import net.minecraft.block.ShulkerBoxBlock;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.ContainerComponent;
+import net.minecraft.enchantment.Enchantments;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.entity.EquipmentSlot;
@@ -99,47 +100,63 @@ void enterSupplyStep(SupplyStep step) {
     clicksQueued = false;
     clickQueue.clear();
     afterClicks = null;
+    boxPlaceStage = 0;
+    if (step == SupplyStep.CENTER) resetSupplyRoundState();
+    if (step == SupplyStep.SORT || step == SupplyStep.CLOSE_ENDER) resetSortStep();
     if (debug.get()) info("补给状态：" + step.label());
+}
+
+int boxPlaceStage;
+double boxJumpStartY;
+boolean repairStarted;
+boolean repairActive;
+boolean repairSwapPending;
+int repairCurrentIndex;
+int repairWaitTicks;
+int repairLastDamage = -1;
+int repairThrows;
+List<Integer> repairSpareSlots = new ArrayList<>();
+
+void resetSupplyRoundState() {
+    resetSortStep();
+    supplyBoxes.clear();
+    boxIndex = 0;
+    boxInventorySlot = -1;
+    pickedBoxSlot = -1;
+    boxPos = null;
+    boxPlaceStage = 0;
+    boxJumpStartY = 0;
+    repairStarted = false;
+    repairActive = false;
+    repairSwapPending = false;
+    repairCurrentIndex = 0;
+    repairWaitTicks = 0;
+    repairLastDamage = -1;
+    repairThrows = 0;
+    repairSpareSlots.clear();
 }
 
 void supplyTick() {
     SupplyStep beforeClicks = machine.supplyStep();
     tickClicks();
     if (machine.supplyStep() != beforeClicks) return;
-    if (phaseTicks > 600) throw new IllegalStateException("补给步骤超时：" + machine.supplyStep().label());
+    long timeout = repairStarted ? 2000 : 600;
+    if (phaseTicks > timeout) throw new IllegalStateException("补给步骤超时：" + machine.supplyStep().label());
 
     switch (machine.supplyStep()) {
         case CENTER -> {
             releaseKeys();
-            if (!supplyActionStarted) {
-                PathManagers.get().moveToPrecise(mc.player.getBlockPos());
-                supplyActionStarted = true;
-            }
-            double distance = horizontalDistance(mc.player.getEntityPos(), Vec3d.ofCenter(mc.player.getBlockPos()));
-            if (distance < 0.35 || phaseTicks >= 40) {
-                PathManagers.get().stop();
-                enterSupplyStep(SupplyStep.SORT);
-            }
+            PathManagers.get().stop();
+            enterSupplyStep(SupplyStep.SORT);
         }
-        case SORT -> {
-            needs = HellFlightLogic.needs(
-                countItem(Items.FIREWORK_ROCKET),
-                countItem(Items.EXPERIENCE_BOTTLE),
-                countItem(foodItem()),
-                countItem(Items.TOTEM_OF_UNDYING),
-                fireworkStacks.get(), xpStacks.get(), foodStacks.get(), totemTarget.get()
-            );
-            if (!needs.any()) {
-                enterSupplyStep(SupplyStep.DONE);
-            } else {
-                info("需要补给：烟花 " + needs.fireworks() + "，经验瓶 " + needs.xp() + "，食物 " + needs.food() + "，图腾 " + needs.totems());
-                enterSupplyStep(SupplyStep.EXTINGUISH);
-            }
-        }
+        case SORT -> sortAndStartSupply();
         case EXTINGUISH -> {
             BlockPos fire = findNearbyFire();
-            if (fire != null && phaseTicks % 2 == 0) attackBlock(fire);
-            if (fire == null && phaseTicks >= 2) enterSupplyStep(SupplyStep.FIND_ENDER_SPOT);
+            if (fire != null) {
+                attackBlock(fire);
+                return;
+            }
+            if (phaseTicks >= 1) enterSupplyStep(SupplyStep.FIND_ENDER_SPOT);
         }
         case FIND_ENDER_SPOT -> {
             enderPos = findPlaceSpot(null);
@@ -153,14 +170,16 @@ void supplyTick() {
                 prepareItemAt(enderPos, slot);
                 placementPrepared = true;
             }
-            if (!placementClicked && tick - supplyActionTick >= 3) {
+            if (!placementClicked && tick - supplyActionTick >= 1) {
                 placeBlockAt(enderPos);
                 placementClicked = true;
                 supplyActionTick = tick;
             }
-            if (placementClicked && tick - supplyActionTick >= 5 && mc.world.getBlockState(enderPos).isOf(Blocks.ENDER_CHEST)) {
+            if (placementClicked && tick - supplyActionTick >= 1 && mc.world.getBlockState(enderPos).isOf(Blocks.ENDER_CHEST)) {
                 enterSupplyStep(SupplyStep.OPEN_ENDER);
-            } else if (phaseTicks > 40) throw new IllegalStateException("末影箱放置失败");
+            } else if (phaseTicks > 40) {
+                throw new IllegalStateException("末影箱放置失败");
+            }
         }
         case OPEN_ENDER -> {
             if (!supplyActionStarted) {
@@ -177,20 +196,7 @@ void supplyTick() {
             enterSupplyStep(SupplyStep.WITHDRAW_BOX);
         }
         case WITHDRAW_BOX -> withdrawBox();
-        case PLACE_BOX -> {
-            if (!placementPrepared) {
-                prepareItemAt(boxPos, boxInventorySlot);
-                placementPrepared = true;
-            }
-            if (!placementClicked && tick - supplyActionTick >= 3) {
-                placeBlockAt(boxPos);
-                placementClicked = true;
-                supplyActionTick = tick;
-            }
-            if (placementClicked && tick - supplyActionTick >= 5 && mc.world.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock) {
-                enterSupplyStep(SupplyStep.OPEN_BOX);
-            } else if (phaseTicks > 40) throw new IllegalStateException("补给盒放置失败");
-        }
+        case PLACE_BOX -> placeBoxAtFeet();
         case OPEN_BOX -> {
             if (!supplyActionStarted) {
                 interactBlock(boxPos);
@@ -203,22 +209,46 @@ void supplyTick() {
         case MINE_BOX -> mineSupplyBox();
         case PICKUP_BOX -> pickupSupplyBox();
         case RETURN_BOX -> returnSupplyBox();
-        case CLOSE_ENDER -> {
-            mc.player.closeHandledScreen();
-            enterSupplyStep(SupplyStep.MINE_ENDER);
-        }
+        case CLOSE_ENDER -> closeAndRepairTick();
         case MINE_ENDER -> mineEnderChest();
         case PICKUP_ENDER -> pickupEnderChest();
         case DONE -> machine.supplyDone();
     }
 }
 
+void sortAndStartSupply() {
+    if (!supplyActionStarted) {
+        validateSupplySetup();
+        supplyActionStarted = true;
+    }
+    if (!sortInventoryStep()) return;
+    HellFlightLogic.Needs current = currentNeeds();
+    needs = current;
+    if (current.any()) {
+        info("需要补给：烟花 " + current.fireworks() + "，经验瓶 " + current.xp() + "，食物 " + current.food() + "，图腾 " + current.totems());
+        enterSupplyStep(SupplyStep.EXTINGUISH);
+        return;
+    }
+    if (!anyElytraNeedsRepair()) {
+        enterSupplyStep(SupplyStep.DONE);
+        return;
+    }
+    if (!repairStarted) {
+        repairStarted = true;
+        startRepair();
+    }
+    if (!repairTickInSupply()) return;
+    enterSupplyStep(SupplyStep.DONE);
+}
+
 void withdrawBox() {
     if (!isEnderOpen()) throw new IllegalStateException("末影箱界面已关闭");
     BoxSupply supply = supplyBoxes.get(boxIndex);
     if (!supplyActionStarted) {
-        boxInventorySlot = findBoxHotbarSlot();
-        if (boxInventorySlot < 0) throw new IllegalStateException("没有快捷栏空位取出补给盒");
+        boxInventorySlot = HellFlightLogic.SUPPLY_SLOT;
+        if (!mc.player.getInventory().getStack(boxInventorySlot).isEmpty()) {
+            throw new IllegalStateException("快捷栏第 9 格不是空位，无法取出补给盒");
+        }
         int rows = containerRows();
         int sourceSlot = supply.slot();
         int targetSlot = HellFlightLogic.hotbarScreenSlot(rows, boxInventorySlot);
@@ -227,11 +257,11 @@ void withdrawBox() {
         queueClick(sourceSlot, SlotActionType.PICKUP);
         afterClicks = () -> {
             mc.player.closeHandledScreen();
-            if (!mc.player.getInventory().getStack(boxInventorySlot).isEmpty()
-                && mc.player.getInventory().getStack(boxInventorySlot).getItem() instanceof BlockItem blockItem
+            ItemStack held = mc.player.getInventory().getStack(boxInventorySlot);
+            if (!held.isEmpty() && held.getItem() instanceof BlockItem blockItem
                 && blockItem.getBlock() instanceof ShulkerBoxBlock) {
-                boxPos = findPlaceSpot(enderPos);
-                if (boxPos == null) throw new IllegalStateException("附近没有补给盒放置位置");
+                boxPos = mc.player.getBlockPos();
+                boxPlaceStage = 0;
                 enterSupplyStep(SupplyStep.PLACE_BOX);
             } else {
                 throw new IllegalStateException("补给盒取出失败");
@@ -241,22 +271,98 @@ void withdrawBox() {
     }
 }
 
+/** 跳到最高点把烟花潜影盒放到脚下，落下后站在盒子上打开拿取。 */
+void placeBoxAtFeet() {
+    if (boxPlaceStage == 0) {
+        if (!mc.player.isOnGround()) return;
+        if (boxPos == null) boxPos = mc.player.getBlockPos();
+        if (!mc.world.getBlockState(boxPos).isAir() && !mc.world.getBlockState(boxPos).isReplaceable()) {
+            throw new IllegalStateException("脚下位置被占用，无法放置补给盒");
+        }
+        ItemStack held = mc.player.getInventory().getStack(boxInventorySlot);
+        if (!isShulkerStack(held)) throw new IllegalStateException("快捷栏第 9 格没有补给盒");
+        selectSlot(boxInventorySlot);
+        boxJumpStartY = mc.player.getY();
+        boxPlaceStage = 1;
+        return;
+    }
+    if (boxPlaceStage == 1) {
+        selectSlot(boxInventorySlot);
+        mc.options.jumpKey.setPressed(true);
+        if (mc.player.getY() >= boxJumpStartY + 1.10) {
+            mc.options.jumpKey.setPressed(false);
+            selectSlot(boxInventorySlot);
+            placeBlockAt(boxPos);
+            supplyActionTick = tick;
+            boxPlaceStage = 2;
+        } else if (phaseTicks > 60) {
+            mc.options.jumpKey.setPressed(false);
+            throw new IllegalStateException("起跳放置补给盒超时");
+        }
+        return;
+    }
+    mc.options.jumpKey.setPressed(false);
+    if (boxPlaceStage == 2) {
+        if (mc.world.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock) {
+            if (tick - supplyActionTick >= 1 && mc.player.isOnGround()) {
+                enterSupplyStep(SupplyStep.OPEN_BOX);
+            }
+        } else if (phaseTicks > 80) {
+            throw new IllegalStateException("补给盒没有放到脚下，请检查头顶空间");
+        }
+    }
+}
+
 void transferSupplies() {
     if (!isBoxOpen()) throw new IllegalStateException("补给盒界面已关闭");
     if (!supplyActionStarted) {
         ScreenHandler handler = mc.player.currentScreenHandler;
         int rows = containerRows();
+        HellFlightLogic.Needs current = currentNeeds();
+        int[] remaining = {current.fireworks(), current.xp(), current.food(), current.totems()};
         for (int slot = 0; slot < rows * 9; slot++) {
             ItemStack stack = handler.getSlot(slot).getStack();
-            if (isSupplyItem(stack.getItem())) queueClick(slot, SlotActionType.QUICK_MOVE);
+            int kind = supplyKind(stack.getItem());
+            if (kind < 0 || remaining[kind] <= 0) continue;
+            queueClick(slot, SlotActionType.QUICK_MOVE);
+            remaining[kind] = Math.max(0, remaining[kind] - stack.getCount());
         }
-        afterClicks = () -> {
-            mc.player.closeHandledScreen();
-            if (!needsMet()) throw new IllegalStateException("背包空间不足或补给转移失败");
-            enterSupplyStep(SupplyStep.MINE_BOX);
-        };
+        afterClicks = this::finishTransfer;
         supplyActionStarted = true;
     }
+}
+
+void finishTransfer() {
+    if (!isBoxOpen()) throw new IllegalStateException("补给盒界面已关闭");
+    int rows = containerRows();
+    ItemStack slot8 = mc.player.getInventory().getStack(HellFlightLogic.SUPPLY_SLOT);
+    if (!slot8.isEmpty()) {
+        if (!isSupplyItem(slot8.getItem()) || !needsMetExcludingSlot8()) {
+            throw new IllegalStateException("快捷栏第 9 格被占用，无法继续补给");
+        }
+        int empty = firstEmptyContainerSlot(rows * 9);
+        if (empty < 0) throw new IllegalStateException("补给盒没有空位放回多余物资");
+        queueClick(HellFlightLogic.inventoryScreenSlot(rows, HellFlightLogic.SUPPLY_SLOT), SlotActionType.PICKUP);
+        queueClick(empty, SlotActionType.PICKUP);
+        afterClicks = () -> {
+            mc.player.closeHandledScreen();
+            enterSupplyStep(SupplyStep.MINE_BOX);
+        };
+        return;
+    }
+    mc.player.closeHandledScreen();
+    enterSupplyStep(SupplyStep.MINE_BOX);
+}
+
+boolean needsMetExcludingSlot8() {
+    HellFlightLogic.Needs left = HellFlightLogic.needs(
+        countItemExcludingSlot(Items.FIREWORK_ROCKET, HellFlightLogic.SUPPLY_SLOT),
+        countItemExcludingSlot(Items.EXPERIENCE_BOTTLE, HellFlightLogic.SUPPLY_SLOT),
+        countItemExcludingSlot(foodItem(), HellFlightLogic.SUPPLY_SLOT),
+        countItemExcludingSlot(Items.TOTEM_OF_UNDYING, HellFlightLogic.SUPPLY_SLOT),
+        effectiveFireworkStacks(), xpStacks.get(), foodStacks.get(), totemTarget.get()
+    );
+    return !left.any();
 }
 
 void mineSupplyBox() {
@@ -267,37 +373,34 @@ void mineSupplyBox() {
         shulkerSlotBaseline.clear();
         for (int slot = 0; slot < 36; slot++) {
             ItemStack stack = mc.player.getInventory().getStack(slot);
-            if (stack.getItem() instanceof BlockItem blockItem && blockItem.getBlock() instanceof ShulkerBoxBlock) {
-                shulkerSlotBaseline.put(slot, stack.getCount());
-            }
+            if (isShulkerStack(stack)) shulkerSlotBaseline.put(slot, stack.getCount());
         }
         pickedBoxSlot = -1;
-        PathManagers.get().mine(block);
+        selectSlot(1);
         supplyActionStarted = true;
     }
-    if (mc.world.getBlockState(boxPos).isAir()) {
-        PathManagers.get().stop();
+    if (!(mc.world.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock)) {
         enterSupplyStep(SupplyStep.PICKUP_BOX);
-    } else if (phaseTicks > 100) {
-        throw new IllegalStateException("挖掘补给盒超时");
+        return;
     }
+    if (mineBlockFixed(boxPos)) {
+        enterSupplyStep(SupplyStep.PICKUP_BOX);
+        return;
+    }
+    if (phaseTicks > 200) throw new IllegalStateException("挖掘补给盒超时");
 }
 
 void pickupSupplyBox() {
-    if (phaseTicks > 30) throw new IllegalStateException("补给盒拾取超时");
-    if (!supplyActionStarted) {
-        Box search = new Box(boxPos).expand(3);
-        ItemEntity item = mc.world.getEntitiesByClass(ItemEntity.class, search, entity -> isShulkerStack(entity.getStack()))
-            .stream().min(java.util.Comparator.comparingDouble(entity -> entity.squaredDistanceTo(Vec3d.ofCenter(boxPos)))).orElse(null);
-        if (item == null) return;
-        PathManagers.get().moveTo(item.getBlockPos(), false);
-        supplyActionStarted = true;
-    }
     if (countShulkers() > boxPickupBaseline) {
         pickedBoxSlot = findNewShulkerSlot();
         if (pickedBoxSlot < 0) throw new IllegalStateException("补给盒拾取后未进入背包");
         PathManagers.get().stop();
         enterSupplyStep(SupplyStep.RETURN_BOX);
+        return;
+    }
+    if (phaseTicks > 200) throw new IllegalStateException("补给盒拾取超时");
+    if (phaseTicks >= 5) {
+        PathManagers.get().pickupItems(stack -> isShulkerStack(stack));
     }
 }
 
@@ -318,11 +421,10 @@ void returnSupplyBox() {
     if (sourceSlot < 0) throw new IllegalStateException("末影箱没有空位归还补给盒");
     queueClick(playerSlot, SlotActionType.PICKUP);
     queueClick(sourceSlot, SlotActionType.PICKUP);
-    queueClick(playerSlot, SlotActionType.PICKUP);
     afterClicks = () -> {
         mc.player.closeHandledScreen();
         boxIndex++;
-        if (boxIndex < supplyBoxes.size() && !needsMet()) {
+        if (boxIndex < supplyBoxes.size() && currentNeeds().any()) {
             enterSupplyStep(SupplyStep.WITHDRAW_BOX);
         } else {
             enterSupplyStep(SupplyStep.CLOSE_ENDER);
@@ -331,36 +433,143 @@ void returnSupplyBox() {
     clicksQueued = true;
 }
 
+void closeAndRepairTick() {
+    if (!supplyActionStarted) {
+        if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) mc.player.closeHandledScreen();
+        supplyActionStarted = true;
+    }
+    if (!repairStarted) {
+        if (!sortInventoryStep()) return;
+        if (currentNeeds().any()) throw new IllegalStateException("补给后物资仍不足，请检查末影箱库存或背包空间");
+        if (!allHotbarSlotsOk()) throw new IllegalStateException("补给后快捷栏未整理成 8 格固定布局");
+        if (!anyElytraNeedsRepair()) {
+            enterSupplyStep(SupplyStep.MINE_ENDER);
+            return;
+        }
+        repairStarted = true;
+        startRepair();
+    }
+    if (!repairTickInSupply()) return;
+    enterSupplyStep(SupplyStep.MINE_ENDER);
+}
+
+void startRepair() {
+    ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+    if (!chest.isOf(Items.ELYTRA)) throw new IllegalStateException("胸甲位没有鞘翅，无法修复");
+    if (!hasEnchantment(chest, Enchantments.MENDING)) {
+        throw new IllegalStateException("胸甲位鞘翅缺少经验修补附魔，无法用经验瓶修复");
+    }
+    repairSpareSlots.clear();
+    for (int slot = 0; slot < 36 && repairSpareSlots.size() < HellFlightLogic.SPARE_ELYTRA_COUNT; slot++) {
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (!stack.isOf(Items.ELYTRA)) continue;
+        if (!hasEnchantment(stack, Enchantments.MENDING)) {
+            throw new IllegalStateException("备用鞘翅缺少经验修补附魔，无法用经验瓶修复");
+        }
+        repairSpareSlots.add(slot);
+    }
+    if (repairSpareSlots.size() < HellFlightLogic.SPARE_ELYTRA_COUNT) {
+        throw new IllegalStateException("备用鞘翅不足 2 把，无法修复全部 3 把鞘翅");
+    }
+    repairCurrentIndex = 0;
+    repairWaitTicks = 0;
+    repairLastDamage = -1;
+    repairThrows = 0;
+    repairSwapPending = false;
+    repairActive = true;
+    info("开始用经验瓶修复全部 3 把鞘翅");
+}
+
+/** 3 把鞘翅依次换到胸甲位，用经验瓶修到接近满耐久；返回 true 表示全部修好。 */
+boolean repairTickInSupply() {
+    if (!repairActive) return true;
+    if (repairSwapPending) {
+        int slot = repairSpareSlots.get(repairCurrentIndex - 1);
+        if (!mc.player.getInventory().getStack(slot).isOf(Items.ELYTRA)) {
+            throw new IllegalStateException("备用鞘翅位置发生变化，无法继续修复");
+        }
+        InvUtils.move().from(slot).toArmor(2);
+        repairSwapPending = false;
+        repairLastDamage = -1;
+        repairWaitTicks = 2;
+        return false;
+    }
+    ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+    if (!chest.isOf(Items.ELYTRA)) throw new IllegalStateException("胸甲位没有鞘翅，无法修复");
+    if (HellFlightLogic.elytraRepairDone(chest.getDamage())) {
+        repairCurrentIndex++;
+        if (repairCurrentIndex >= HellFlightLogic.ELYTRA_COUNT) {
+            if (anyElytraNeedsRepair()) throw new IllegalStateException("仍有鞘翅未修复完成");
+            repairActive = false;
+            info("3 把鞘翅已全部修复完成");
+            return true;
+        }
+        repairSwapPending = true;
+        return false;
+    }
+    if (repairWaitTicks > 0) {
+        repairWaitTicks--;
+        return false;
+    }
+    if (countItem(Items.EXPERIENCE_BOTTLE) <= 0) {
+        throw new IllegalStateException("经验瓶不足，无法修复全部 3 把鞘翅");
+    }
+    int xpSlot = findHotbar(Items.EXPERIENCE_BOTTLE);
+    if (xpSlot < 0) {
+        FindItemResult found = InvUtils.find(Items.EXPERIENCE_BOTTLE);
+        if (!found.found()) throw new IllegalStateException("没有可用经验瓶");
+        InvUtils.move().from(found.slot()).toHotbar(6);
+        return false;
+    }
+    int damage = chest.getDamage();
+    if (repairLastDamage >= 0 && damage < repairLastDamage) {
+        repairLastDamage = damage;
+        repairWaitTicks = 3;
+        return false;
+    }
+    selectSlot(xpSlot);
+    mc.player.setPitch(90.0f);
+    mc.player.networkHandler.sendPacket(new PlayerMoveC2SPacket.LookAndOnGround(
+        mc.player.getYaw(), 90.0f, mc.player.isOnGround(), mc.player.horizontalCollision));
+    mc.interactionManager.interactItem(mc.player, Hand.MAIN_HAND);
+    repairLastDamage = damage;
+    repairWaitTicks = 4;
+    repairThrows++;
+    if (repairThrows > HellFlightLogic.REPAIR_MAX_THROWS) {
+        throw new IllegalStateException("经验瓶修复鞘翅超时");
+    }
+    return false;
+}
+
 void mineEnderChest() {
     if (!supplyActionStarted) {
         Block block = mc.world.getBlockState(enderPos).getBlock();
         if (block != Blocks.ENDER_CHEST) throw new IllegalStateException("末影箱方块已消失");
         enderPickupBaseline = countItem(Items.ENDER_CHEST);
-        PathManagers.get().mine(block);
+        selectSlot(1);
         supplyActionStarted = true;
     }
-    if (mc.world.getBlockState(enderPos).isAir()) {
-        PathManagers.get().stop();
+    if (!mc.world.getBlockState(enderPos).isOf(Blocks.ENDER_CHEST)) {
         enterSupplyStep(SupplyStep.PICKUP_ENDER);
-    } else if (phaseTicks > 100) {
-        throw new IllegalStateException("挖掘末影箱超时");
+        return;
     }
+    if (mineBlockFixed(enderPos)) {
+        enterSupplyStep(SupplyStep.PICKUP_ENDER);
+        return;
+    }
+    if (phaseTicks > 200) throw new IllegalStateException("挖掘末影箱超时");
 }
 
 void pickupEnderChest() {
-    if (phaseTicks > 30) throw new IllegalStateException("末影箱拾取超时");
-    if (!supplyActionStarted) {
-        Box search = new Box(enderPos).expand(3);
-        ItemEntity item = mc.world.getEntitiesByClass(ItemEntity.class, search, entity -> entity.getStack().isOf(Items.ENDER_CHEST))
-            .stream().min(java.util.Comparator.comparingDouble(entity -> entity.squaredDistanceTo(Vec3d.ofCenter(enderPos)))).orElse(null);
-        if (item == null) return;
-        PathManagers.get().moveTo(item.getBlockPos(), false);
-        supplyActionStarted = true;
-    }
     if (countItem(Items.ENDER_CHEST) > enderPickupBaseline) {
         PathManagers.get().stop();
         enderPos = null;
         enterSupplyStep(SupplyStep.DONE);
+        return;
+    }
+    if (phaseTicks > 200) throw new IllegalStateException("末影箱拾取超时");
+    if (phaseTicks >= 5) {
+        PathManagers.get().pickupItems(stack -> stack.isOf(Items.ENDER_CHEST));
     }
 }
 
@@ -401,10 +610,7 @@ void selectSupplyBoxes() {
 }
 
 boolean needsMet() {
-    return countItem(Items.FIREWORK_ROCKET) >= fireworkStacks.get() * 64
-        && countItem(Items.EXPERIENCE_BOTTLE) >= xpStacks.get() * 64
-        && countItem(foodItem()) >= foodStacks.get() * 64
-        && countItem(Items.TOTEM_OF_UNDYING) >= totemTarget.get();
+    return !currentNeeds().any();
 }
 
 boolean isSupplyItem(Item item) {
@@ -426,6 +632,7 @@ void queueClick(int slot, SlotActionType type) {
     clickQueue.add(new ClickOp(slot, type));
 }
 
+/** 每 tick 只处理一次点击，保证界面操作有 1 tick 节奏和动画。 */
 void tickClicks() {
     if (clickQueue.isEmpty()) {
         if (afterClicks != null) {
@@ -435,7 +642,6 @@ void tickClicks() {
         }
         return;
     }
-    if (phaseTicks % 2 != 0) return;
     ClickOp click = clickQueue.removeFirst();
     mc.interactionManager.clickSlot(mc.player.currentScreenHandler.syncId, click.slot(), 0, click.type(), mc.player);
 }

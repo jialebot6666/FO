@@ -5,10 +5,18 @@ import java.util.List;
 import java.util.Locale;
 
 public final class HellFlightLogic {
-    public static final int DEFAULT_FIREWORK_STACKS = 23;
-    public static final int DEFAULT_XP_STACKS = 3;
+    public static final int DEFAULT_FIREWORK_STACKS = 27;
+    public static final int DEFAULT_XP_STACKS = 2;
     public static final int DEFAULT_FOOD_STACKS = 1;
     public static final int DEFAULT_TOTEMS = 2;
+    public static final int BACKPACK_SLOTS = 27;
+    public static final int ELYTRA_COUNT = 3;
+    public static final int SPARE_ELYTRA_COUNT = 2;
+    public static final int ELYTRA_ROTATE_REMAINING = 20;
+    public static final int ELYTRA_REPAIRED_DAMAGE = 2;
+    public static final int REPAIR_MAX_THROWS = 256;
+    public static final int SUPPLY_SLOT = 8;
+    public static final Food DEFAULT_FOOD = Food.GOLDEN_APPLE;
     public static final int LAND_FIREWORKS = 192;
     public static final int LAND_XP = 32;
     public static final int LAND_FOOD = 16;
@@ -76,6 +84,24 @@ public final class HellFlightLogic {
             Math.max(0, foodStacks * 64 - food),
             Math.max(0, totemTarget - totems)
         );
+    }
+
+    /** 配置的目标烟花组数受背包格数限制：27 格背包扣掉 2 把备用鞘翅，最多按 25 组烟花计算。 */
+    public static int effectiveFireworkStacks(int configuredStacks, int spareElytras) {
+        int maxStacks = Math.max(0, BACKPACK_SLOTS - Math.max(0, spareElytras));
+        return Math.max(0, Math.min(configuredStacks, maxStacks));
+    }
+
+    public static boolean shouldRotateElytra(int currentRemaining, int spareRemaining) {
+        return currentRemaining <= ELYTRA_ROTATE_REMAINING && spareRemaining > currentRemaining;
+    }
+
+    public static boolean elytraNeedsRepair(int damage, int maxDamage) {
+        return damage > ELYTRA_REPAIRED_DAMAGE && maxDamage > 0 && damage < maxDamage;
+    }
+
+    public static boolean elytraRepairDone(int damage) {
+        return damage <= ELYTRA_REPAIRED_DAMAGE;
     }
 
     public static boolean shouldLandForSupply(int fireworks, int xp, int food, int totems, boolean elytraNearlyBroken) {
