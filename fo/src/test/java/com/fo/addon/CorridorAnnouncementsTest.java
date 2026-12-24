@@ -134,9 +134,18 @@ public class CorridorAnnouncementsTest {
      */
     @Test
     void 盾构机正常播报语句里没有坐标格式化() throws IOException {
-        Path file = Paths.get("src/main/java/com/fo/addon/modules/FOVaultCorridor.java");
-        assertTrue(Files.isRegularFile(file), "找不到源码: " + file.toAbsolutePath());
-        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        Path dir = Paths.get("src/main/java/com/fo/addon/modules");
+        List<String> lines = new ArrayList<>();
+        try (var stream = Files.list(dir)) {
+            for (Path p : stream.filter(p -> {
+                String n = p.getFileName().toString();
+                return (n.startsWith("FOVaultCorridor") || n.startsWith("VaultCorridor")) && n.endsWith(".java");
+            }).sorted().toList()) {
+                lines.addAll(Files.readAllLines(p, StandardCharsets.UTF_8));
+                lines.add("");
+            }
+        }
+        assertFalse(lines.isEmpty(), "找不到盾构机源码: " + dir.toAbsolutePath());
 
         Pattern directChat = Pattern.compile("(?<![A-Za-z0-9_])info\\s*\\(");
         List<Integer> directInfoLines = new ArrayList<>();
