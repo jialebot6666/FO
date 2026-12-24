@@ -32,3 +32,10 @@ rust-elytra/
 seedmapper-2.21.2-1.21.11.jar
 work/
 全部材料-用户上传与交付.zip
+
+# 运行日志/证据输出（一律不入库，排查用 grep 摘录）
+logs/
+*.log
+
+# 根目录构建产物 jar 不入库（只走 GitHub Releases / 本地构建）
+/*.jar
