@@ -25,7 +25,7 @@ public final class CorridorGeometry {
     /** 一级台阶只允许 1 格。 */
     public static final int MAX_STEP_PER_BLOCK = 1;
     /** U 形绕行的侧移宽度：两条平行的 3 宽通道之间留 1 格墙。 */
-    private static final int RAMP_SIDE = 4;
+    static final int RAMP_SIDE = 4;
 
     public enum Axis {
         X, Z
@@ -164,7 +164,7 @@ public final class CorridorGeometry {
         }
     }
 
-    private CorridorGeometry() {
+    CorridorGeometry() {
     }
 
     /**
@@ -203,9 +203,9 @@ public final class CorridorGeometry {
         return planRoute(sx, sy, sz, vx, vy, vz, previous, Set.of());
     }
 
-    /** 与 {@link #pack(int, int, int)} 同款坐标键，供调用方收集要避让的宝库坐标。 */
+    /** 与 {@link #CorridorGeometryPlan.pack(int, int, int)} 同款坐标键，供调用方收集要避让的宝库坐标。 */
     public static long vaultKey(int x, int y, int z) {
-        return pack(x, y, z);
+        return CorridorGeometryPlan.pack(x, y, z);
     }
 
     /**
@@ -224,8 +224,8 @@ public final class CorridorGeometry {
         }
         int[] frontier = cut == 0
             ? new int[]{oldRoute.startX(), oldRoute.startY(), oldRoute.startZ()}
-            : exitStand(oldRoute.faces().get(cut - 1));
-        int[] suffixStart = standPos(newSuffix.faces().get(0));
+            : CorridorGeometryPlan.exitStand(oldRoute.faces().get(cut - 1));
+        int[] suffixStart = CorridorGeometryPlan.standPos(newSuffix.faces().get(0));
         if (frontier[0] != suffixStart[0] || frontier[1] != suffixStart[1] || frontier[2] != suffixStart[2]) {
             return null;
         }
@@ -289,7 +289,7 @@ public final class CorridorGeometry {
         return planRouteToLantern(sx, sy, sz, px, py, pz, previous, protectedVaults, null);
     }
 
-    private static Route planRouteMode(int sx, int sy, int sz, int vx, int vy, int vz,
+    static Route planRouteMode(int sx, int sy, int sz, int vx, int vy, int vz,
                                        List<Footprint> previous, Set<Long> protectedVaults, Face previousFace,
                                        TargetMode mode) {
         List<Footprint> blocked = previous == null ? List.of() : previous;
@@ -300,8 +300,8 @@ public final class CorridorGeometry {
         }
 
         List<Option> direct = new ArrayList<>(2);
-        Option fx = optionFinalX(sx, sz, vx, vz, mode);
-        Option fz = optionFinalZ(sx, sz, vx, vz, mode);
+        Option fx = CorridorGeometryPlan.optionFinalX(sx, sz, vx, vz, mode);
+        Option fz = CorridorGeometryPlan.optionFinalZ(sx, sz, vx, vz, mode);
         if (fx != null) direct.add(fx);
         if (fz != null) direct.add(fz);
         direct.sort((a, b) -> Integer.compare(a.totalLength(), b.totalLength()));
@@ -309,7 +309,7 @@ public final class CorridorGeometry {
         Route best = null;
         for (Option option : direct) {
             List<Leg> raw = option.legs();
-            int horizontal = totalLength(raw);
+            int horizontal = CorridorGeometryPlan.totalLength(raw);
             if (horizontal < need) {
                 continue;
             }
@@ -318,7 +318,7 @@ public final class CorridorGeometry {
             int lead = Math.min(2, horizontal - need);
             Route candidate = attachLeadingCorner(buildDirect(raw, sx, sy, sz, vx, vy, vz, lead, mode), previousFace);
             if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
-                || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
+                || !avoidsVaults(candidate, vaults) || CorridorGeometryPlan.collides(candidate, blocked)) {
                 continue;
             }
             if (best == null || candidate.faces().size() < best.faces().size()) {
@@ -326,10 +326,10 @@ public final class CorridorGeometry {
             }
         }
         if (best == null && need > 0) {
-            for (Route rawCandidate : towerCandidates(sx, sy, sz, vx, vy, vz, mode)) {
+            for (Route rawCandidate : CorridorGeometryPlan.towerCandidates(sx, sy, sz, vx, vy, vz, mode)) {
                 Route candidate = attachLeadingCorner(rawCandidate, previousFace);
                 if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
-                    || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
+                    || !avoidsVaults(candidate, vaults) || CorridorGeometryPlan.collides(candidate, blocked)) {
                     continue;
                 }
                 if (best == null || candidate.faces().size() < best.faces().size()) {
@@ -343,7 +343,7 @@ public final class CorridorGeometry {
             for (Route rawCandidate : flatDetourCandidates(sx, sy, sz, vx, vy, vz, mode)) {
                 Route candidate = attachLeadingCorner(rawCandidate, previousFace);
                 if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
-                    || !avoidsVaults(candidate, vaults) || collides(candidate, blocked)) {
+                    || !avoidsVaults(candidate, vaults) || CorridorGeometryPlan.collides(candidate, blocked)) {
                     continue;
                 }
                 if (best == null || candidate.faces().size() < best.faces().size()) {
@@ -355,7 +355,7 @@ public final class CorridorGeometry {
     }
 
     /** 平层绕障候选：终点规则不变（宝库右列 / 手动点居中），只在前面多走一条平行“让行车道”。 */
-    private static List<Route> flatDetourCandidates(int sx, int sy, int sz, int vx, int vy, int vz, TargetMode mode) {
+    static List<Route> flatDetourCandidates(int sx, int sy, int sz, int vx, int vy, int vz, TargetMode mode) {
         List<Route> out = new ArrayList<>();
         int[] offsets = {4, -4, 6, -6, 8, -8};
         for (int f = -1; f <= 1; f += 2) {
@@ -387,17 +387,17 @@ public final class CorridorGeometry {
         return out;
     }
 
-    private static int finalCenter(Axis axis, int dir, int targetLateral, TargetMode mode) {
+    static int finalCenter(Axis axis, int dir, int targetLateral, TargetMode mode) {
         return mode == TargetMode.MANUAL_LANTERN ? targetLateral : rightCenter(axis, dir, targetLateral);
     }
 
-    private static void addLeg(List<Leg> legs, Axis axis, int from, int to, int fixed, int y) {
+    static void addLeg(List<Leg> legs, Axis axis, int from, int to, int fixed, int y) {
         if (from == to) return;
         legs.add(new Leg(axis, Integer.compare(to, from), fixed, from, to, y, y));
     }
 
     /** 目标宝库只豁免最后一面右列的脚格；其他宝库占任何施工格都说明会挖到/堵住宝库。 */
-    private static boolean avoidsVaults(Route route, Set<Long> vaults) {
+    static boolean avoidsVaults(Route route, Set<Long> vaults) {
         if (vaults.isEmpty()) {
             return true;
         }
@@ -405,23 +405,23 @@ public final class CorridorGeometry {
         int lastIndex = faces.size() - 1;
         for (int i = 0; i < faces.size(); i++) {
             Face face = faces.get(i);
-            for (int[] b : faceBlocks(face)) {
-                if (!vaults.contains(pack(b[0], b[1], b[2]))) continue;
+            for (int[] b : CorridorGeometryPlan.faceBlocks(face)) {
+                if (!vaults.contains(CorridorGeometryPlan.pack(b[0], b[1], b[2]))) continue;
                 boolean targetFoot = route.targetMode() == TargetMode.VAULT && i == lastIndex
                     && b[1] == route.vaultY() && face.hasVaultOnRight(route.vaultX(), route.vaultZ());
                 if (!targetFoot) return false;
             }
-            for (int[] b : stepHeadroomBlocks(face)) {
-                if (vaults.contains(pack(b[0], b[1], b[2]))) return false;
+            for (int[] b : CorridorGeometryPlan.stepHeadroomBlocks(face)) {
+                if (vaults.contains(CorridorGeometryPlan.pack(b[0], b[1], b[2]))) return false;
             }
-            for (int[] b : floorBlocks(face)) {
+            for (int[] b : CorridorGeometryPlan.floorBlocks(face)) {
                 // 拐角外侧地板位若正好是受保护宝库本体，可把它原样当作地板支撑（不挖、不换）。
-                if (vaults.contains(pack(b[0], b[1], b[2])) && !isCornerFloorCell(face, b[0], b[1], b[2])) {
+                if (vaults.contains(CorridorGeometryPlan.pack(b[0], b[1], b[2])) && !isCornerFloorCell(face, b[0], b[1], b[2])) {
                     return false;
                 }
             }
-            for (int[] b : backRowBlocks(face)) {
-                if (vaults.contains(pack(b[0], b[1], b[2]))) return false;
+            for (int[] b : CorridorGeometryPlan.backRowBlocks(face)) {
+                if (vaults.contains(CorridorGeometryPlan.pack(b[0], b[1], b[2]))) return false;
             }
         }
         return true;
@@ -444,7 +444,7 @@ public final class CorridorGeometry {
      * 直达路线：前 lead 面平直（离开上一段用），接着 D 面连续台阶（靠起点一侧），其余平直。
      * 不再把高差按比例摊到整段；Leg 列表仅用于调试/测试参考，实际以 faces 为准。
      */
-    private static Route buildDirect(List<Leg> raw, int sx, int sy, int sz,
+    static Route buildDirect(List<Leg> raw, int sx, int sy, int sz,
                                      int vx, int vy, int vz, int lead, TargetMode mode) {
         int need = Math.abs(vy - sy);
         int sign = Integer.signum(vy - sy);
@@ -481,7 +481,7 @@ public final class CorridorGeometry {
      * 把高差按「靠起点一侧连续台阶」分配：优先把第一段路的前面全部做成台阶，
      * 用完高差后其余段平直。水平长度不足时调用方不会用这个入口（会走楼梯塔）。
      */
-    private static List<Leg> withStairsFirst(List<Leg> raw, int startY, int endY) {
+    static List<Leg> withStairsFirst(List<Leg> raw, int startY, int endY) {
         int steps = Math.abs(endY - startY);
         int sign = Integer.signum(endY - startY);
         List<Leg> out = new ArrayList<>(raw.size());
@@ -497,7 +497,7 @@ public final class CorridorGeometry {
     }
 
     /** 用给定高差的段生成路线（段内台阶集中在段首，见 appendFaces）。 */
-    private static Route build(List<Leg> raw, int sx, int sy, int sz, int vx, int vy, int vz) {
+    static Route build(List<Leg> raw, int sx, int sy, int sz, int vx, int vy, int vz) {
         if (raw == null || raw.isEmpty()) {
             return null;
         }
@@ -505,16 +505,16 @@ public final class CorridorGeometry {
         return routeFromLegs(legs, sx, sy, sz, vx, vy, vz, TargetMode.VAULT);
     }
 
-    private static Route routeFromLegs(List<Leg> legs, int sx, int sy, int sz,
+    static Route routeFromLegs(List<Leg> legs, int sx, int sy, int sz,
                                        int vx, int vy, int vz) {
         return routeFromLegs(legs, sx, sy, sz, vx, vy, vz, TargetMode.VAULT);
     }
 
-    private static Route routeFromLegs(List<Leg> legs, int sx, int sy, int sz,
+    static Route routeFromLegs(List<Leg> legs, int sx, int sy, int sz,
                                        int vx, int vy, int vz, TargetMode mode) {
         List<Face> faces = new ArrayList<>();
         for (Leg leg : legs) {
-            appendFaces(faces, leg);
+            CorridorGeometryPlan.appendFaces(faces, leg);
         }
         return new Route(List.copyOf(legs), attachCorners(faces), sx, sz, sy, vx, vy, vz, mode);
     }
@@ -596,7 +596,7 @@ public final class CorridorGeometry {
         return List.copyOf(out);
     }
 
-    private static CornerFill cornerFillBetween(Face previous, Face next) {
+    static CornerFill cornerFillBetween(Face previous, Face next) {
         if (previous.axis() == next.axis()) {
             return CornerFill.NONE;
         }
@@ -606,19 +606,19 @@ public final class CorridorGeometry {
 
         Set<Long> nextWork = new HashSet<>();
         Set<String> nextMainColumns = new HashSet<>();
-        for (int[] b : baseFaceBlocks(next)) {
-            nextWork.add(pack(b[0], b[1], b[2]));
+        for (int[] b : CorridorGeometryPlan.baseFaceBlocks(next)) {
+            nextWork.add(CorridorGeometryPlan.pack(b[0], b[1], b[2]));
             nextMainColumns.add(b[0] + "," + b[2]);
         }
-        for (int[] b : stepHeadroomBlocks(next)) {
-            nextWork.add(pack(b[0], b[1], b[2]));
+        for (int[] b : CorridorGeometryPlan.stepHeadroomBlocks(next)) {
+            nextWork.add(CorridorGeometryPlan.pack(b[0], b[1], b[2]));
         }
-        for (int[] b : baseFloorBlocks(next)) {
-            nextWork.add(pack(b[0], b[1], b[2]));
+        for (int[] b : CorridorGeometryPlan.baseFloorBlocks(next)) {
+            nextWork.add(CorridorGeometryPlan.pack(b[0], b[1], b[2]));
             nextMainColumns.add(b[0] + "," + b[2]);
         }
-        for (int[] b : backRowBlocks(next)) {
-            nextWork.add(pack(b[0], b[1], b[2]));
+        for (int[] b : CorridorGeometryPlan.backRowBlocks(next)) {
+            nextWork.add(CorridorGeometryPlan.pack(b[0], b[1], b[2]));
         }
 
         // 旧宽度三列里，新方向第一面主断面没覆盖到的那两列才是外侧拐角。
@@ -637,18 +637,18 @@ public final class CorridorGeometry {
         LinkedHashSet<CornerCell> air = new LinkedHashSet<>();
         LinkedHashSet<CornerCell> floor = new LinkedHashSet<>();
         // 延续层的主空气（3 宽 × 2 高）。
-        for (int[] b : baseFaceBlocks(extended)) {
+        for (int[] b : CorridorGeometryPlan.baseFaceBlocks(extended)) {
             addCornerIfMissing(air, cornerColumns, nextWork, b);
         }
         // 延续层的头顶净空只取新面那一层（旧站位那层已由原末面自己生成）。
         int nextPlane = extended.plane();
-        for (int[] b : stepHeadroomBlocks(extended)) {
+        for (int[] b : CorridorGeometryPlan.stepHeadroomBlocks(extended)) {
             int along = extended.axis() == Axis.X ? b[0] : b[2];
             if (along == nextPlane) {
                 addCornerIfMissing(air, cornerColumns, nextWork, b);
             }
         }
-        for (int[] b : baseFloorBlocks(extended)) {
+        for (int[] b : CorridorGeometryPlan.baseFloorBlocks(extended)) {
             addCornerIfMissing(floor, cornerColumns, nextWork, b);
         }
         if (air.isEmpty() && floor.isEmpty()) {
@@ -657,7 +657,7 @@ public final class CorridorGeometry {
         return new CornerFill(new ArrayList<>(air), new ArrayList<>(floor));
     }
 
-    private static void addCornerIfMissing(LinkedHashSet<CornerCell> out, List<int[]> cornerColumns,
+    static void addCornerIfMissing(LinkedHashSet<CornerCell> out, List<int[]> cornerColumns,
                                            Set<Long> nextWork, int[] b) {
         boolean inCornerColumn = false;
         for (int[] col : cornerColumns) {
@@ -666,14 +666,14 @@ public final class CorridorGeometry {
                 break;
             }
         }
-        if (!inCornerColumn || nextWork.contains(pack(b[0], b[1], b[2]))) {
+        if (!inCornerColumn || nextWork.contains(CorridorGeometryPlan.pack(b[0], b[1], b[2]))) {
             return;
         }
         out.add(new CornerCell(b[0], b[1], b[2]));
     }
 
     /** 检查路线高差连续（每面最多 1 格、前后站/脚衔接）且终点宝库在右列。 */
-    private static boolean validRoute(Route route, int sx, int sy, int sz,
+    static boolean validRoute(Route route, int sx, int sy, int sz,
                                       int vx, int vy, int vz) {
         if (route == null) {
             return false;
@@ -703,207 +703,41 @@ public final class CorridorGeometry {
         return last.hasVaultOnRight(vx, vz);
     }
 
-    /**
-     * 起点/终点高差大、水平不够摊时的 3 宽折返楼梯塔：
-     * 从起点沿某轴直上/直下 L 级 → 3 格平台 180° 折返 → 沿平行 3 宽梯段再上下 → 塔顶出。
-     */
-    private static List<Route> towerCandidates(int sx, int sy, int sz, int vx, int vy, int vz, TargetMode mode) {
-        int need = Math.abs(vy - sy);
-        if (need == 0) {
-            return List.of();
-        }
-        List<Route> out = new ArrayList<>();
-        for (Axis axis : Axis.values()) {
-            for (int dir = -1; dir <= 1; dir += 2) {
-                for (int side = -1; side <= 1; side += 2) {
-                    // 塔前先平走 2 格，离开上一段通道/宝库，再从起点一侧开始上下楼梯。
-                    int lead = 2;
-                    int ax = sx + (axis == Axis.X ? dir * lead : 0);
-                    int az = sz + (axis == Axis.Z ? dir * lead : 0);
-                    List<Leg> tower = towerLegs(ax, sy, az, vy, axis, dir, side);
-                    int qx = axis == Axis.X ? ax : ax + side * RAMP_SIDE;
-                    int qz = axis == Axis.X ? az + side * RAMP_SIDE : az;
-                    Leg leadLeg = axis == Axis.X
-                        ? new Leg(Axis.X, dir, sz, sx, ax, sy, sy)
-                        : new Leg(Axis.Z, dir, sx, sz, az, sy, sy);
-                    List<Option> tails = new ArrayList<>(2);
-                    Option tx = optionFinalX(qx, qz, vx, vz, mode);
-                    Option tz = optionFinalZ(qx, qz, vx, vz, mode);
-                    if (tx != null) tails.add(tx);
-                    if (tz != null) tails.add(tz);
-                    for (Option tail : tails) {
-                        List<Leg> all = new ArrayList<>(1 + tower.size() + tail.legs().size());
-                        all.add(leadLeg);
-                        all.addAll(tower);
-                        for (Leg leg : tail.legs()) {
-                            all.add(new Leg(leg.axis(), leg.dir(), leg.fixed(), leg.from(), leg.to(), vy, vy));
-                        }
-                        Route candidate = routeFromLegs(all, sx, sy, sz, vx, vy, vz, mode);
-                        if (validRoute(candidate, sx, sy, sz, vx, vy, vz)) {
-                            out.add(candidate);
-                        }
-                    }
-                }
-            }
-        }
-        return out;
+
+    // ==== 委托给 CorridorGeometryPlan 的公开 API（保持原调用方不变） ====
+    public static Footprint footprint(Route route) {
+        return CorridorGeometryPlan.footprint(route);
     }
 
-    private static List<Leg> towerLegs(int sx, int sy, int sz, int vy, Axis axis, int dir, int side) {
-        int need = Math.abs(vy - sy);
-        int sign = Integer.signum(vy - sy);
-        int length = (need + 1) / 2;
-        int firstSteps = length;
-        int secondSteps = need - firstSteps;
-        int middleY = sy + sign * firstSteps;
-        List<Leg> legs = new ArrayList<>(3);
-        if (axis == Axis.X) {
-            int xEnd = sx + dir * length;
-            legs.add(new Leg(Axis.X, dir, sz, sx, xEnd, sy, middleY));
-            legs.add(new Leg(Axis.Z, side, xEnd, sz, sz + side * RAMP_SIDE, middleY, middleY));
-            legs.add(new Leg(Axis.X, -dir, sz + side * RAMP_SIDE, xEnd, sx, middleY, vy));
-            if (secondSteps < 0) {
-                return List.of();
-            }
-        } else {
-            int zEnd = sz + dir * length;
-            legs.add(new Leg(Axis.Z, dir, sx, sz, zEnd, sy, middleY));
-            legs.add(new Leg(Axis.X, side, zEnd, sx, sx + side * RAMP_SIDE, middleY, middleY));
-            legs.add(new Leg(Axis.Z, -dir, sx + side * RAMP_SIDE, zEnd, sz, middleY, vy));
-        }
-        // 第二段爬 secondSteps 级（偶数时与第一段相同；奇数时少 1 级），第一段已用完 firstSteps 级。
-        // withStairsFirst 会按段内 step 数在段首做台阶，所以这里直接返回带高差的 legs。
-        Leg last = legs.get(2);
-        if (Math.abs(last.endFootY() - last.footY()) != secondSteps) {
-            return List.of();
-        }
-        return legs;
+    public static List<int[]> faceBlocks(Face face) {
+        return CorridorGeometryPlan.faceBlocks(face);
     }
 
-    /**
-     * 起点与宝库水平重合、只有垂差时的扁 U：
-     * 沿 +X 出去 a 格 → 90° 向 +Z 侧移 4 格 → 沿 -X 回来并越过 1 格 → 90° 向 -Z 顶进宝库。
-     *
-     * <p>4 段、3 个 90° 弯，两条长直线分别爬一半高差；最后一段固定列 x = sx-1，
-     * 右列正好是 x = sx 的宝库。不是绕圈的螺旋，也不是来回折的蛇形。
-     */
-    private static List<Leg> sideLoop(int sx, int sz, int need) {
-        int a = Math.max(1, (need - 2 * RAMP_SIDE + 1) / 2);
-        List<Leg> legs = new ArrayList<>(4);
-        legs.add(new Leg(Axis.X, 1, sz, sx, sx + a, 0, 0));
-        legs.add(new Leg(Axis.Z, 1, sx + a, sz, sz + RAMP_SIDE, 0, 0));
-        legs.add(new Leg(Axis.X, -1, sz + RAMP_SIDE, sx + a, sx - 1, 0, 0));
-        legs.add(new Leg(Axis.Z, -1, sx - 1, sz + RAMP_SIDE, sz, 0, 0));
-        return legs;
+    public static List<int[]> floorBlocks(Face face) {
+        return CorridorGeometryPlan.floorBlocks(face);
     }
 
-    private static int totalLength(List<Leg> legs) {
-        int n = 0;
-        for (Leg leg : legs) {
-            n += leg.length();
-        }
-        return n;
+    public static List<int[]> stepHeadroomBlocks(Face face) {
+        return CorridorGeometryPlan.stepHeadroomBlocks(face);
     }
 
-    /**
-     * L 形长度摊不开高差时的绕行：一条长直线沿主轴反方向退出去 → 90° 侧移 {@link #RAMP_SIDE} 格
-     * → 再一条长直线往宝库方向走回来，最后接标准 L 形尾巴。
-     *
-     * <p>整条路线最多 4 段、3 个 90° 弯，全程没有 180° 掉头，也没有一圈圈的螺旋。
-     * 往反方向退出去的那段从最短开始试，够摊开高差就停，尽量少挖。
-     */
-    private static List<Leg> uTurn(int sx, int sz, int vx, int vz, int need) {
-        Axis main = Math.abs(vx - sx) >= Math.abs(vz - sz) ? Axis.X : Axis.Z;
-        int sign = main == Axis.X ? Integer.compare(vx, sx) : Integer.compare(vz, sz);
-        if (sign == 0) {
-            main = main == Axis.X ? Axis.Z : Axis.X;
-            sign = main == Axis.X ? Integer.compare(vx, sx) : Integer.compare(vz, sz);
-        }
-        if (sign == 0) {
-            return null;
-        }
-        int side = sideSign(sx, sz, vx, vz, main);
-
-        for (int a = 2; a <= need + RAMP_SIDE * 2; a += 2) {
-            List<Leg> prefix = new ArrayList<>(2);
-            int px;
-            int pz;
-            if (main == Axis.X) {
-                prefix.add(new Leg(Axis.X, -sign, sz, sx, sx - sign * a, 0, 0));
-                px = sx - sign * a;
-                prefix.add(new Leg(Axis.Z, side, px, sz, sz + side * RAMP_SIDE, 0, 0));
-                pz = sz + side * RAMP_SIDE;
-            } else {
-                prefix.add(new Leg(Axis.Z, -sign, sx, sz, sz - sign * a, 0, 0));
-                pz = sz - sign * a;
-                prefix.add(new Leg(Axis.X, side, pz, sx, sx + side * RAMP_SIDE, 0, 0));
-                px = sx + side * RAMP_SIDE;
-            }
-            Option tail = chooseTail(px, pz, vx, vz, prefix.get(prefix.size() - 1));
-            if (tail == null) {
-                continue;
-            }
-            List<Leg> all = concat(prefix, tail.legs());
-            if (totalLength(all) >= need) {
-                return all;
-            }
-        }
-        return null;
+    public static List<int[]> backRowBlocks(Face face) {
+        return CorridorGeometryPlan.backRowBlocks(face);
     }
 
-    /** 侧移方向：优先往宝库侧面反方向挪，避免侧移段直接从宝库那一列穿过去。 */
-    private static int sideSign(int sx, int sz, int vx, int vz, Axis main) {
-        int ball = main == Axis.X ? vz : vx;
-        int from = main == Axis.X ? sz : sx;
-        boolean plusHits = ball >= Math.min(from, from + RAMP_SIDE)
-            && ball <= Math.max(from, from + RAMP_SIDE);
-        boolean minusHits = ball >= Math.min(from, from - RAMP_SIDE)
-            && ball <= Math.max(from, from - RAMP_SIDE);
-        return minusHits && !plusHits ? 1 : -1;
+    public static int[] standPos(Face face) {
+        return CorridorGeometryPlan.standPos(face);
     }
 
-    /**
-     * 从折返终点接尾巴时，优先选不会沿上一段中心线原路折返的候选。
-     * 两条候选都原路折返时返回 null，让调用方再加一节折返，换一个终点。
-     */
-    private static Option chooseTail(int qx, int qz, int vx, int vz, Leg last) {
-        Option x = optionFinalX(qx, qz, vx, vz);
-        Option z = optionFinalZ(qx, qz, vx, vz);
-        Option safeX = startsReverse(last, x) ? null : x;
-        Option safeZ = startsReverse(last, z) ? null : z;
-        return choose(safeX, safeZ);
+    public static int[] exitStand(Face face) {
+        return CorridorGeometryPlan.exitStand(face);
     }
 
-    private static boolean startsReverse(Leg last, Option option) {
-        if (last == null || option == null || option.legs().isEmpty()) {
-            return false;
-        }
-        Leg first = option.legs().get(0);
-        return first.axis() == last.axis()
-            && first.fixed() == last.fixed()
-            && first.dir() == -last.dir();
+    public static int standLateral(Face face) {
+        return CorridorGeometryPlan.standLateral(face);
     }
 
-    /** 合并首尾同轴、同向、同一条中心线的两段，避免把直路拆成两段。 */
-    private static List<Leg> concat(List<Leg> first, List<Leg> second) {
-        List<Leg> out = new ArrayList<>(first.size() + second.size());
-        out.addAll(first);
-        for (Leg next : second) {
-            if (!out.isEmpty()) {
-                Leg prev = out.get(out.size() - 1);
-                if (prev.axis() == next.axis() && prev.dir() == next.dir()
-                    && prev.fixed() == next.fixed() && prev.to() == next.from()) {
-                    out.set(out.size() - 1, new Leg(prev.axis(), prev.dir(), prev.fixed(),
-                        prev.from(), next.to(), prev.footY(), next.endFootY()));
-                    continue;
-                }
-            }
-            out.add(next);
-        }
-        return out;
-    }
-
-    private record Option(List<Leg> legs) {
+    record Option(List<Leg> legs) {
 
         int totalLength() {
             int n = 0;
@@ -918,112 +752,9 @@ public final class CorridorGeometry {
         }
     }
 
-    private static Option optionFinalX(int sx, int sz, int vx, int vz) {
-        return optionFinalX(sx, sz, vx, vz, TargetMode.VAULT);
-    }
-
-    private static Option optionFinalX(int sx, int sz, int vx, int vz, TargetMode mode) {
-        int dirX = Integer.compare(vx, sx);
-        if (dirX == 0) {
-            return null;
-        }
-        int centerZ = finalCenter(Axis.X, dirX, vz, mode);
-        List<Leg> legs = new ArrayList<>(2);
-        if (centerZ != sz) {
-            legs.add(new Leg(Axis.Z, Integer.compare(centerZ, sz), sx, sz, centerZ, 0, 0));
-        }
-        legs.add(new Leg(Axis.X, dirX, centerZ, sx, vx, 0, 0));
-        return new Option(legs);
-    }
-
-    private static Option optionFinalZ(int sx, int sz, int vx, int vz) {
-        return optionFinalZ(sx, sz, vx, vz, TargetMode.VAULT);
-    }
-
-    private static Option optionFinalZ(int sx, int sz, int vx, int vz, TargetMode mode) {
-        int dirZ = Integer.compare(vz, sz);
-        if (dirZ == 0) {
-            return null;
-        }
-        int centerX = finalCenter(Axis.Z, dirZ, vx, mode);
-        List<Leg> legs = new ArrayList<>(2);
-        if (centerX != sx) {
-            legs.add(new Leg(Axis.X, Integer.compare(centerX, sx), sz, sx, centerX, 0, 0));
-        }
-        legs.add(new Leg(Axis.Z, dirZ, centerX, sz, vz, 0, 0));
-        return new Option(legs);
-    }
-
-    private static Option choose(Option a, Option b) {
-        if (a == null) {
-            return b;
-        }
-        if (b == null) {
-            return a;
-        }
-        if (a.finalLength() == 0 && b.finalLength() > 0) {
-            return b;
-        }
-        if (b.finalLength() == 0 && a.finalLength() > 0) {
-            return a;
-        }
-        if (a.totalLength() != b.totalLength()) {
-            return a.totalLength() < b.totalLength() ? a : b;
-        }
-        return a.finalLength() >= b.finalLength() ? a : b;
-    }
-
-    /** 把总高差按长度比例摊到各段，段内再按格摊开。 */
-    private static List<Leg> withHeights(List<Leg> raw, int startY, int endY, int total) {
-        int steps = Math.abs(endY - startY);
-        int sign = Integer.signum(endY - startY);
-        List<Leg> out = new ArrayList<>(raw.size());
-        int foot = startY;
-        int consumed = 0;
-        for (int i = 0; i < raw.size(); i++) {
-            Leg leg = raw.get(i);
-            int endFoot;
-            if (i == raw.size() - 1) {
-                endFoot = endY;
-            } else {
-                consumed += leg.length();
-                int climbed = total == 0 ? 0 : (int) ((long) steps * consumed / total);
-                endFoot = startY + sign * climbed;
-            }
-            out.add(new Leg(leg.axis(), leg.dir(), leg.fixed(), leg.from(), leg.to(), foot, endFoot));
-            foot = endFoot;
-        }
-        return out;
-    }
-
-    private static void appendFaces(List<Face> out, Leg leg) {
-        int len = leg.length();
-        if (len == 0) {
-            return;
-        }
-        int steps = leg.steps();
-        int sign = Integer.signum(leg.endFootY() - leg.footY());
-        for (int d = 1; d <= len; d++) {
-            int plane = leg.from() + leg.dir() * d;
-            // 台阶集中在段首：前 steps 面逐级上下，后面的面平直。
-            int foot = leg.footY() + sign * Math.min(steps, d);
-            int stand = leg.footY() + sign * Math.min(steps, d - 1);
-            out.add(new Face(leg.axis(), leg.dir(), plane, leg.fixed(), foot, stand));
-        }
-    }
-
-    // ==================== 路线占用（防两段通道叠层冲突） ====================
-
-    /**
-     * 一条路线会改动哪些格子：
-     * air = 要挖空的通道/台阶头顶净空；solid = 要铺的地板/背排支撑。
-     *
-     * <p>两段路线冲突的判定：新路线要挖空的格子压在旧路线的实心格（地板）上，
-     * 或新路线要铺的实心格压在旧路线的空气格上。空气压空气=共用/拐角，实心压实心=同一地板，均允许。
-     */
     public static final class Footprint {
-        private final Set<Long> air = new HashSet<>();
-        private final Set<Long> solid = new HashSet<>();
+        final Set<Long> air = new HashSet<>();
+        final Set<Long> solid = new HashSet<>();
 
         public boolean conflicts(Footprint other) {
             if (other == null) {
@@ -1049,177 +780,5 @@ public final class CorridorGeometry {
         public int solidCount() {
             return solid.size();
         }
-    }
-
-    public static Footprint footprint(Route route) {
-        Footprint footprint = new Footprint();
-        if (route == null) {
-            return footprint;
-        }
-        for (Face face : route.faces()) {
-            for (int[] b : faceBlocks(face)) {
-                footprint.air.add(pack(b[0], b[1], b[2]));
-            }
-            for (int[] b : stepHeadroomBlocks(face)) {
-                footprint.air.add(pack(b[0], b[1], b[2]));
-            }
-            for (int[] b : floorBlocks(face)) {
-                footprint.solid.add(pack(b[0], b[1], b[2]));
-            }
-            for (int[] b : backRowBlocks(face)) {
-                footprint.solid.add(pack(b[0], b[1], b[2]));
-            }
-        }
-        return footprint;
-    }
-
-    private static boolean collides(Route candidate, List<Footprint> previous) {
-        if (previous == null || previous.isEmpty()) {
-            return false;
-        }
-        Footprint footprint = footprint(candidate);
-        for (Footprint other : previous) {
-            if (footprint.conflicts(other)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static long pack(int x, int y, int z) {
-        return ((long) (x & 0x1FFFFF) << 42) | ((long) (y & 0x1FFFFF) << 21) | (z & 0x1FFFFF);
-    }
-
-    /** 本面基础 3×2 待挖方块（不含拐角补格）；供 cornerFillBetween 计算补格时避免递归。 */
-    private static List<int[]> baseFaceBlocks(Face face) {
-        List<int[]> out = new ArrayList<>(6);
-        for (int dy = HEIGHT - 1; dy >= 0; dy--) {
-            for (int col : face.columns()) {
-                int x = face.axis() == Axis.X ? face.plane() : col;
-                int z = face.axis() == Axis.X ? col : face.plane();
-                out.add(new int[]{x, face.footY() + dy, z});
-            }
-        }
-        return out;
-    }
-
-    /**
-     * 面里待挖成空气的方块坐标（x,y,z 三元组）：基础 3×2（顺序上排三块、下排三块），
-     * 转弯面再追加 {@link Face#corner()} 里外侧两列的拐角空气（含台阶净空）。
-     */
-    public static List<int[]> faceBlocks(Face face) {
-        List<int[]> out = baseFaceBlocks(face);
-        for (CornerCell cell : face.corner().air()) {
-            out.add(cell.array());
-        }
-        return out;
-    }
-
-    /** 本面基础 3 格主地板（不含拐角补格）。 */
-    private static List<int[]> baseFloorBlocks(Face face) {
-        List<int[]> out = new ArrayList<>(WIDTH);
-        for (int col : face.columns()) {
-            int x = face.axis() == Axis.X ? face.plane() : col;
-            int z = face.axis() == Axis.X ? col : face.plane();
-            out.add(new int[]{x, face.footY() - 1, z});
-        }
-        return out;
-    }
-
-    /** 面下方主地板 3 格；转弯面再追加 {@link Face#corner()} 里缺失的外侧地板块。 */
-    public static List<int[]> floorBlocks(Face face) {
-        List<int[]> out = baseFloorBlocks(face);
-        for (CornerCell cell : face.corner().floor()) {
-            out.add(cell.array());
-        }
-        return out;
-    }
-
-    /**
-     * 台阶过渡要多挖的头顶方块。
-     *
-     * <p>8.2p5 起阶梯净空整体加高一层，给跳跃/迈步留 4 格净空，不再顶头：
-     * 原来的 3 宽净空层保留，再向上一层同样补 3 宽空气。
-     *
-     * <p>上台阶：新面处补 {@code footY+2、footY+3}，旧站位处补 {@code standY+2、standY+3}，
-     * 台阶前后都是 4 格高；下台阶：新面处补 {@code footY+2、footY+3}，
-     * 人从旧高度迈入再下落时，新面上方有足够的 4 格净空。
-     * 预演、男中音施工、自写回退和完成校验都只读这一份定义，保证四处一致。
-     */
-    public static List<int[]> stepHeadroomBlocks(Face face) {
-        List<int[]> out = new ArrayList<>();
-        if (face.footY() == face.standY()) {
-            return out;
-        }
-        // 新面：原净空层 + 再高一层，三列都加高。
-        for (int lift = 2; lift <= 3; lift++) {
-            for (int col : face.columns()) {
-                int x = face.axis() == Axis.X ? face.plane() : col;
-                int z = face.axis() == Axis.X ? col : face.plane();
-                out.add(new int[]{x, face.footY() + lift, z});
-            }
-        }
-        // 上台阶的旧站位同样再抬一层（原 standY+2，再加 standY+3）。
-        if (face.footY() > face.standY()) {
-            int standPlane = face.plane() - face.dir();
-            for (int lift = 2; lift <= 3; lift++) {
-                for (int col : face.columns()) {
-                    int x = face.axis() == Axis.X ? standPlane : col;
-                    int z = face.axis() == Axis.X ? col : standPlane;
-                    out.add(new int[]{x, face.standY() + lift, z});
-                }
-            }
-        }
-        return out;
-    }
-
-    /**
-     * 本面脚底后方那一排地板（给新地板当侧向支撑）。
-     *
-     * <p>8.2p12：上台阶时旧站位左右两格（footY-1 == standY）会在地面上各凸起一块，
-     * 让预演/成品看起来高-低-高。现在上台阶完全不再生成/铺设背排，只保留新面三列齐平的主地板；
-     * 空腔里新地板需要支撑时由施工侧按需临时搭支撑，不再作为永久目标。
-     * 平地和下台阶的背排都在玩家脚底以下，三格仍全部保留。
-     */
-    public static List<int[]> backRowBlocks(Face face) {
-        if (face.footY() > face.standY()) {
-            return List.of();
-        }
-        List<int[]> out = new ArrayList<>(3);
-        int back = face.plane() - face.dir();
-        for (int column : face.columns()) {
-            int x = face.axis() == Axis.X ? back : column;
-            int z = face.axis() == Axis.X ? column : back;
-            out.add(new int[]{x, face.footY() - 1, z});
-        }
-        return out;
-    }
-
-    /** 上一面完成后的落脚点（用于走位和校验）。 */
-    public static int[] standPos(Face face) {
-        int along = face.plane() - face.dir();
-        int x = face.axis() == Axis.X ? along : face.center();
-        int z = face.axis() == Axis.X ? face.center() : along;
-        return new int[]{x, face.standY(), z};
-    }
-
-    /**
-     * 一面挖完后的实际落点：站进新面那一格（沿轴 = {@code plane}），横向中列，脚在新地板层
-     * {@code footY}。
-     *
-     * <p>自写回退的 {@code tickAdvance} 会走到 {@code plane}、{@code footY} 才判定这一面完成；
-     * 男中音 Builder 模式未必把玩家挪进来，下一段开头会用同一个坐标把玩家带过来。
-     * 以前沿轴退一格（{@code plane - dir}）在下降段会指到上一面的地板块里，导致下一段锚点悬空/嵌墙，
-     * 所以改用新面这一格。
-     */
-    public static int[] exitStand(Face face) {
-        int x = face.axis() == Axis.X ? face.plane() : face.center();
-        int z = face.axis() == Axis.X ? face.center() : face.plane();
-        return new int[]{x, face.footY(), z};
-    }
-
-    /** 上一面的中列坐标（玩家应站的那一列）。 */
-    public static int standLateral(Face face) {
-        return face.center();
     }
 }
