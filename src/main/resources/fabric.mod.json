@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "fo",
+  "version": "${version}",
+  "name": "FO",
+  "description": "FO 生存辅助全自动插件：鞘翅全自动采集、自动种树、自动扔垃圾、自动挖沙、自动挖矿、Log增强版、FO 杀戮光环、FO 古城战利品搜索、FO 附魔金采集、FO 自动搬运、FO 炼药大管家、FO 紫颂果农场打印机、FO 自动上矿车、FO 地狱飞行（XP 模式）。",
+  "authors": [
+    "jialebot6666"
+  ],
+  "contact": {
+    "sources": "https://github.com/jialebot6666/FO"
+  },
+  "icon": "assets/template/icon.png",
+  "environment": "client",
+  "accessWidener": "fo.accesswidener",
+  "entrypoints": {
+    "meteor": [
+      "com.fo.addon.AddonTemplate"
+    ]
+  },
+  "custom": {
+    "meteor-client:color": "225,25,25",
+    "modmenu": {
+      "parent": {
+        "id": "meteor-client"
+      }
+    }
+  },
+  "depends": {
+    "java": ">=${jdk_version}",
+    "minecraft": "${minecraft_version}",
+    "meteor-client": "*"
+  },
+  "mixins": [
+    "fo.mixins.json"
+  ]
+}

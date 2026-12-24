@@ -1,0 +1,96 @@
+name: Auto Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fo-auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: 读取版本号
+        id: ver
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -E '^mod-version[[:space:]]*=' gradle/libs.versions.toml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          MC="$(grep -E '^minecraft[[:space:]]*=' gradle/libs.versions.toml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ -z "$VERSION" ] || [ -z "$MC" ]; then
+            echo "无法读取 mod-version 或 minecraft 版本号" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "mc=$MC" >> "$GITHUB_OUTPUT"
+          echo "jar=build/libs/FO-${VERSION}-${MC}.jar" >> "$GITHUB_OUTPUT"
+          echo "版本：$VERSION，MC：$MC"
+
+      - name: 构建并运行全部测试
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew build --stacktrace
+
+      - name: 校验构建产物
+        run: |
+          set -euo pipefail
+          test -f "${{ steps.ver.outputs.jar }}"
+          ls -lh "${{ steps.ver.outputs.jar }}"
+
+      - name: 发布 GitHub Release 并只保留最新 jar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          MC: ${{ steps.ver.outputs.mc }}
+          JAR: ${{ steps.ver.outputs.jar }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TITLE="FO ${VERSION}-${MC}"
+          NOTES="$(git log -1 --pretty=%B)"
+          PRE=()
+          case "$VERSION" in
+            *p*) PRE=(--prerelease) ;;
+          esac
+
+          # 同一版本重复推送时，删掉旧 Release 和旧 tag，重新指向本次提交。
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$VERSION" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
+            git push origin --delete "refs/tags/$VERSION" || true
+          fi
+
+          gh release create "$VERSION" "$JAR" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$SHA" \
+            --title "$TITLE" \
+            --notes "$NOTES" \
+            "${PRE[@]}"
+
+          # 按仓库规范：其他 Release 只保留说明和 tag，不保留 .jar 附件。
+          gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > /tmp/releases.json
+          jq -r --arg v "$VERSION" '.[][] | select(.tag_name != $v) | .assets[] | select(.name | endswith(".jar")) | "\(.id)\t\(.name)"' /tmp/releases.json \
+            | while IFS=$'\t' read -r asset_id asset_name; do
+                if [ -n "$asset_id" ]; then
+                  echo "删除旧 jar 附件：$asset_name (id=$asset_id)"
+                  gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
+                fi
+              done
+
+          echo "已发布：$TITLE（tag: $VERSION）"

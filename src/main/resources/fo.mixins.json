@@ -1,0 +1,17 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.fo.addon.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "ThreeCNametagsMixin",
+    "VaultLootPacketMixin",
+    "HellFlightPlayerTravelMixin",
+    "HellFlightClientPlayerTickMixin",
+    "HellFlightFireworkMixin",
+    "HellFlightTimerMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
