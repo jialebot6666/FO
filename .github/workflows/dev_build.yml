@@ -3,7 +3,13 @@ name: dev_build
 on:
   push:
     paths:
-      - 'fo/**'
+      - 'src/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'libs/**'
+      - 'gradlew'
       - '.github/workflows/dev_build.yml'
   workflow_dispatch:
 
@@ -22,16 +28,14 @@ jobs:
 
       - name: 赋予 gradlew 执行权限
         run: chmod +x gradlew
-        working-directory: fo
 
       - name: 编译（含全部单元测试）
-        working-directory: fo
         run: ./gradlew build --stacktrace
 
       - name: 收集产物（排除 sources/mappings）
         run: |
           mkdir -p out
-          find fo/build/libs -name '*.jar' ! -name '*-sources*' ! -name '*-mappings*' -exec cp {} out/ \;
+          find build/libs -name '*.jar' ! -name '*-sources*' ! -name '*-mappings*' -exec cp {} out/ \;
           ls -la out/
 
       - name: 上传构建产物

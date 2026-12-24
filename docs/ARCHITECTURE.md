@@ -7,9 +7,9 @@
 
 | 要找什么 | 去哪里 |
 |---|---|
-| 功能入口（Meteor Module 类） | `fo/src/main/java/com/fo/addon/modules/<模块>.java`（古城在 `ancient/modules/`，注册在 `AddonTemplate.onInitialize()`） |
-| 可单测的纯逻辑 | `fo/src/main/java/com/fo/addon/utils/`（不依赖 MC 运行时） |
-| 单元测试 | `fo/src/test/java/com/fo/addon/`（与主代码同包名；共 113 个测试类） |
+| 功能入口（Meteor Module 类） | `src/main/java/com/fo/addon/modules/<模块>.java`（古城在 `ancient/modules/`，注册在 `AddonTemplate.onInitialize()`） |
+| 可单测的纯逻辑 | `src/main/java/com/fo/addon/utils/`（不依赖 MC 运行时） |
+| 单元测试 | `src/test/java/com/fo/addon/`（与主代码同包名；共 113 个测试类） |
 | 古城战利品/搜索核心 | `ancient/core/`（47 个类：资源加载、掷骰、路径点桥、开箱策略） |
 | 地狱飞行核心 | `elytra/hell/`（状态机/逻辑/运行时）+ `modules/FOHellFlight.java` |
 | 宝库连廊施工核心 | `vault/`（CorridorGeometry、CorridorDigger、LegalPlacer、TunnelDriver 等 24 个类） |
@@ -68,7 +68,7 @@
 - 根包 `com.fo.addon`：78 个
 - `ancient`：14 个；`ancient.core`：18 个
 - `elytra.hell`：3 个
-- 全量跑法：`cd fo && ./gradlew build`（0 failures / 0 errors 才算通过）
+- 全量跑法：`./gradlew build`（0 failures / 0 errors 才算通过）
 
 ## 大文件拆分状态（2026-12-24）
 
@@ -76,15 +76,15 @@
 
 ## 资源与原生件
 
-- `fo/src/main/resources/fo/vault/vaulttool.exe`：cubiomes 同源宝库预测引擎（仅 Windows，首次使用释放到 `<游戏目录>/fo/tools/`）
-- `fo/src/main/resources/fo/ancient/`：古城结构 NBT/JSON 与战利品表（含 v26 兼容表）
-- `fo/libs/baritone-api-fabric-1.21.11-SNAPSHOT.jar`：本地 Baritone API（编译期）
-- 构建配置：`fo/gradle/libs.versions.toml`（版本号/依赖）
+- `src/main/resources/fo/vault/vaulttool.exe`：cubiomes 同源宝库预测引擎（仅 Windows，首次使用释放到 `<游戏目录>/fo/tools/`）
+- `src/main/resources/fo/ancient/`：古城结构 NBT/JSON 与战利品表（含 v26 兼容表）
+- `libs/baritone-api-fabric-1.21.11-SNAPSHOT.jar`：本地 Baritone API（编译期）
+- 构建配置：`gradle/libs.versions.toml`（版本号/依赖）
 
 ## 仓库目录
 
 ```
-fo/                        源码与构建（Gradle + Fabric Loom）
+build.gradle.kts / src/    源码与构建（Gradle + Fabric Loom，原 fo/ 已平铺到仓库根）
 docs/ARCHITECTURE.md       本文件
 docs/dev/                  构建、发版、命名、设置页 UI 细则
 docs/design/               模块设计文档（新写设计放这里）

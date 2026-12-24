@@ -1,6 +1,6 @@
 # 大文件拆分计划（SPLIT-PLAN）
 
-> 状态：**计划稿，待用户确认后逐项实施**。拆分是纯重构：不改行为、不改设置名/组名（设置名=配置键，见 `docs/dev/SETTINGS_UI.md`）、每步都跑 `cd fo && ./gradlew build` 全绿后再提交。
+> 状态：**计划稿，待用户确认后逐项实施**。拆分是纯重构：不改行为、不改设置名/组名（设置名=配置键，见 `docs/dev/SETTINGS_UI.md`）、每步都跑 `./gradlew build` 全绿后再提交。
 > 拆分原则：一次只拆一个文件、一个提交只搬一块、优先搬「纯逻辑/无状态」部分并补单测；主模块只留「设置 + 生命周期 + 调度」。
 
 ## 目标线
@@ -77,7 +77,7 @@
 ## 验收标准（每拆完一个文件）
 
 1. 原文件行数降到目标范围，新类各自 ≤ 800 行；
-2. `cd fo && ./gradlew build` 0 failures / 0 errors，原测试一条不少；
+2. `./gradlew build` 0 failures / 0 errors，原测试一条不少；
 3. 设置名/组名/枚举常量名与拆分前完全一致（`StashMoverUiTextTest` 等文案测试保证）；
 4. 更新 `docs/ARCHITECTURE.md` 的包体量表与模块表；
 5. 单独一个 commit，信息写清「refactor(模块): 拆出 Xxx」。

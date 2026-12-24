@@ -1,6 +1,6 @@
 # 不祥宝库战利品引擎 — 来源与许可
 
-`fo/src/main/resources/fo/vault/vaulttool.exe` 是预编译的 Windows x64 可执行文件，
+`src/main/resources/fo/vault/vaulttool.exe` 是预编译的 Windows x64 可执行文件，
 运行时代码会先校验 SHA-256 再释放到 `<游戏目录>/fo/tools/`。
 
 - 参考二进制 SHA-256：`4b96414e647334d0c0a351b9e5177745ec88978814947cc9d3424f9770f7df64`

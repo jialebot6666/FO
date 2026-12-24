@@ -1,4 +1,4 @@
-﻿<#
+<#
   在 Windows 上构建 FO（不需要装 Java / Gradle / git）。
 
   用法：
@@ -26,7 +26,7 @@ $jdk = if ($env:FO_JDK) { $env:FO_JDK }
 $gradle = if ($env:FO_GRADLE) { $env:FO_GRADLE }
           else { Join-Path $ws 'tools\gradle-9.2.0\bin\gradle.bat' }
 
-$proj = Join-Path $ws 'FO\fo'
+$proj = Join-Path $ws 'FO'
 
 if (-not (Test-Path (Join-Path $jdk 'bin\javac.exe'))) {
     throw "JDK not found (need one WITH javac.exe): $jdk`nSet FO_JDK or see docs/windows-build.md section 1."
@@ -44,7 +44,7 @@ $env:GRADLE_USER_HOME = Join-Path $ws '.gradle-home'
 
 New-Item -ItemType Directory -Force (Join-Path $ws 'logs') | Out-Null
 
-# 注意：fo/gradle.properties 里写死了 Linux 的 org.gradle.java.home，这里用命令行覆盖，不改那个文件
+# 注意：gradle.properties 里写死了 Linux 的 org.gradle.java.home，这里用命令行覆盖，不改那个文件
 $gradleArgs = @(
     '-p', $proj,
     $Task,

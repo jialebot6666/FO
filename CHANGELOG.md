@@ -6,7 +6,7 @@
 
 ## 当前版本
 
-- `mod-version` 以 `fo/gradle/libs.versions.toml` 为准：**8.4p4**（测试版，产物 `FO-8.4p4-1.21.11.jar`）。
+- `mod-version` 以 `gradle/libs.versions.toml` 为准：**8.4p4**（测试版，产物 `FO-8.4p4-1.21.11.jar`）。
 - 最近提交记录：`git log --oneline -20`。
 
 ## 版本线 → 项目书索引（2026-12）

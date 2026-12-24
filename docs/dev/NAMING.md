@@ -13,7 +13,7 @@
      用户没说，就继续 `pN` 递增发测试版；**AI 不得自行决定转正**。
    - **正式版版本号 = `<mod版本>-<MC版本>`**，对外统一写成 **`FO-6.7-1.21.11`** 这种形式
      （`FO-` + 纯 mod 版本 + `-` + MC 版本）；tag 仍是纯 mod 版本 `6.7`，附件名 `FO-6.7-1.21.11.jar`。
-   - **转正流程**（用户确认后执行）：① `fo/gradle/libs.versions.toml` 的 `mod-version` 去掉 `pN` →
+   - **转正流程**（用户确认后执行）：① `gradle/libs.versions.toml` 的 `mod-version` 去掉 `pN` →
      ② 重新构建，并确认 `fabric.mod.json` 里的 `version` 同步为纯版本号（jar 内不能残留 `pN`）→
      ③ 打 tag `<mod版本>` → ④ 建**正式** Release（标题 `FO 6.7-1.21.11`，**不勾** Pre-release）→
      ⑤ 清理旧 jar（硬性规范 6 第 ④ 步）→ ⑥ `releases/README.md` 版本清单加一行并标注「对外正式版」。
@@ -31,12 +31,12 @@
    - **已经收尾的历史不重编号**：`6.9p34` 及更早的 6.9 系列保持原样，只在 `releases/README.md` 里注明新旧对应关系。
 1. **版本号一律不带 `V` 前缀**。正确写法是 `6.25`，不是 `V6.25`。历史遗留的 `V6.25` / `FO-V6.25` 写法已废弃，新版本不得再出现。
 2. **构建产物名 = `FO-<mod版本>-<MC版本>.jar`**，例：`mod-version = 6.25` + `minecraft = 1.21.11` → **`FO-6.25-1.21.11.jar`**。
-   - mod 版本来自 `fo/gradle/libs.versions.toml` 的 `mod-version`；MC 版本来自同文件的 `minecraft`。
-   - 两段都由 `fo/build.gradle.kts` 的 `base { version = "$modVersion-$minecraftVersion" }` 自动拼，**不要在别处写死版本串**；升 MC 版本时只改 `minecraft` 一处，产物名自动跟随。
+   - mod 版本来自 `gradle/libs.versions.toml` 的 `mod-version`；MC 版本来自同文件的 `minecraft`。
+   - 两段都由 `build.gradle.kts` 的 `base { version = "$modVersion-$minecraftVersion" }` 自动拼，**不要在别处写死版本串**；升 MC 版本时只改 `minecraft` 一处，产物名自动跟随。
 3. **Git tag = `<mod版本>`**（如 `6.25`），不再用 `V6.25` 或 `FO-V6.25`。
 4. **GitHub Release 标题 = `FO <mod版本>-<MC版本>`**（如 `FO 6.25-1.21.11`），**附件名必须与构建产物同名**（`FO-6.25-1.21.11.jar`）。
 5. 插件名统一大写 **FO**；mod 显示名（`fabric.mod.json` 的 `name`）保持 `FO`。
-6. `fabric.mod.json` 的 `version` 用**纯 mod 版本**（如 `6.25`），**不带 MC 后缀** —— 带 `-1.21.11` 会被 Fabric 的 semver 解析成 6.25 的预发布版，影响依赖判定。该字段由 `fo/build.gradle.kts` 的 `processResources` 注入。
+6. `fabric.mod.json` 的 `version` 用**纯 mod 版本**（如 `6.25`），**不带 MC 后缀** —— 带 `-1.21.11` 会被 Fabric 的 semver 解析成 6.25 的预发布版，影响依赖判定。该字段由 `build.gradle.kts` 的 `processResources` 注入。
 7. mod id（`fabric.mod.json` 的 `id`）按 Fabric 硬性规范保持小写 `fo`；Java 包名 `com.fo.addon` 保持小写（Java 惯例）。
 
 示例对照表：

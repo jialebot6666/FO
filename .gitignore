@@ -39,3 +39,27 @@ logs/
 
 # 根目录构建产物 jar 不入库（只走 GitHub Releases / 本地构建）
 /*.jar
+
+# Gradle 工程（原 fo/ 目录，已平铺到仓库根）
+# gradle
+.gradle/
+build/
+out/
+classes/
+# eclipse
+*.launch
+# idea
+.idea/
+*.iml
+*.ipr
+*.iws
+# vscode
+.settings/
+.vscode/
+bin/
+.classpath
+.project
+# macos
+*.DS_Store
+# fabric
+run/

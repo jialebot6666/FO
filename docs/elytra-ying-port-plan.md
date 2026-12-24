@@ -37,7 +37,7 @@
 ## 三、删除清单（精确到文件）
 
 **主文件**
-- `fo/src/main/java/com/fo/addon/modules/ElytraCollector.java`（旧实现整体替换，类名保留，`AddonTemplate` 注册点不用改）
+- `src/main/java/com/fo/addon/modules/ElytraCollector.java`（旧实现整体替换，类名保留，`AddonTemplate` 注册点不用改）
 
 **旧鞘翅专用工具类（只被旧实现使用）**
 - `utils/DirectionFilter.java`（四向过滤，仅旧实现引用）

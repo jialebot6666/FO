@@ -6,16 +6,16 @@
 ## 项目
 
 - FO —— Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**，MC 1.21.11，包 `com.fo.addon`，模块统一 `FO ` 前缀、全中文 UI。
-- 代码根：`fo/`。版本号来自 `fo/gradle/libs.versions.toml` 的 `mod-version`（当前 `8.4p4`），**不要在其他地方写死版本**。
-- 构建产物：`fo/build/libs/FO-<mod版本>-<MC版本>.jar`（例 `FO-8.4p4-1.21.11.jar`）。
+- 代码根：仓库根目录（原 `fo/` 已平铺到根）。版本号来自 `gradle/libs.versions.toml` 的 `mod-version`（当前 `8.4p4`），**不要在其他地方写死版本**。
+- 构建产物：`build/libs/FO-<mod版本>-<MC版本>.jar`（例 `FO-8.4p4-1.21.11.jar`）。
 - **模块清单 / 包结构 / 测试索引 → 只看 `docs/ARCHITECTURE.md`**（24 个模块、113 个测试类的定位表）。
 - 版本与历史项目书：`CHANGELOG.md`；旧项目书在 `docs/archive/project-books/`（只查证，不要主动读）。
-- `ref-src/`、`ying-1211/`、`ying-cmp/`、`third_party/` 是外部参考源码/反编译产物，**不是本项目代码**，不改、不要主动读。
+- `ref-src/`、`third_party/` 是外部参考源码/反编译产物，**不是本项目代码**，不改、不要主动读。
 
 ## 硬性规范（每次改动都必须做到，原文见 docs/dev/RELEASE.md）
 
 1. **每次改动完成必须创建 Git commit**，信息含「模块名 + 摘要」。
-2. **每次改动必须编写/更新相关测试**，交付前跑 `cd fo && ./gradlew build`，必须 **0 failures / 0 errors**。
+2. **每次改动必须编写/更新相关测试**，交付前跑 `./gradlew build`，必须 **0 failures / 0 errors**。
 3. **前端全中文**：所有用户可见文字（模块名、设置名/描述、下拉项、按钮、聊天提示）一律中文；代码标识符/物品 ID 除外。
 4. **务实说话**：没从代码/测试里看到的、没验证的，不说；不确定就说「需要确认」。
 5. **先讨论后动手**：功能方案、模块设计、行为变化、默认值调整，先给方案，用户确认后再改代码。
@@ -36,11 +36,11 @@
 
 ## 构建与测试
 
-- **一条命令**：`cd fo && ./gradlew build`（JUnit 5 随 build 一起跑）。
+- **一条命令**：`./gradlew build`（JUnit 5 随 build 一起跑）。
 - JDK 21：Linux `/home/user/jdks/jdk-21.0.12.1+1`；Windows 流程见 `docs/windows-build.md`。
-- ⚠️ 不要改 `fo/gradle.properties` 的 `org.gradle.java.home`；Windows 用 `-Dorg.gradle.java.home=<本地JDK>` 覆盖。
+- ⚠️ 不要改 `gradle.properties` 的 `org.gradle.java.home`；Windows 用 `-Dorg.gradle.java.home=<本地JDK>` 覆盖。
 - ⚠️ 国内下载：`gradlew.bat` 拉发行版会失败，用腾讯镜像下好的 `gradle.bat`；依赖镜像配置见 `docs/windows-build.md` 第 10 节。
-- Baritone 是本地 jar（`fo/libs/baritone-api-fabric-1.21.11-SNAPSHOT.jar`，compileOnly），不用下载。
+- Baritone 是本地 jar（`libs/baritone-api-fabric-1.21.11-SNAPSHOT.jar`，compileOnly），不用下载。
 - 中文路径下 Gradle 测试会因 @argfile 编码报 ClassNotFoundException：在 ASCII 路径副本（如 `C:\fo-ascii\FO`）里构建再拷回。
 
 ## 设置页 UI 红线（摘要；细节见 `docs/dev/SETTINGS_UI.md`）
@@ -57,9 +57,9 @@
 
 - **日志一律写本地 `logs/`（已 gitignore）**，不要提交、不要整份贴进对话；排查用 `grep -n` 抽片段。
 - **一次任务只改一个模块、不超过 5 个文件**；超了先停下来说明。
-- 大文件（>1500 行）改前先看 `docs/plans/SPLIT-PLAN.md`，按计划拆，不要继续往大文件里堆。
+- 单文件警戒线 800 行：新功能放对应子类层，不要继续往大文件里堆（拆分记录见 `docs/ARCHITECTURE.md`）。
 - 新功能的设计/方案写到 `docs/design/<模块名>.md`，并在 `docs/design/README.md` 登记一行。
-- 不要读 `docs/archive/`、`ying-1211/`、`third_party/`、`reference/`，除非用户点名查历史。
+- 不要读 `docs/archive/`、`third_party/`，除非用户点名查历史。
 
 ## 详细执行流程
 

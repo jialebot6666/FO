@@ -9,7 +9,7 @@ FO 本身以 CC0 1.0 发布（见 `LICENSE`）。本文件列出 FO 里包含的
 
 - 仓库：https://github.com/sniprrfire/Highway-Builder
 - 许可证：MIT
-- 用途：`fo/src/main/java/com/fo/addon/vault/TunnelDriver.java` 的隧道机主循环
+- 用途：`src/main/java/com/fo/addon/vault/TunnelDriver.java` 的隧道机主循环
   （逐格扫描、先填液体再挖、只补地板洞、自动换最好的镐、工具快坏就停、卡住自停、自动前进）。
 - 改动：截面从「宽 4 / 高 3」改成固定 2×2；去掉栏杆、对角、末影箱补料、铺黑曜石；
   地板从 `replace` 改成 `place-missing`；加宝库保护、段长上限、±16 台阶和失败原因上报。
