@@ -96,7 +96,7 @@ List<String> missingForStart() {
         if (!site.materialContainers().containsKey(base)) {
             missing.add("「" + BrewPotionChain.name(base) + "」展示框对应的容器");
         }
-        Item variant = BrewPotionChain.variantIngredient(batch.variant());
+        Item variant = BrewPotionChain.variantIngredient(batch);
         if (variant != null && !site.materialContainers().containsKey(variant)) {
             missing.add("「" + BrewPotionChain.name(variant) + "」展示框对应的容器");
         }
@@ -113,12 +113,21 @@ Batch batch() {
     Family family = switch (target.get()) {
         case TURTLE_MASTER -> Family.TURTLE_MASTER;
         case STRENGTH -> Family.STRENGTH;
+        case FIRE_RESISTANCE -> Family.FIRE_RESISTANCE;
     };
-    Variant variant = switch (variantMode.get()) {
-        case BASE -> Variant.BASE;
-        case STRONG -> Variant.STRONG;
-        case LONG -> Variant.LONG;
-    };
+    Variant variant;
+    if (family == Family.FIRE_RESISTANCE) {
+        variant = switch (fireVariantMode.get()) {
+            case BASE -> Variant.BASE;
+            case LONG -> Variant.LONG;
+        };
+    } else {
+        variant = switch (variantMode.get()) {
+            case BASE -> Variant.BASE;
+            case STRONG -> Variant.STRONG;
+            case LONG -> Variant.LONG;
+        };
+    }
     return new Batch(family, variant);
 }
 

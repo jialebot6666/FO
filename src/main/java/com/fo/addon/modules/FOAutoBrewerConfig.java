@@ -63,7 +63,8 @@ SettingGroup sgGeneral = settings.getDefaultGroup();
 
 public enum Target {
     TURTLE_MASTER("神龟"),
-    STRENGTH("力量");
+    STRENGTH("力量"),
+    FIRE_RESISTANCE("抗火");
 
     private final String cn;
 
@@ -85,6 +86,23 @@ public enum VariantMode {
     private final String cn;
 
     VariantMode(String cn) {
+        this.cn = cn;
+    }
+
+    @Override
+    public String toString() {
+        return cn;
+    }
+}
+
+/** 抗火变体：原版没有抗火 II，只有普通 / 延长。 */
+public enum FireVariantMode {
+    BASE("普通"),
+    LONG("延长");
+
+    private final String cn;
+
+    FireVariantMode(String cn) {
         this.cn = cn;
     }
 
@@ -120,6 +138,15 @@ Setting<VariantMode> variantMode = sgGeneral.add(new EnumSetting.Builder<Variant
     .name("强化")
     .description("普通 延长 强化该药水")
     .defaultValue(VariantMode.BASE)
+    .visible(() -> target.get() != Target.FIRE_RESISTANCE)
+    .build());
+
+/** 抗火专用变体：没有强化档，只有普通 / 延长。 */
+Setting<FireVariantMode> fireVariantMode = sgGeneral.add(new EnumSetting.Builder<FireVariantMode>()
+    .name("变体")
+    .description("抗火只有 普通 和 延长（红石），没有强化")
+    .defaultValue(FireVariantMode.BASE)
+    .visible(() -> target.get() == Target.FIRE_RESISTANCE)
     .build());
 
 Setting<Boolean> splashMode = sgGeneral.add(new BoolSetting.Builder()

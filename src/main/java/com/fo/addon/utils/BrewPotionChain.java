@@ -15,14 +15,16 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 自动炼药的「纯数据」层：只支持 <b>神龟（Turtle Master）</b> 与 <b>力量（Strength）</b> 两个家族。
+ * 自动炼药的「纯数据」层：支持 <b>神龟（Turtle Master）</b>、<b>力量（Strength）</b> 与
+ * <b>抗火（Fire Resistance）</b> 三个家族。
  *
  * <p>变体：普通（I）、强化（II，萤石粉）、延长（红石）；可选再酿成<b>喷溅型</b>（多一道火药）。
+ * 抗火没有强化档（原版无抗火 II），只有普通 / 延长。
  * 配方（原版）：
  * <ul>
  *   <li>水瓶 →（地狱疣）→ 粗制药水；</li>
- *   <li>粗制 →（烈焰粉）→ 力量；粗制 →（海龟壳）→ 神龟；</li>
- *   <li>力量/神龟 →（萤石粉）→ 强化版；→（红石）→ 延长版；</li>
+ *   <li>粗制 →（烈焰粉）→ 力量；粗制 →（海龟壳）→ 神龟；粗制 →（岩浆膏）→ 抗火；</li>
+ *   <li>力量/神龟 →（萤石粉）→ 强化版；→（红石）→ 延长版（抗火只有红石延长档）；</li>
  *   <li>任意药水 →（火药）→ 喷溅版。</li>
  * </ul>
  *
@@ -38,7 +40,8 @@ public final class BrewPotionChain {
     /** 支持的药水家族。 */
     public enum Family {
         TURTLE_MASTER("神龟"),
-        STRENGTH("力量");
+        STRENGTH("力量"),
+        FIRE_RESISTANCE("抗火");
 
         private final String cn;
 
@@ -106,6 +109,7 @@ public final class BrewPotionChain {
         return switch (family) {
             case TURTLE_MASTER -> Items.TURTLE_HELMET;
             case STRENGTH -> Items.BLAZE_POWDER;
+            case FIRE_RESISTANCE -> Items.MAGMA_CREAM;
         };
     }
 
@@ -119,6 +123,22 @@ public final class BrewPotionChain {
     }
 
     /**
+     * 变体材料（按家族区分）：抗火没有强化档，只有延长（红石）。
+     * 防御口径与 {@link #potion(Family, Variant)} 一致：万一收到强化档也归并成延长档。
+     */
+    public static Item variantIngredient(Family family, Variant variant) {
+        if (family == Family.FIRE_RESISTANCE) {
+            return variant == Variant.BASE ? null : Items.REDSTONE;
+        }
+        return variantIngredient(variant);
+    }
+
+    /** 变体材料（按批次家族区分）。 */
+    public static Item variantIngredient(Batch batch) {
+        return variantIngredient(batch.family(), batch.variant());
+    }
+
+    /**
      * 酿一批需要的全部步骤材料（按顺序）：
      * 地狱疣 → 主材料 →（变体材料，普通没有）→（火药，喷溅款才有）。
      */
@@ -126,7 +146,7 @@ public final class BrewPotionChain {
         List<Item> list = new ArrayList<>(4);
         list.add(Items.NETHER_WART);
         list.add(baseIngredient(batch.family()));
-        Item variant = variantIngredient(batch.variant());
+        Item variant = variantIngredient(batch);
         if (variant != null) list.add(variant);
         if (splash) list.add(Items.GUNPOWDER);
         return list;
@@ -149,6 +169,11 @@ public final class BrewPotionChain {
                 case BASE -> Potions.STRENGTH;
                 case STRONG -> Potions.STRONG_STRENGTH;
                 case LONG -> Potions.LONG_STRENGTH;
+            };
+            case FIRE_RESISTANCE -> switch (variant) {
+                case BASE -> Potions.FIRE_RESISTANCE;
+                // 抗火没有强化档；STRONG 归并成延长档（与 variantIngredient 防御口径一致）
+                case STRONG, LONG -> Potions.LONG_FIRE_RESISTANCE;
             };
         };
     }
@@ -233,7 +258,8 @@ public final class BrewPotionChain {
      * 一批需要的材料（不含水瓶，水瓶单独按 {@link #BOTTLES_PER_BATCH} 算）。
      *
      * <p>⚠️ 燃料（烈焰粉）由漏斗自动送进酿造台，<b>不由本模块管理</b>；
-     * 所以烈焰粉在这里只作为「力量」的主材料各需要 1 个，神龟批不需要烈焰粉。
+     * 所以烈焰粉在这里只作为「力量」的主材料各需要 1 个，神龟批不需要烈焰粉；
+     * 抗火的主材料是岩浆膏。
      */
     public static Map<Item, Integer> requirements(Batch batch, boolean splash) {
         Map<Item, Integer> map = new LinkedHashMap<>();
@@ -245,8 +271,11 @@ public final class BrewPotionChain {
         if (batch.family() == Family.TURTLE_MASTER) {
             map.put(Items.TURTLE_HELMET, 1);
         }
+        if (batch.family() == Family.FIRE_RESISTANCE) {
+            map.put(Items.MAGMA_CREAM, 1);
+        }
 
-        Item variantItem = variantIngredient(batch.variant());
+        Item variantItem = variantIngredient(batch);
         if (variantItem != null) map.put(variantItem, 1);
         if (splash) map.put(Items.GUNPOWDER, 1);
 
@@ -265,7 +294,8 @@ public final class BrewPotionChain {
         Items.GLOWSTONE_DUST,
         Items.REDSTONE,
         Items.TURTLE_HELMET,
-        Items.GUNPOWDER
+        Items.GUNPOWDER,
+        Items.MAGMA_CREAM
     );
 
     /** 物品中文名（提示语用）。 */
@@ -277,6 +307,7 @@ public final class BrewPotionChain {
         if (item == Items.TURTLE_HELMET) return "海龟壳";
         if (item == Items.TURTLE_SCUTE) return "海龟鳞甲";
         if (item == Items.GUNPOWDER) return "火药";
+        if (item == Items.MAGMA_CREAM) return "岩浆膏";
         if (item == Items.POTION) return "药水";
         if (item == Items.SPLASH_POTION) return "喷溅药水";
         if (item == Items.GLASS_BOTTLE) return "玻璃瓶";

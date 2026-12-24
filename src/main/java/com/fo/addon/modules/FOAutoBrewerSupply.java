@@ -174,7 +174,7 @@ int amountToFetch(Item item) {
     int per = Math.max(1, BrewPotionChain.requirements(batch).getOrDefault(item, 1));
     int pending = Math.max(per, pendingCount(item));
     int maxStack = Math.max(1, new ItemStack(item).getMaxCount());
-    if (item == BrewPotionChain.variantIngredient(batch.variant()) || item == Items.GUNPOWDER) {
+    if (item == BrewPotionChain.variantIngredient(batch) || item == Items.GUNPOWDER) {
         return maxStack;
     }
     if (maxStack > 1) {

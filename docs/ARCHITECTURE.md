@@ -1,7 +1,7 @@
 # FO 架构地图（ARCHITECTURE）
 
 > 给 AI 与新人用的**一页定位表**。先读这里找到文件，再去改代码；不要全仓 grep / 通读。
-> 行数与体量由脚本统计（2026-12-24，mod-version 8.4p4），大改后请同步更新本表。
+> 行数与体量由脚本统计（2026-12-25，mod-version 8.8p1），大改后请同步更新本表。
 
 ## 30 秒定位
 
@@ -9,7 +9,7 @@
 |---|---|
 | 功能入口（Meteor Module 类） | `src/main/java/com/fo/addon/modules/<模块>.java`（古城在 `ancient/modules/`，注册在 `AddonTemplate.onInitialize()`） |
 | 可单测的纯逻辑 | `src/main/java/com/fo/addon/utils/`（不依赖 MC 运行时） |
-| 单元测试 | `src/test/java/com/fo/addon/`（与主代码同包名；共 113 个测试类） |
+| 单元测试 | `src/test/java/com/fo/addon/`（与主代码同包名；共 114 个测试类） |
 | 古城战利品/搜索核心 | `ancient/core/`（47 个类：资源加载、掷骰、路径点桥、开箱策略） |
 | 地狱飞行核心 | `elytra/hell/`（状态机/逻辑/运行时）+ `modules/FOHellFlight.java` |
 | 宝库连廊施工核心 | `vault/`（CorridorGeometry、CorridorDigger、LegalPlacer、TunnelDriver 等 24 个类） |
@@ -52,7 +52,7 @@
 |---|---|---|---|
 | `modules` | 23 | 29391 | StashMover(5485), FOEnchantedGoldCollector(3731), FOVaultCorridor(3615), ElytraCollector(3580) |
 | `vault` | 24 | 7489 | CorridorGeometry(1225), CorridorDigger(1000), LegalPlacer(567), TunnelDriver(561) |
-| `utils` | 69 | 6187 | StashMoveLogic(484), BlockClicker(291), BrewPotionChain(285), Pitch40FlightLogic(192) |
+| `utils` | 69 | 6187 | StashMoveLogic(484), BlockClicker(291), BrewPotionChain(316), Pitch40FlightLogic(192) |
 | `ancient.core` | 47 | 5494 | XaeroWaypointBridge(692), AncientJigsawSimulator(440), AncientChestStore(327), AncientEnchantData(321) |
 | `ancient.modules` | 1 | 1734 | FOAncientCitySearch(1734) |
 | `elytra.pure` | 4 | 1248 | EndNoisePure(621), EndCityPure(453) |
@@ -63,9 +63,9 @@
 | `mixin` | 6 | 180 | ThreeCNametagsMixin(63) 等 |
 | `gui` | 1 | 74 | EnchantLevelMapSettingScreen(74) |
 
-## 测试分布（113 个测试类）
+## 测试分布（114 个测试类）
 
-- 根包 `com.fo.addon`：78 个
+- 根包 `com.fo.addon`：79 个
 - `ancient`：14 个；`ancient.core`：18 个
 - `elytra.hell`：3 个
 - 全量跑法：`./gradlew build`（0 failures / 0 errors 才算通过）

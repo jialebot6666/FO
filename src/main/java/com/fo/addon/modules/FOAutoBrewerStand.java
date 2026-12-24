@@ -168,7 +168,7 @@ void stepStart(BrewingStandScreenHandler stand) {
     } else if (preSplash > 0) {
         startStep = steps.size() - 1;                                   // 药水已到目标，只差火药
     } else if (baseOnly > 0) {
-        int variantIndex = steps.indexOf(BrewPotionChain.variantIngredient(batch.variant()));
+        int variantIndex = steps.indexOf(BrewPotionChain.variantIngredient(batch));
         startStep = variantIndex >= 0 ? variantIndex : steps.size() - 1;
     } else {
         startStep = 0;
@@ -223,7 +223,7 @@ void stepStart(BrewingStandScreenHandler stand) {
         return;
     }
     // 强化材料 / 火药：少于 10 个先补一组
-    if ((ingredient == BrewPotionChain.variantIngredient(batch.variant()) || ingredient == Items.GUNPOWDER)
+    if ((ingredient == BrewPotionChain.variantIngredient(batch) || ingredient == Items.GUNPOWDER)
         && countPlayerItem(ingredient) < 10) {
         fetchMissing(ingredient);
         return;
@@ -284,7 +284,7 @@ void stepAdvance(BrewingStandScreenHandler stand) {
             return;
         }
         if (!stand.getSlot(SLOT_INGREDIENT).getStack().isEmpty()) return;
-        if ((ingredient == BrewPotionChain.variantIngredient(batch().variant()) || ingredient == Items.GUNPOWDER)
+        if ((ingredient == BrewPotionChain.variantIngredient(batch()) || ingredient == Items.GUNPOWDER)
             && countPlayerItem(ingredient) < 10) {
             if (fetchMissing(ingredient)) return;
             return;
