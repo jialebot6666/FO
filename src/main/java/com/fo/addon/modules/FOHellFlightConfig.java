@@ -198,7 +198,7 @@ WLabel remainingLabel;
 WLabel speedLabel;
 WLabel etaLabel;
 
-record ClickOp(int slot, SlotActionType type) {
+record ClickOp(int slot, int button, SlotActionType type) {
 }
 
 record BoxSupply(int slot, int fireworks, int xp, int food, int totems) {

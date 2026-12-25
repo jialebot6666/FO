@@ -141,8 +141,6 @@ void addNeighbor(PriorityQueue<BlockPos> queue, Set<BlockPos> visited, BlockPos 
 }
 
 void protectFireball() {
-    // 补给只监控“低血量且图腾不足”，普通掉血（骷髅箭、摔落等）不退出；同步基准线避免旧判定误触发。
-    if (mc.player != null) supplyHealthBaseline = (int) Math.floor(mc.player.getHealth());
     if (!fireballProtect.get()) return;
     double range = mc.player.getAttributeValue(net.minecraft.entity.attribute.EntityAttributes.ENTITY_INTERACTION_RANGE) + 1;
     Box box = new Box(
@@ -565,6 +563,16 @@ void validateSupplySetup() {
     int elytras = countElytras();
     if (elytras != HellFlightLogic.ELYTRA_COUNT) {
         throw new IllegalStateException("需要恰好 3 把鞘翅（胸甲位 1 把 + 备用 2 把），当前 " + elytras + " 把");
+    }
+    ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+    if (!chest.isOf(Items.ELYTRA) || !hasEnchantment(chest, Enchantments.MENDING)) {
+        throw new IllegalStateException("胸甲位鞘翅缺少经验修补附魔，无法修复");
+    }
+    for (int slot = 0; slot < 36; slot++) {
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (stack.isOf(Items.ELYTRA) && !hasEnchantment(stack, Enchantments.MENDING)) {
+            throw new IllegalStateException("有一把备用鞘翅缺少经验修补附魔，无法整套修复");
+        }
     }
     if (!hasSilkTouchPickaxe()) throw new IllegalStateException("需要一把带精准采集的钻石镐或合金镐");
     if (countItem(Items.ENDER_CHEST) < 3) throw new IllegalStateException("至少需要 3 个末影箱");

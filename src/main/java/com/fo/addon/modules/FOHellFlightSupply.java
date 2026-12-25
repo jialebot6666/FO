@@ -225,6 +225,7 @@ void sortAndStartSupply() {
     HellFlightLogic.Needs current = currentNeeds();
     needs = current;
     if (current.any()) {
+        validateSupplySpace(current);
         info("需要补给：烟花 " + current.fireworks() + "，经验瓶 " + current.xp() + "，食物 " + current.food() + "，图腾 " + current.totems());
         enterSupplyStep(SupplyStep.EXTINGUISH);
         return;
@@ -315,21 +316,104 @@ void placeBoxAtFeet() {
 
 void transferSupplies() {
     if (!isBoxOpen()) throw new IllegalStateException("补给盒界面已关闭");
-    if (!supplyActionStarted) {
-        ScreenHandler handler = mc.player.currentScreenHandler;
-        int rows = containerRows();
-        HellFlightLogic.Needs current = currentNeeds();
-        int[] remaining = {current.fireworks(), current.xp(), current.food(), current.totems()};
-        for (int slot = 0; slot < rows * 9; slot++) {
-            ItemStack stack = handler.getSlot(slot).getStack();
-            int kind = supplyKind(stack.getItem());
-            if (kind < 0 || remaining[kind] <= 0) continue;
-            queueClick(slot, SlotActionType.QUICK_MOVE);
-            remaining[kind] = Math.max(0, remaining[kind] - stack.getCount());
-        }
-        afterClicks = this::finishTransfer;
-        supplyActionStarted = true;
+    if (supplyActionStarted) return;
+    ScreenHandler handler = mc.player.currentScreenHandler;
+    int rows = containerRows();
+    HellFlightLogic.Needs current = currentNeeds();
+    int[] remaining = {current.fireworks(), current.xp(), current.food(), current.totems()};
+    int[] invCounts = new int[36];
+    Item[] invItems = new Item[36];
+    for (int slot = 0; slot < 36; slot++) {
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (stack.isEmpty()) continue;
+        invItems[slot] = stack.getItem();
+        invCounts[slot] = stack.getCount();
     }
+    int size = rows * 9;
+    for (int slot = 0; slot < size; slot++) {
+        ItemStack boxStack = handler.getSlot(slot).getStack();
+        Item item = boxStack.getItem();
+        int kind = supplyKind(item);
+        if (kind < 0 || remaining[kind] <= 0) continue;
+        int sourceCount = boxStack.getCount();
+        int maxStack = supplyMaxStack(kind);
+        while (sourceCount > 0 && remaining[kind] > 0) {
+            int dest = findTransferDestination(kind, item, invItems, invCounts);
+            if (dest < 0) throw new IllegalStateException("背包空间不足，无法拆分转移补给");
+            int move = Math.min(sourceCount, Math.min(remaining[kind], maxStack - invCounts[dest]));
+            if (move <= 0) throw new IllegalStateException("补给拆分转移计算异常");
+            List<HellFlightLogic.TransferClick> clicks = HellFlightLogic.planExactTransfer(
+                sourceCount, remaining[kind], invCounts[dest], maxStack
+            );
+            if (clicks.isEmpty()) throw new IllegalStateException("补给拆分转移规划为空");
+            int destScreenSlot = HellFlightLogic.inventoryScreenSlot(rows, dest);
+            for (HellFlightLogic.TransferClick click : clicks) {
+                int screenSlot = click.endpoint() == HellFlightLogic.TransferEndpoint.SOURCE ? slot : destScreenSlot;
+                queueClick(screenSlot, click.button(), SlotActionType.PICKUP);
+            }
+            sourceCount -= move;
+            remaining[kind] -= move;
+            invCounts[dest] += move;
+            if (invItems[dest] == null) invItems[dest] = item;
+        }
+    }
+    afterClicks = this::finishTransfer;
+    supplyActionStarted = true;
+}
+
+int supplyMaxStack(int kind) {
+    return kind == 3 ? 1 : 64;
+}
+
+/** 只往已有半组同物品、固定快捷栏对应槽或背包空格里补，绝不使用第 9 格补给位。 */
+int findTransferDestination(int kind, Item item, Item[] invItems, int[] invCounts) {
+    int maxStack = supplyMaxStack(kind);
+    for (int slot = 0; slot < 36; slot++) {
+        if (slot == HellFlightLogic.SUPPLY_SLOT) continue;
+        if (invItems[slot] == item && invCounts[slot] > 0 && invCounts[slot] < maxStack) return slot;
+    }
+    int[] preferred = switch (kind) {
+        case 1 -> new int[]{6, 7};
+        case 2 -> new int[]{5};
+        case 3 -> new int[]{3, 4};
+        default -> new int[0];
+    };
+    for (int slot : preferred) {
+        if (slot != HellFlightLogic.SUPPLY_SLOT && invCounts[slot] == 0) return slot;
+    }
+    for (int slot = 9; slot < 36; slot++) {
+        if (invItems[slot] == null && invCounts[slot] == 0) return slot;
+    }
+    for (int slot = 0; slot < 8; slot++) {
+        if (slot != HellFlightLogic.SUPPLY_SLOT && invItems[slot] == null && invCounts[slot] == 0) return slot;
+    }
+    return -1;
+}
+
+void validateSupplySpace(HellFlightLogic.Needs current) {
+    int emptySlots = 0;
+    for (int slot = 0; slot < 36; slot++) {
+        if (slot == HellFlightLogic.SUPPLY_SLOT) continue;
+        if (mc.player.getInventory().getStack(slot).isEmpty()) emptySlots++;
+    }
+    int requiredSlots = slotsNeededFor(Items.FIREWORK_ROCKET, current.fireworks(), 64)
+        + slotsNeededFor(Items.EXPERIENCE_BOTTLE, current.xp(), 64)
+        + slotsNeededFor(foodItem(), current.food(), 64)
+        + slotsNeededFor(Items.TOTEM_OF_UNDYING, current.totems(), 1);
+    if (requiredSlots > emptySlots) {
+        throw new IllegalStateException("补给前预检未通过：背包空位不足，还缺 " + (requiredSlots - emptySlots) + " 格，请先清理背包杂物");
+    }
+}
+
+int slotsNeededFor(Item item, int need, int maxStack) {
+    if (need <= 0) return 0;
+    int existingCapacity = 0;
+    for (int slot = 0; slot < 36; slot++) {
+        if (slot == HellFlightLogic.SUPPLY_SLOT) continue;
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (stack.isOf(item)) existingCapacity += Math.max(0, maxStack - stack.getCount());
+    }
+    return HellFlightLogic.additionalSlotsNeeded(need, existingCapacity, maxStack);
 }
 
 void finishTransfer() {
@@ -605,7 +689,12 @@ void selectSupplyBoxes() {
         totems += counts.totems();
     }
     if (fireworks < needs.fireworks() || xp < needs.xp() || foodCount < needs.food() || totems < needs.totems()) {
-        throw new IllegalStateException("末影箱中的补给物品不足");
+        List<String> missing = new ArrayList<>();
+        if (fireworks < needs.fireworks()) missing.add("烟花 " + (needs.fireworks() - fireworks));
+        if (xp < needs.xp()) missing.add("经验瓶 " + (needs.xp() - xp));
+        if (foodCount < needs.food()) missing.add("食物 " + (needs.food() - foodCount));
+        if (totems < needs.totems()) missing.add("图腾 " + (needs.totems() - totems));
+        throw new IllegalStateException("末影箱补给盒物资不足，还缺：" + String.join("、", missing));
     }
 }
 
@@ -629,7 +718,11 @@ int countInContainer(ItemStack box, Item item) {
 }
 
 void queueClick(int slot, SlotActionType type) {
-    clickQueue.add(new ClickOp(slot, type));
+    queueClick(slot, 0, type);
+}
+
+void queueClick(int slot, int button, SlotActionType type) {
+    clickQueue.add(new ClickOp(slot, button, type));
 }
 
 /** 每 tick 只处理一次点击，保证界面操作有 1 tick 节奏和动画。 */
@@ -643,6 +736,6 @@ void tickClicks() {
         return;
     }
     ClickOp click = clickQueue.removeFirst();
-    mc.interactionManager.clickSlot(mc.player.currentScreenHandler.syncId, click.slot(), 0, click.type(), mc.player);
+    mc.interactionManager.clickSlot(mc.player.currentScreenHandler.syncId, click.slot(), click.button(), click.type(), mc.player);
 }
 }

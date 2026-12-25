@@ -28,10 +28,79 @@ class HellFlightLogicTest {
         assertTrue(HellFlightLogic.shouldRotateElytra(20, 200));
         assertFalse(HellFlightLogic.shouldRotateElytra(21, 200));
         assertFalse(HellFlightLogic.shouldRotateElytra(20, 10));
-        assertTrue(HellFlightLogic.elytraNeedsRepair(3, 432));
-        assertFalse(HellFlightLogic.elytraNeedsRepair(2, 432));
+        assertEquals(60, HellFlightLogic.ELYTRA_REPAIR_REMAINING);
+        assertFalse(HellFlightLogic.elytraNeedsRepair(0, 432));
+        assertFalse(HellFlightLogic.elytraNeedsRepair(432 - 60, 432));
+        assertTrue(HellFlightLogic.elytraNeedsRepair(432 - 59, 432));
+        assertTrue(HellFlightLogic.elytraNeedsRepair(431, 432));
+        assertFalse(HellFlightLogic.elytraNeedsRepair(432, 432));
         assertTrue(HellFlightLogic.elytraRepairDone(2));
         assertFalse(HellFlightLogic.elytraRepairDone(3));
+    }
+
+    @Test
+    void additionalInventorySlotsAreCalculatedExactly() {
+        assertEquals(0, HellFlightLogic.additionalSlotsNeeded(0, 0, 64));
+        assertEquals(0, HellFlightLogic.additionalSlotsNeeded(10, 10, 64));
+        assertEquals(1, HellFlightLogic.additionalSlotsNeeded(11, 10, 64));
+        assertEquals(2, HellFlightLogic.additionalSlotsNeeded(65, 0, 64));
+        assertEquals(2, HellFlightLogic.additionalSlotsNeeded(2, 0, 1));
+    }
+
+    private static int[] applyTransfer(int sourceCount, int destinationCount, int maxStack,
+                                       List<HellFlightLogic.TransferClick> clicks) {
+        int[] slots = {sourceCount, destinationCount};
+        int cursor = 0;
+        for (HellFlightLogic.TransferClick click : clicks) {
+            int index = click.endpoint() == HellFlightLogic.TransferEndpoint.SOURCE ? 0 : 1;
+            if (click.button() == 0) {
+                if (cursor == 0) {
+                    cursor = slots[index];
+                    slots[index] = 0;
+                } else {
+                    int moved = Math.min(cursor, maxStack - slots[index]);
+                    slots[index] += moved;
+                    cursor -= moved;
+                }
+            } else {
+                assertTrue(cursor > 0, "右键前光标必须有物品");
+                assertTrue(slots[index] < maxStack, "右键目标必须有空间");
+                slots[index]++;
+                cursor--;
+            }
+        }
+        assertEquals(0, cursor, "转移结束后光标应为空");
+        return slots;
+    }
+
+    @Test
+    void exactSplitTransferOnlyMovesNeededAmount() {
+        int[] wholeStack = applyTransfer(64, 0, 64, HellFlightLogic.planExactTransfer(64, 64, 0, 64));
+        assertEquals(0, wholeStack[0]);
+        assertEquals(64, wholeStack[1]);
+
+        int[] topUpExisting = applyTransfer(64, 60, 64, HellFlightLogic.planExactTransfer(64, 4, 60, 64));
+        assertEquals(60, topUpExisting[0]);
+        assertEquals(64, topUpExisting[1]);
+
+        int[] smallMoveToEmpty = applyTransfer(64, 0, 64, HellFlightLogic.planExactTransfer(64, 4, 0, 64));
+        assertEquals(60, smallMoveToEmpty[0]);
+        assertEquals(4, smallMoveToEmpty[1]);
+
+        int[] largeMoveToEmpty = applyTransfer(64, 0, 64, HellFlightLogic.planExactTransfer(64, 60, 0, 64));
+        assertEquals(4, largeMoveToEmpty[0]);
+        assertEquals(60, largeMoveToEmpty[1]);
+
+        int[] partialIntoPartial = applyTransfer(30, 30, 64, HellFlightLogic.planExactTransfer(30, 14, 30, 64));
+        assertEquals(16, partialIntoPartial[0]);
+        assertEquals(44, partialIntoPartial[1]);
+
+        int[] totem = applyTransfer(1, 0, 1, HellFlightLogic.planExactTransfer(1, 1, 0, 1));
+        assertEquals(0, totem[0]);
+        assertEquals(1, totem[1]);
+
+        assertTrue(HellFlightLogic.planExactTransfer(64, 0, 0, 64).isEmpty());
+        assertTrue(HellFlightLogic.planExactTransfer(64, 4, 64, 64).isEmpty());
     }
 
     @Test

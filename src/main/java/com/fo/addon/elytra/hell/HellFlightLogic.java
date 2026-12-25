@@ -13,6 +13,7 @@ public final class HellFlightLogic {
     public static final int ELYTRA_COUNT = 3;
     public static final int SPARE_ELYTRA_COUNT = 2;
     public static final int ELYTRA_ROTATE_REMAINING = 20;
+    public static final int ELYTRA_REPAIR_REMAINING = 60;
     public static final int ELYTRA_REPAIRED_DAMAGE = 2;
     public static final int REPAIR_MAX_THROWS = 256;
     public static final int SUPPLY_SLOT = 8;
@@ -68,6 +69,14 @@ public final class HellFlightLogic {
     public record BoxCounts(int fireworks, int xp, int food, int totems) {
     }
 
+    public enum TransferEndpoint {
+        SOURCE,
+        DESTINATION
+    }
+
+    public record TransferClick(TransferEndpoint endpoint, int button) {
+    }
+
     public static Needs needs(
         int fireworks,
         int xp,
@@ -96,12 +105,74 @@ public final class HellFlightLogic {
         return currentRemaining <= ELYTRA_ROTATE_REMAINING && spareRemaining > currentRemaining;
     }
 
+    /** 只有任意一把鞘翅剩余耐久低于阈值时，才触发落地整套三把修复。 */
     public static boolean elytraNeedsRepair(int damage, int maxDamage) {
-        return damage > ELYTRA_REPAIRED_DAMAGE && maxDamage > 0 && damage < maxDamage;
+        if (maxDamage <= 0 || damage < 0 || damage >= maxDamage) return false;
+        return maxDamage - damage < ELYTRA_REPAIR_REMAINING;
     }
 
     public static boolean elytraRepairDone(int damage) {
         return damage <= ELYTRA_REPAIRED_DAMAGE;
+    }
+
+    /** 扣除已有半组同物品能补的容量后，还需要多少个空背包格才能装下缺口。 */
+    public static int additionalSlotsNeeded(int need, int existingCapacity, int maxStack) {
+        if (need <= 0) return 0;
+        int remaining = Math.max(0, need - Math.max(0, existingCapacity));
+        if (remaining <= 0) return 0;
+        int perSlot = Math.max(1, maxStack);
+        return (remaining + perSlot - 1) / perSlot;
+    }
+
+    /**
+     * 精确拆分转移：只从源格拿 need 个到目标格，不超目标库存。
+     * 左键 button=0，右键 button=1；右键用于逐個拆分，整组转移只走左键，避免 1 tick 一格拆太慢。
+     */
+    public static List<TransferClick> planExactTransfer(int sourceCount, int need, int destinationCount, int maxStack) {
+        List<TransferClick> clicks = new ArrayList<>();
+        if (sourceCount <= 0 || need <= 0 || maxStack <= 0 || destinationCount < 0 || destinationCount >= maxStack) {
+            return clicks;
+        }
+        int capacity = maxStack - destinationCount;
+        int move = Math.min(sourceCount, Math.min(need, capacity));
+        if (move <= 0) return clicks;
+        if (destinationCount > 0) {
+            clicks.add(new TransferClick(TransferEndpoint.SOURCE, 0));
+            if (sourceCount <= move) {
+                clicks.add(new TransferClick(TransferEndpoint.DESTINATION, 0));
+            } else if (move == capacity) {
+                clicks.add(new TransferClick(TransferEndpoint.DESTINATION, 0));
+                clicks.add(new TransferClick(TransferEndpoint.SOURCE, 0));
+            } else {
+                for (int i = 0; i < move; i++) {
+                    clicks.add(new TransferClick(TransferEndpoint.DESTINATION, 1));
+                }
+                clicks.add(new TransferClick(TransferEndpoint.SOURCE, 0));
+            }
+            return clicks;
+        }
+        if (move == sourceCount) {
+            clicks.add(new TransferClick(TransferEndpoint.SOURCE, 0));
+            clicks.add(new TransferClick(TransferEndpoint.DESTINATION, 0));
+            return clicks;
+        }
+        int leave = sourceCount - move;
+        if (move <= leave) {
+            clicks.add(new TransferClick(TransferEndpoint.SOURCE, 0));
+            for (int i = 0; i < move; i++) {
+                clicks.add(new TransferClick(TransferEndpoint.DESTINATION, 1));
+            }
+            clicks.add(new TransferClick(TransferEndpoint.SOURCE, 0));
+        } else {
+            clicks.add(new TransferClick(TransferEndpoint.SOURCE, 0));
+            clicks.add(new TransferClick(TransferEndpoint.DESTINATION, 0));
+            clicks.add(new TransferClick(TransferEndpoint.DESTINATION, 0));
+            for (int i = 0; i < leave; i++) {
+                clicks.add(new TransferClick(TransferEndpoint.SOURCE, 1));
+            }
+            clicks.add(new TransferClick(TransferEndpoint.DESTINATION, 0));
+        }
+        return clicks;
     }
 
     public static boolean shouldLandForSupply(int fireworks, int xp, int food, int totems, boolean elytraNearlyBroken) {
