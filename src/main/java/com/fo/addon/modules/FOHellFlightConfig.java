@@ -135,6 +135,11 @@ Setting<Integer> foodStacks = sgSupply.add(new IntSetting.Builder()
 Setting<Integer> totemTarget = sgSupply.add(new IntSetting.Builder()
     .name("图腾数量").description("目标不死图腾数量，图腾每组只有 1 个。").defaultValue(HellFlightLogic.DEFAULT_TOTEMS)
     .range(0, 64).sliderRange(0, 10).build());
+Setting<Integer> elytraThreshold = sgFlight.add(new IntSetting.Builder()
+    .name("鞘翅耐久阈值").description("鞘翅剩余耐久低于此值时切换备用，全部低于后落地修复。")
+    .defaultValue(HellFlightLogic.DEFAULT_ELYTRA_THRESHOLD)
+    .range(HellFlightLogic.MIN_ELYTRA_THRESHOLD, HellFlightLogic.MAX_ELYTRA_THRESHOLD)
+    .sliderRange(HellFlightLogic.MIN_ELYTRA_THRESHOLD, HellFlightLogic.MAX_ELYTRA_THRESHOLD).build());
 Setting<Double> fireworkSpeed = sgFlight.add(new DoubleSetting.Builder()
     .name("烟花速度阈值").description("水平速度平方低于此值时补烟花。").defaultValue(1.5)
     .min(0.1).max(5.0).sliderRange(0.1, 3.0).build());

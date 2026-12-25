@@ -230,7 +230,7 @@ void sortAndStartSupply() {
         enterSupplyStep(SupplyStep.EXTINGUISH);
         return;
     }
-    if (!anyElytraNeedsRepair()) {
+    if (!allElytrasNeedRepair()) {
         enterSupplyStep(SupplyStep.DONE);
         return;
     }
@@ -526,7 +526,7 @@ void closeAndRepairTick() {
         if (!sortInventoryStep()) return;
         if (currentNeeds().any()) throw new IllegalStateException("补给后物资仍不足，请检查末影箱库存或背包空间");
         if (!allHotbarSlotsOk()) throw new IllegalStateException("补给后快捷栏未整理成 8 格固定布局");
-        if (!anyElytraNeedsRepair()) {
+        if (!allElytrasNeedRepair()) {
             enterSupplyStep(SupplyStep.MINE_ENDER);
             return;
         }
@@ -583,7 +583,7 @@ boolean repairTickInSupply() {
     if (HellFlightLogic.elytraRepairDone(chest.getDamage())) {
         repairCurrentIndex++;
         if (repairCurrentIndex >= HellFlightLogic.ELYTRA_COUNT) {
-            if (anyElytraNeedsRepair()) throw new IllegalStateException("仍有鞘翅未修复完成");
+            if (!allElytrasRepaired()) throw new IllegalStateException("仍有鞘翅未修复完成");
             repairActive = false;
             info("3 把鞘翅已全部修复完成");
             return true;

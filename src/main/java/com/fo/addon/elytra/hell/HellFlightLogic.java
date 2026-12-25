@@ -12,8 +12,9 @@ public final class HellFlightLogic {
     public static final int BACKPACK_SLOTS = 27;
     public static final int ELYTRA_COUNT = 3;
     public static final int SPARE_ELYTRA_COUNT = 2;
-    public static final int ELYTRA_ROTATE_REMAINING = 20;
-    public static final int ELYTRA_REPAIR_REMAINING = 60;
+    public static final int DEFAULT_ELYTRA_THRESHOLD = 20;
+    public static final int MIN_ELYTRA_THRESHOLD = 2;
+    public static final int MAX_ELYTRA_THRESHOLD = 100;
     public static final int ELYTRA_REPAIRED_DAMAGE = 2;
     public static final int REPAIR_MAX_THROWS = 256;
     public static final int SUPPLY_SLOT = 8;
@@ -101,14 +102,24 @@ public final class HellFlightLogic {
         return Math.max(0, Math.min(configuredStacks, maxStacks));
     }
 
-    public static boolean shouldRotateElytra(int currentRemaining, int spareRemaining) {
-        return currentRemaining <= ELYTRA_ROTATE_REMAINING && spareRemaining > currentRemaining;
+    /** 当前鞘翅剩余耐久低于阈值，且备用鞘翅更高时切换；空中有更高耐久鞘翅就不会落地。 */
+    public static boolean shouldRotateElytra(int currentRemaining, int spareRemaining, int threshold) {
+        return currentRemaining < threshold && spareRemaining > currentRemaining;
     }
 
-    /** 只有任意一把鞘翅剩余耐久低于阈值时，才触发落地整套三把修复。 */
-    public static boolean elytraNeedsRepair(int damage, int maxDamage) {
+    /** 单把鞘翅剩余耐久是否已低于阈值。 */
+    public static boolean elytraNeedsRepair(int damage, int maxDamage, int threshold) {
         if (maxDamage <= 0 || damage < 0 || damage >= maxDamage) return false;
-        return maxDamage - damage < ELYTRA_REPAIR_REMAINING;
+        return maxDamage - damage < threshold;
+    }
+
+    /** 只有全部鞘翅剩余耐久都低于阈值时，才触发落地整套三把修复。 */
+    public static boolean allElytrasNeedRepair(int[] remaining, int threshold) {
+        if (remaining == null || remaining.length == 0) return false;
+        for (int value : remaining) {
+            if (value >= threshold) return false;
+        }
+        return true;
     }
 
     public static boolean elytraRepairDone(int damage) {

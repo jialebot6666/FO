@@ -189,6 +189,7 @@ void useFirework(boolean force) {
 boolean elytraNearlyBroken() {
     ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
     if (!chest.isOf(Items.ELYTRA)) return true;
+    int threshold = elytraThreshold.get();
     int current = elytraRemaining(chest);
     int spareSlot = -1;
     int spareRemaining = current;
@@ -201,12 +202,12 @@ boolean elytraNearlyBroken() {
             spareSlot = slot;
         }
     }
-    if (spareSlot >= 0 && HellFlightLogic.shouldRotateElytra(current, spareRemaining)) {
+    if (spareSlot >= 0 && HellFlightLogic.shouldRotateElytra(current, spareRemaining, threshold)) {
         InvUtils.move().from(spareSlot).toArmor(2);
-        info("鞘翅耐久不足，已切换备用鞘翅（剩余 " + spareRemaining + "）");
+        info("鞘翅耐久不足 " + threshold + "，已切换备用鞘翅（剩余 " + spareRemaining + "）");
         return false;
     }
-    return current <= HellFlightLogic.ELYTRA_ROTATE_REMAINING;
+    return current < threshold;
 }
 
 int elytraRemaining(ItemStack stack) {
@@ -224,18 +225,34 @@ int countElytras() {
     return count;
 }
 
-boolean anyElytraNeedsRepair() {
+boolean allElytrasNeedRepair() {
+    List<Integer> remaining = new ArrayList<>();
     ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
-    if (chest.isOf(Items.ELYTRA) && HellFlightLogic.elytraNeedsRepair(chest.getDamage(), chest.getMaxDamage())) {
-        return true;
+    if (chest.isOf(Items.ELYTRA)) remaining.add(elytraRemaining(chest));
+    for (int slot = 0; slot < 36; slot++) {
+        ItemStack stack = mc.player.getInventory().getStack(slot);
+        if (stack.isOf(Items.ELYTRA)) remaining.add(elytraRemaining(stack));
+    }
+    if (remaining.isEmpty()) return false;
+    int[] values = remaining.stream().mapToInt(Integer::intValue).toArray();
+    return HellFlightLogic.allElytrasNeedRepair(values, elytraThreshold.get());
+}
+
+boolean allElytrasRepaired() {
+    int count = 0;
+    ItemStack chest = mc.player.getEquippedStack(EquipmentSlot.CHEST);
+    if (chest.isOf(Items.ELYTRA)) {
+        if (!HellFlightLogic.elytraRepairDone(chest.getDamage())) return false;
+        count++;
     }
     for (int slot = 0; slot < 36; slot++) {
         ItemStack stack = mc.player.getInventory().getStack(slot);
-        if (stack.isOf(Items.ELYTRA) && HellFlightLogic.elytraNeedsRepair(stack.getDamage(), stack.getMaxDamage())) {
-            return true;
+        if (stack.isOf(Items.ELYTRA)) {
+            if (!HellFlightLogic.elytraRepairDone(stack.getDamage())) return false;
+            count++;
         }
     }
-    return false;
+    return count == HellFlightLogic.ELYTRA_COUNT;
 }
 
 BlockPos findPlaceSpot(BlockPos exclude) {

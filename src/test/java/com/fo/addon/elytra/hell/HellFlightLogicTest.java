@@ -25,15 +25,24 @@ class HellFlightLogicTest {
 
     @Test
     void elytraRotationAndRepairRules() {
-        assertTrue(HellFlightLogic.shouldRotateElytra(20, 200));
-        assertFalse(HellFlightLogic.shouldRotateElytra(21, 200));
-        assertFalse(HellFlightLogic.shouldRotateElytra(20, 10));
-        assertEquals(60, HellFlightLogic.ELYTRA_REPAIR_REMAINING);
-        assertFalse(HellFlightLogic.elytraNeedsRepair(0, 432));
-        assertFalse(HellFlightLogic.elytraNeedsRepair(432 - 60, 432));
-        assertTrue(HellFlightLogic.elytraNeedsRepair(432 - 59, 432));
-        assertTrue(HellFlightLogic.elytraNeedsRepair(431, 432));
-        assertFalse(HellFlightLogic.elytraNeedsRepair(432, 432));
+        assertEquals(20, HellFlightLogic.DEFAULT_ELYTRA_THRESHOLD);
+        assertEquals(2, HellFlightLogic.MIN_ELYTRA_THRESHOLD);
+        assertEquals(100, HellFlightLogic.MAX_ELYTRA_THRESHOLD);
+        assertTrue(HellFlightLogic.shouldRotateElytra(19, 200, 20));
+        assertFalse(HellFlightLogic.shouldRotateElytra(20, 200, 20));
+        assertFalse(HellFlightLogic.shouldRotateElytra(19, 19, 20));
+        assertTrue(HellFlightLogic.shouldRotateElytra(50, 200, 60));
+        assertFalse(HellFlightLogic.shouldRotateElytra(60, 200, 60));
+        assertFalse(HellFlightLogic.elytraNeedsRepair(0, 432, 20));
+        assertFalse(HellFlightLogic.elytraNeedsRepair(432 - 20, 432, 20));
+        assertTrue(HellFlightLogic.elytraNeedsRepair(432 - 19, 432, 20));
+        assertTrue(HellFlightLogic.elytraNeedsRepair(431, 432, 20));
+        assertFalse(HellFlightLogic.elytraNeedsRepair(432, 432, 20));
+        assertTrue(HellFlightLogic.allElytrasNeedRepair(new int[]{19, 10, 0}, 20));
+        assertFalse(HellFlightLogic.allElytrasNeedRepair(new int[]{19, 20, 0}, 20));
+        assertFalse(HellFlightLogic.allElytrasNeedRepair(new int[]{20, 20, 20}, 20));
+        assertFalse(HellFlightLogic.allElytrasNeedRepair(new int[]{}, 20));
+        assertTrue(HellFlightLogic.allElytrasNeedRepair(new int[]{59, 1, 30}, 60));
         assertTrue(HellFlightLogic.elytraRepairDone(2));
         assertFalse(HellFlightLogic.elytraRepairDone(3));
     }
