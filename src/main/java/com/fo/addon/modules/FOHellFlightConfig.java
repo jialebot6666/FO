@@ -119,8 +119,6 @@ Setting<Boolean> autoLog = sgSafety.add(new BoolSetting.Builder()
     .name("自动退出").description("后续段失败时断开服务器，避免角色继续遇险。").defaultValue(true).build());
 Setting<Boolean> firstSegmentAutoLog = sgSafety.add(new BoolSetting.Builder()
     .name("第一段自动退出").description("第一段失败时也断开服务器。").defaultValue(false).build());
-Setting<Boolean> inspectArmor = sgSafety.add(new BoolSetting.Builder()
-    .name("检查盔甲").description("启动前检查护甲与鞘翅（默认关闭）。").defaultValue(false).build());
 Setting<Boolean> fireballProtect = sgSafety.add(new BoolSetting.Builder()
     .name("火球保护").description("补给时自动击退靠近的恶魂火球。").defaultValue(true).build());
 
@@ -180,7 +178,6 @@ int repairBottleSlot = -1;
 int repairAttempts;
 int fireworkCooldown;
 int slowChunkStrikes;
-int supplyHealthBaseline;
 boolean supplyActionStarted;
 boolean placementPrepared;
 boolean placementClicked;

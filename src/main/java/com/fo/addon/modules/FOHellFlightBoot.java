@@ -132,6 +132,7 @@ void startFlight() {
     mc.setScreen(null);
     start.set(true);
     info("任务开始，目标 " + targetX.get() + ", " + targetZ.get());
+    info("推荐装备：全套保护四、荆棘三（不强制检查）");
 }
 
 void stopFlight() {
@@ -185,14 +186,12 @@ void prepareTick() {
     if (countItem(Items.ENDER_CHEST) < 3) throw new IllegalStateException("至少需要 3 个末影箱");
     if (!hasPickaxe()) throw new IllegalStateException("需要钻石镐或合金镐");
     if (!hasSword()) throw new IllegalStateException("需要钻石剑或合金剑");
-    if (inspectArmor.get() && !hasStrongArmor()) throw new IllegalStateException("盔甲检查未通过");
     ensureHotbar(Items.ENDER_CHEST, 0);
     ensureHotbar(pickaxeItem(), 1);
     ensureHotbar(swordItem(), 2);
     if (countItem(foodItem()) > 0) ensureHotbar(foodItem(), 3);
     if (countItem(Items.TOTEM_OF_UNDYING) > 0) ensureHotbar(Items.TOTEM_OF_UNDYING, 4);
     if (countItem(Items.EXPERIENCE_BOTTLE) > 0) ensureHotbar(Items.EXPERIENCE_BOTTLE, 5);
-    supplyHealthBaseline = (int) mc.player.getHealth();
     machine.beginSupply();
     enterSupplyStep(SupplyStep.CENTER);
 }
@@ -225,15 +224,5 @@ void ensureHotbar(Item item, int preferredSlot) {
     FindItemResult found = InvUtils.find(item);
     if (!found.found()) throw new IllegalStateException("无法整理快捷栏物资");
     InvUtils.move().from(found.slot()).toHotbar(preferredSlot);
-}
-
-boolean hasStrongArmor() {
-    ItemStack helmet = mc.player.getEquippedStack(EquipmentSlot.HEAD);
-    ItemStack legs = mc.player.getEquippedStack(EquipmentSlot.LEGS);
-    ItemStack boots = mc.player.getEquippedStack(EquipmentSlot.FEET);
-    return (helmet.isOf(Items.DIAMOND_HELMET) || helmet.isOf(Items.NETHERITE_HELMET))
-        && (legs.isOf(Items.DIAMOND_LEGGINGS) || legs.isOf(Items.NETHERITE_LEGGINGS))
-        && (boots.isOf(Items.DIAMOND_BOOTS) || boots.isOf(Items.NETHERITE_BOOTS))
-        && mc.player.getEquippedStack(EquipmentSlot.CHEST).isOf(Items.ELYTRA);
 }
 }

@@ -120,10 +120,6 @@ void onTick(TickEvent.Pre event) {
     try {
         if (machine.phase() == Phase.SUPPLY || machine.phase() == Phase.REPAIR_ELYTRA) {
             protectFireball();
-            if (mc.player.getHealth() < supplyHealthBaseline) {
-                fail("补给过程中受伤，已停止任务");
-                return;
-            }
         }
         if (HellFlightLogic.lowHealthExit(mc.player.getHealth(), countItem(Items.TOTEM_OF_UNDYING))) {
             fail("血量过低且不死图腾不足");
