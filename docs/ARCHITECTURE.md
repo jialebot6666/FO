@@ -1,7 +1,7 @@
 # FO 架构地图（ARCHITECTURE）
 
 > 给 AI 与新人用的**一页定位表**。先读这里找到文件，再去改代码；不要全仓 grep / 通读。
-> 行数与体量由脚本统计（2026-12-25，mod-version 8.8p1），大改后请同步更新本表。
+> 行数与体量由脚本统计（2026-12-25，mod-version 8.9p1），大改后请同步更新本表。
 
 ## 30 秒定位
 
@@ -9,7 +9,7 @@
 |---|---|
 | 功能入口（Meteor Module 类） | `src/main/java/com/fo/addon/modules/<模块>.java`（古城在 `ancient/modules/`，注册在 `AddonTemplate.onInitialize()`） |
 | 可单测的纯逻辑 | `src/main/java/com/fo/addon/utils/`（不依赖 MC 运行时） |
-| 单元测试 | `src/test/java/com/fo/addon/`（与主代码同包名；共 114 个测试类） |
+| 单元测试 | `src/test/java/com/fo/addon/`（与主代码同包名；共 115 个测试类） |
 | 古城战利品/搜索核心 | `ancient/core/`（47 个类：资源加载、掷骰、路径点桥、开箱策略） |
 | 地狱飞行核心 | `elytra/hell/`（状态机/逻辑/运行时）+ `modules/FOHellFlight.java` |
 | 宝库连廊施工核心 | `vault/`（CorridorGeometry、CorridorDigger、LegalPlacer、TunnelDriver 等 24 个类） |
@@ -17,7 +17,7 @@
 | 混合注入 | `mixin/`（6 个小类） |
 | 设置页自定义控件 | `gui/` + `utils/*Setting.java` |
 
-## 模块注册表（`AddonTemplate.onInitialize()`，24 个）
+## 模块注册表（`AddonTemplate.onInitialize()`，25 个）
 
 | # | 模块 | 源码 | 约行数 | 职责 |
 |---|---|---|---|---|
@@ -45,21 +45,22 @@
 | 22 | FO Pitch40修复版 | `modules/FOPitch40Fix.java` | 400 | Meteor Pitch40 飞行接管/补烟花/抬边界 |
 | 23 | FO 风暴三合成 | `modules/FOWindBurstSynthesis.java` | 178（已拆子类） | 自动合成风爆 III 附魔书 |
 | 24 | FO 搜索高亮 | `modules/FOSearchHighlight.java` | 319 | 联动 REI 搜索高亮展示框与容器 |
+| 25 | FO 迪克堵高速 | `modules/FODickHighway.java` | 483 | 附近找位搭「柱子+两颗蛋」迪克图案（上方方块底面挂放） |
 
 ## 包结构与体量
 
 | 包 | 文件数 | 行数 | 主要类（行数） |
 |---|---|---|---|
-| `modules` | 23 | 29391 | StashMover(5485), FOEnchantedGoldCollector(3731), FOVaultCorridor(3615), ElytraCollector(3580) |
+| `modules` | 24 | 29874 | StashMover(5485), FOEnchantedGoldCollector(3731), FOVaultCorridor(3615), ElytraCollector(3580) |
 | `vault` | 24 | 7489 | CorridorGeometry(1225), CorridorDigger(1000), LegalPlacer(567), TunnelDriver(561) |
-| `utils` | 69 | 6187 | StashMoveLogic(484), BlockClicker(291), BrewPotionChain(316), Pitch40FlightLogic(192) |
+| `utils` | 70 | 6261 | StashMoveLogic(484), BlockClicker(291), BrewPotionChain(316), Pitch40FlightLogic(192) |
 | `ancient.core` | 47 | 5494 | XaeroWaypointBridge(692), AncientJigsawSimulator(440), AncientChestStore(327), AncientEnchantData(321) |
 | `ancient.modules` | 1 | 1734 | FOAncientCitySearch(1734) |
 | `elytra.pure` | 4 | 1248 | EndNoisePure(621), EndCityPure(453) |
 | `pathing` | 4 | 1186 | BaritonePathManager(914), IPathManager(177) |
 | `elytra.hell` | 3 | 543 | HellFlightStateMachine(271), HellFlightLogic(183), HellFlightRuntime(89) |
 | `utils.threec` | 3 | 354 | ThreeCQueryQueue(142), ThreeCCacheStore(122), ThreeCPlayerService(90) |
-| `(根)` | 1 | 309 | AddonTemplate(309) |
+| `(根)` | 1 | 310 | AddonTemplate(310) |
 | `mixin` | 6 | 180 | ThreeCNametagsMixin(63) 等 |
 | `gui` | 1 | 74 | EnchantLevelMapSettingScreen(74) |
 

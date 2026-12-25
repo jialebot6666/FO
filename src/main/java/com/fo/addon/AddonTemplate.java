@@ -290,6 +290,7 @@ public class AddonTemplate extends MeteorAddon {
         Modules.get().add(new FOPitch40Fix());
         Modules.get().add(new com.fo.addon.modules.FOWindBurstSynthesis());
         Modules.get().add(new com.fo.addon.modules.FOSearchHighlight());
+        Modules.get().add(new com.fo.addon.modules.FODickHighway());
     }
 
     @Override

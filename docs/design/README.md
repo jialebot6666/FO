@@ -31,7 +31,9 @@
 | FO Pitch40修复版 | `modules/FOPitch40Fix.java` | — |
 | FO 风暴三合成 | `modules/FOWindBurstSynthesis.java` | 风暴三合成 8.3p1/8.3p2 两篇 |
 | FO 搜索高亮 | `modules/FOSearchHighlight.java` | 搜索高亮 8.4p1~8.4p4 四篇 |
+| FO 迪克堵高速 | `modules/FODickHighway.java` | — |
 
 ## 当前有效设计稿
 
 - [FO 炼药大管家 · 抗火（8.8p1）](FOAutoBrewer.md)：抗火配方链路、无强化档的「变体」设置与显隐
+- [FO 迪克堵高速（8.9p1）](FODickHighway.md)：找可放位置（同 miku 只放身后）+ 上方方块底面挂放 + 随机/就近 + 柱高 2 的「柱子+两颗蛋」图案
