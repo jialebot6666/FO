@@ -9,7 +9,8 @@
     "HellFlightPlayerTravelMixin",
     "HellFlightClientPlayerTickMixin",
     "HellFlightFireworkMixin",
-    "HellFlightTimerMixin"
+    "HellFlightTimerMixin",
+    "GuiThemeMixin"
   ],
   "injectors": {
     "defaultRequire": 1
