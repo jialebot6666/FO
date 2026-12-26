@@ -3,6 +3,9 @@ package com.fo.addon.elytra.hell;
 import com.fo.addon.elytra.hell.HellFlightLogic.Vec;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 
@@ -186,5 +189,45 @@ class HellFlightLogicTest {
         assertFalse(HellFlightLogic.landingColumnSafe(true, true, false, true, true, true));
         assertFalse(HellFlightLogic.landingColumnSafe(true, true, true, true, false, true));
         assertFalse(HellFlightLogic.landingColumnSafe(true, true, true, true, true, false));
+    }
+
+    @Test
+    void enderChestScreenShapeIsNineByThree() {
+        assertTrue(HellFlightLogic.isEnderChestScreen(true, 3, 63));
+        assertTrue(HellFlightLogic.isContainerScreen(true, 3, 3 * 9 + 36, HellFlightLogic.ENDER_CHEST_ROWS));
+        assertFalse(HellFlightLogic.isEnderChestScreen(true, 6, 90));
+        assertFalse(HellFlightLogic.isEnderChestScreen(true, 3, 62));
+        assertFalse(HellFlightLogic.isEnderChestScreen(false, 3, 63));
+        assertFalse(HellFlightLogic.isContainerScreen(true, 3, 63, 0));
+    }
+
+    @Test
+    void hellFlightSourceGuardsOpenScreenAndMultiBoxReturn() throws Exception {
+        String util = Files.readString(Path.of("src/main/java/com/fo/addon/modules/FOHellFlightUtil.java"), StandardCharsets.UTF_8);
+        int enderStart = util.indexOf("boolean isEnderOpen()");
+        int enderEnd = util.indexOf("boolean isBoxOpen()", enderStart);
+        assertTrue(enderStart >= 0 && enderEnd > enderStart);
+        String isEnderOpen = util.substring(enderStart, enderEnd);
+        assertTrue(isEnderOpen.contains("HellFlightLogic.isEnderChestScreen"));
+        assertFalse(isEnderOpen.contains("getRows() == 6"));
+
+        String supply = Files.readString(Path.of("src/main/java/com/fo/addon/modules/FOHellFlightSupply.java"), StandardCharsets.UTF_8);
+        int returnStart = supply.indexOf("void returnSupplyBox()");
+        int returnEnd = supply.indexOf("void closeAndRepairTick()", returnStart);
+        assertTrue(returnStart >= 0 && returnEnd > returnStart);
+        String returnMethod = supply.substring(returnStart, returnEnd);
+        int withdrawAt = returnMethod.indexOf("enterSupplyStep(SupplyStep.WITHDRAW_BOX)");
+        int closeAt = returnMethod.indexOf("closeHandledScreen()");
+        assertTrue(withdrawAt > 0);
+        assertTrue(closeAt > withdrawAt, "归还补给盒后必须保持末影箱打开再拿下一个盒子");
+
+        String boot = Files.readString(Path.of("src/main/java/com/fo/addon/modules/FOHellFlightBoot.java"), StandardCharsets.UTF_8);
+        int failStart = boot.indexOf("void fail(String reason)");
+        int failEnd = boot.indexOf("void prepareTick()", failStart);
+        assertTrue(failStart >= 0 && failEnd > failStart);
+        String failMethod = boot.substring(failStart, failEnd);
+        int cleanupAt = failMethod.indexOf("cleanup();");
+        int disconnectAt = failMethod.indexOf("disconnect(");
+        assertTrue(cleanupAt > 0 && disconnectAt > cleanupAt, "失败时应先关闭残留界面再按需断开");
     }
 }

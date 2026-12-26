@@ -175,10 +175,11 @@ void fail(String reason) {
     warning("任务失败：" + reason);
     boolean shouldLogout = autoLog.get() && (machine.segment() > 0 || firstSegmentAutoLog.get());
     machine.fail();
+    // 先清理：收按键并关闭末影箱/补给盒残留界面，再按需断开，避免失败后界面卡在屏幕上
+    cleanup();
     if (shouldLogout && mc.player != null) {
         mc.player.networkHandler.getConnection().disconnect(Text.literal("【地狱飞行】" + reason));
     }
-    cleanup();
 }
 
 void prepareTick() {

@@ -18,6 +18,9 @@ public final class HellFlightLogic {
     public static final int ELYTRA_REPAIRED_DAMAGE = 2;
     public static final int REPAIR_MAX_THROWS = 256;
     public static final int SUPPLY_SLOT = 8;
+    /** 末影箱在 1.21.11 客户端是通用 9×3 容器界面（27 格箱子 + 36 格玩家背包，共 63 槽），不是 6 行大箱。 */
+    public static final int ENDER_CHEST_ROWS = 3;
+    public static final int PLAYER_INVENTORY_SLOT_COUNT = 36;
     public static final Food DEFAULT_FOOD = Food.GOLDEN_APPLE;
     public static final int LAND_FIREWORKS = 192;
     public static final int LAND_XP = 32;
@@ -209,6 +212,17 @@ public final class HellFlightLogic {
         if (!cooldownReady || boosted) return false;
         double thresholdSquared = threshold * threshold;
         return descendingNearTarget && farFromTarget && speedSquared < thresholdSquared;
+    }
+
+    /** 通用容器界面形态：必须是目标行数，总槽数 = 容器格数 + 玩家背包 36 格。 */
+    public static boolean isContainerScreen(boolean genericHandler, int rows, int totalSlots, int expectedRows) {
+        return genericHandler && expectedRows > 0 && rows == expectedRows
+            && totalSlots == expectedRows * 9 + PLAYER_INVENTORY_SLOT_COUNT;
+    }
+
+    /** 末影箱固定 9×3 通用容器（63 槽）；旧版误判成 6 行导致界面打开后永远判定失败。 */
+    public static boolean isEnderChestScreen(boolean genericHandler, int rows, int totalSlots) {
+        return isContainerScreen(genericHandler, rows, totalSlots, ENDER_CHEST_ROWS);
     }
 
     public static int hotbarScreenSlot(int containerRows, int hotbarIndex) {

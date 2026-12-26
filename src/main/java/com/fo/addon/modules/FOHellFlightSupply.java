@@ -506,11 +506,12 @@ void returnSupplyBox() {
     queueClick(playerSlot, SlotActionType.PICKUP);
     queueClick(sourceSlot, SlotActionType.PICKUP);
     afterClicks = () -> {
-        mc.player.closeHandledScreen();
         boxIndex++;
         if (boxIndex < supplyBoxes.size() && currentNeeds().any()) {
+            // 还要拿下一个补给盒时保持末影箱打开；关闭会导致下一 tick 的 WITHDRAW_BOX 判定“界面已关闭”直接失败
             enterSupplyStep(SupplyStep.WITHDRAW_BOX);
         } else {
+            mc.player.closeHandledScreen();
             enterSupplyStep(SupplyStep.CLOSE_ENDER);
         }
     };

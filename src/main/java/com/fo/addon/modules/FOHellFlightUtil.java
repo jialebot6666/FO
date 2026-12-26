@@ -293,16 +293,20 @@ BlockPos findTakeoffSpot() {
 }
 
 boolean isEnderOpen() {
-    return mc.player.currentScreenHandler instanceof GenericContainerScreenHandler handler
-        && handler.getRows() == 6
-        && enderPos != null
+    if (mc.player == null || mc.world == null || enderPos == null) return false;
+    ScreenHandler handler = mc.player.currentScreenHandler;
+    return handler instanceof GenericContainerScreenHandler generic
+        && HellFlightLogic.isEnderChestScreen(true, generic.getRows(), handler.slots.size())
         && mc.world.getBlockState(enderPos).isOf(Blocks.ENDER_CHEST);
 }
 
 boolean isBoxOpen() {
-    if (boxPos == null || !(mc.world.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock)) return false;
-    return mc.player.currentScreenHandler instanceof ShulkerBoxScreenHandler
-        || mc.player.currentScreenHandler instanceof GenericContainerScreenHandler handler && handler.getRows() == 3;
+    if (boxPos == null || mc.player == null || mc.world == null
+        || !(mc.world.getBlockState(boxPos).getBlock() instanceof ShulkerBoxBlock)) return false;
+    ScreenHandler handler = mc.player.currentScreenHandler;
+    return handler instanceof ShulkerBoxScreenHandler
+        || handler instanceof GenericContainerScreenHandler generic
+        && HellFlightLogic.isContainerScreen(true, generic.getRows(), handler.slots.size(), HellFlightLogic.ENDER_CHEST_ROWS);
 }
 
 int containerRows() {
