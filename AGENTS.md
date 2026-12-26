@@ -6,9 +6,9 @@
 ## 项目
 
 - FO —— Minecraft **Meteor Client (Fabric) 生存辅助全自动插件**，MC 1.21.11，包 `com.fo.addon`，模块统一 `FO ` 前缀、全中文 UI。
-- 代码根：仓库根目录（原 `fo/` 已平铺到根）。版本号来自 `gradle/libs.versions.toml` 的 `mod-version`（当前 `8.8p1`），**不要在其他地方写死版本**。
-- 构建产物：`build/libs/FO-<mod版本>-<MC版本>.jar`（例 `FO-8.8p1-1.21.11.jar`）。
-- **模块清单 / 包结构 / 测试索引 → 只看 `docs/ARCHITECTURE.md`**（24 个模块、114 个测试类的定位表）。
+- 代码根：仓库根目录（原 `fo/` 已平铺到根）。版本号来自 `gradle/libs.versions.toml` 的 `mod-version`（当前 `8.9p1`），**不要在其他地方写死版本**。
+- 构建产物：`build/libs/FO-<mod版本>-<MC版本>.jar`（例 `FO-8.9p1-1.21.11.jar`）。
+- **模块清单 / 包结构 / 测试索引 → 只看 `docs/ARCHITECTURE.md`**（25 个模块、115 个测试类的定位表）。
 - 版本与历史项目书：`CHANGELOG.md`；旧项目书在 `docs/archive/project-books/`（只查证，不要主动读）。
 - `ref-src/`、`third_party/` 是外部参考源码/反编译产物，**不是本项目代码**，不改、不要主动读。
 
@@ -30,7 +30,7 @@
 ## 命名规范（摘要；唯一权威是 `docs/dev/NAMING.md`）
 
 - 版本号**不带 V**：`6.25`。Git tag = `<mod版本>`；Release 标题 `FO <mod版本>-<MC版本>`。
-- **测试版**：`<正式版号>p<N>`（如 `8.8p1`），产物 `FO-8.8p1-1.21.11.jar`；禁止 `-beta/-rc/-pre/-fix` 等后缀。
+- **测试版**：`<正式版号>p<N>`（如 `8.9p1`），产物 `FO-8.9p1-1.21.11.jar`；禁止 `-beta/-rc/-pre/-fix` 等后缀。
 - **正式版**：去 `pN`，必须用户确认后才可定；`fabric.mod.json` 的 `version` 写纯 mod 版本（不带 MC 后缀）。
 - 7.0 起**每条功能独立号段** `7.<功能号>p<迭代>`（已有：7.1 紫颂果打印机、7.2 自动上矿车…）；新功能取下一个空号段。
 
