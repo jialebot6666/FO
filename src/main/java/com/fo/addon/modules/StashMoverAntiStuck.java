@@ -108,7 +108,7 @@ boolean inLegitTeleportPhase() {
         return trioState == TrioState.WAIT_TELEPORT || trioState == TrioState.ARRIVE_WAIT
             || trioState == TrioState.THROW;
     }
-    if (mode.get() == Mode.MOVER) {
+    if (isDualMover()) {
         return moverState == MoverState.WAIT_TELEPORT || moverState == MoverState.ARRIVE_WAIT
             || moverState == MoverState.THROW;
     }

@@ -25,6 +25,11 @@ public final class StoreSlotLogic {
      * @param incoming  本次要存入的数量
      * @return 目标槽下标；-1 = 盒子对沙已满（模块据此立即换盒）
      */
+    /** 通用别名：按下界岩/沙等目标物品找可堆叠槽位（语义同 findSandTargetSlot）。 */
+    public static int findTargetSlot(int[] counts, boolean[] isTarget, int maxStack, int incoming) {
+        return findSandTargetSlot(counts, isTarget, maxStack, incoming);
+    }
+
     public static int findSandTargetSlot(int[] counts, boolean[] isSand, int maxStack, int incoming) {
         int firstEmpty = -1;
         for (int i = 0; i < counts.length; i++) {

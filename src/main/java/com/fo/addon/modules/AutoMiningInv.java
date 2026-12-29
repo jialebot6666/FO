@@ -104,15 +104,12 @@ int findFortunePickaxeSlot() {
     return -1;
 }
 
-/** 找低耐久镐子（剩余耐久 < 阈值）背包槽 */
+/** 找低耐久的时运镐（只修时运镐，避免修到精准/备用镐） */
 int findLowDurabilityPickaxe() {
-    for (int i = 0; i < 36; i++) {
-        ItemStack s = mc.player.getInventory().getStack(i);
-        if (isPickaxe(s.getItem()) && isPickaxeDurabilityLow(s.getMaxDamage(), s.getDamage(), pickaxeThreshold.get())) {
-            return i;
-        }
-    }
-    return -1;
+    int slot = findFortunePickaxeSlot();
+    if (slot == -1) return -1;
+    ItemStack s = mc.player.getInventory().getStack(slot);
+    return isPickaxeDurabilityLow(s.getMaxDamage(), s.getDamage(), pickaxeThreshold.get()) ? slot : -1;
 }
 
 /** 镐子是否已完全修复（V4.54 对齐 misaka x0038：修到 damage==0 满耐久才算修好） */

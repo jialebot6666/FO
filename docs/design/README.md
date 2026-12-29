@@ -31,6 +31,9 @@
 | FO Pitch40修复版 | `modules/FOPitch40Fix.java` | — |
 | FO 风暴三合成 | `modules/FOWindBurstSynthesis.java` | 风暴三合成 8.3p1/8.3p2 两篇 |
 | FO 搜索高亮 | `modules/FOSearchHighlight.java` | 搜索高亮 8.4p1~8.4p4 四篇 |
+| FO 自动修复 | `modules/FOAutoRepair.java` | — |
+| FO 下界岩采集 | `modules/FONetherrackCollector.java` | — |
+| FO 迪克堵高速 | `modules/FODickHighway.java` | [FODickHighway.md](FODickHighway.md) |
 
 ## 当前有效设计稿
 

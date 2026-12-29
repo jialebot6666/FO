@@ -754,14 +754,126 @@ public void setAutoTool(boolean enabled) {
 }
 
 /** V4.42：mine 找不到新矿时把地面掉落物当目标捡起（7.4p1：无条件写 true，不备份、关闭不恢复） */
+// ---- 7.5 下界岩采集：液体避让 / 禁挖脚底 / 掉落物扫描备份 ----
+private Boolean mineScanDroppedBackup;
+private Object strictLiquidCheckSetting;
+private Object strictLiquidCheckBackup;
+private Object blocksToAvoidSetting;
+private Object blocksToAvoidBackup;
+private Object avoidanceSetting;
+private Object avoidanceBackupValue;
+private Object allowDownwardSetting;
+private Object allowDownwardBackup;
+
 @Override
 public void setMineScanDroppedItems(boolean enabled) {
     try {
         Class<?> api = Class.forName("baritone.api.BaritoneAPI");
         Object settings = api.getMethod("getSettings").invoke(null);
+        if (mineScanDroppedBackup == null) {
+            Object settingObj = getSettingObject(settings, "mineScanDroppedItems");
+            if (settingObj != null) {
+                java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+                Object old = vf.get(settingObj);
+                if (old instanceof Boolean b) mineScanDroppedBackup = b;
+            }
+        }
         setSettingValue(settings, "mineScanDroppedItems", enabled);
     } catch (Exception e) {
         e.printStackTrace();
+    }
+}
+
+@Override
+public void restoreMineScanDroppedItems() {
+    if (mineScanDroppedBackup == null) return;
+    try {
+        Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+        Object settings = api.getMethod("getSettings").invoke(null);
+        setSettingValue(settings, "mineScanDroppedItems", mineScanDroppedBackup);
+    } catch (Exception ignored) {
+    }
+    mineScanDroppedBackup = null;
+}
+
+@Override
+public void setLavaAvoidance(boolean enabled) {
+    try {
+        Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+        Object settings = api.getMethod("getSettings").invoke(null);
+        Object strict = getSettingObject(settings, "strictLiquidCheck");
+        Object avoid = getSettingObject(settings, "blocksToAvoid");
+        Object avoidance = getSettingObject(settings, "avoidance");
+        if (enabled) {
+            if (strict != null) {
+                java.lang.reflect.Field vf = strict.getClass().getField("value");
+                if (strictLiquidCheckBackup == null) {
+                    strictLiquidCheckSetting = strict;
+                    strictLiquidCheckBackup = vf.get(strict);
+                }
+                vf.set(strict, Boolean.TRUE);
+            }
+            if (avoid != null) {
+                java.lang.reflect.Field vf = avoid.getClass().getField("value");
+                if (blocksToAvoidBackup == null) {
+                    blocksToAvoidSetting = avoid;
+                    blocksToAvoidBackup = vf.get(avoid);
+                }
+                Object current = vf.get(avoid);
+                List<Object> next = new ArrayList<>();
+                if (current instanceof List<?> list) next.addAll(list);
+                if (next.stream().noneMatch(b -> b == Blocks.LAVA)) next.add(Blocks.LAVA);
+                vf.set(avoid, next);
+            }
+            if (avoidance != null) {
+                java.lang.reflect.Field vf = avoidance.getClass().getField("value");
+                if (avoidanceBackupValue == null) {
+                    avoidanceSetting = avoidance;
+                    avoidanceBackupValue = vf.get(avoidance);
+                }
+                vf.set(avoidance, Boolean.TRUE);
+            }
+        } else {
+            if (strictLiquidCheckSetting != null && strictLiquidCheckBackup != null) {
+                strictLiquidCheckSetting.getClass().getField("value").set(strictLiquidCheckSetting, strictLiquidCheckBackup);
+            }
+            if (blocksToAvoidSetting != null && blocksToAvoidBackup != null) {
+                blocksToAvoidSetting.getClass().getField("value").set(blocksToAvoidSetting, blocksToAvoidBackup);
+            }
+            if (avoidanceSetting != null && avoidanceBackupValue != null) {
+                avoidanceSetting.getClass().getField("value").set(avoidanceSetting, avoidanceBackupValue);
+            }
+            strictLiquidCheckSetting = null;
+            strictLiquidCheckBackup = null;
+            blocksToAvoidSetting = null;
+            blocksToAvoidBackup = null;
+            avoidanceSetting = null;
+            avoidanceBackupValue = null;
+        }
+    } catch (Exception ignored) {
+    }
+}
+
+@Override
+public void setFootProtection(boolean protect) {
+    try {
+        Class<?> api = Class.forName("baritone.api.BaritoneAPI");
+        Object settings = api.getMethod("getSettings").invoke(null);
+        Object settingObj = getSettingObject(settings, "allowDownward");
+        if (settingObj == null) return;
+        java.lang.reflect.Field vf = settingObj.getClass().getField("value");
+        if (protect) {
+            if (allowDownwardBackup == null) {
+                allowDownwardSetting = settingObj;
+                allowDownwardBackup = vf.get(settingObj);
+            }
+            vf.set(settingObj, Boolean.FALSE);
+        } else if (allowDownwardSetting != null && allowDownwardBackup != null) {
+            vf.set(allowDownwardSetting, allowDownwardBackup);
+            allowDownwardSetting = null;
+            allowDownwardBackup = null;
+        }
+    } catch (Exception ignored) {
     }
 }
 

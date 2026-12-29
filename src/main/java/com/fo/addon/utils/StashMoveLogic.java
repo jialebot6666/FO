@@ -85,24 +85,19 @@ public final class StashMoveLogic {
     }
 
     /**
-     * 本区该用哪个珍珠箱（V6.7p8）：本区专用优先 → 回退「通用珍珠箱」→ 都没有。
+     * 本区该用哪个珍珠箱（8.7p1 起通用珍珠箱已删）：本区专用设置了就用，没设置就没有。
      *
-     * <p>做成纯逻辑是为了锁住优先级：只放了一个珍珠箱的老配置必须继续能用
-     * （专用空着就自动回退通用），否则升级后补货会静默失效。
+     * <p>三号两个区都必须各自设珍珠箱（扫描初始化或手填），不再回退通用箱。
      *
-     * @return 0 = 用本区专用；1 = 用通用；2 = 两处都没设置
+     * @return 0 = 用本区专用；2 = 本区没设置
      */
-    public static int pickPearlChestSlot(boolean zoneChestSet, boolean commonChestSet) {
-        if (zoneChestSet) return PEARL_CHEST_ZONE;
-        if (commonChestSet) return PEARL_CHEST_COMMON;
-        return PEARL_CHEST_NONE;
+    public static int pickPearlChestSlot(boolean zoneChestSet) {
+        return zoneChestSet ? PEARL_CHEST_ZONE : PEARL_CHEST_NONE;
     }
 
     /** {@link #pickPearlChestSlot} 的返回值：用本区专用珍珠箱。 */
     public static final int PEARL_CHEST_ZONE = 0;
-    /** {@link #pickPearlChestSlot} 的返回值：回退通用珍珠箱。 */
-    public static final int PEARL_CHEST_COMMON = 1;
-    /** {@link #pickPearlChestSlot} 的返回值：两处都没设置。 */
+    /** {@link #pickPearlChestSlot} 的返回值：本区没设置。 */
     public static final int PEARL_CHEST_NONE = 2;
 
     /**

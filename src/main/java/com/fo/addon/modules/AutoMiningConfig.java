@@ -6,6 +6,7 @@ import com.fo.addon.utils.FacingLogic;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.InteractionUtils;
 import com.fo.addon.utils.CraftingSlotMath;
+import com.fo.addon.utils.MiningStats;
 import com.fo.addon.utils.PickupNextLogic;
 import com.fo.addon.utils.PickupTimeoutLogic;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -61,12 +62,14 @@ import net.minecraft.world.biome.Biome;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 public abstract class AutoMiningConfig extends meteordevelopment.meteorclient.systems.modules.Module {
     protected AutoMiningConfig(meteordevelopment.meteorclient.systems.modules.Category category, String name, String description) {
         super(category, name, description);
     }
 SettingGroup sgGeneral = settings.getDefaultGroup();
+SettingGroup sgStats = settings.createGroup("统计");
 
 /** 挖矿模式 */
 public enum MiningMode {
@@ -119,6 +122,25 @@ public enum PickupTarget {
     ENDER_CHEST
 }
 
+/** 统计面板位置 */
+public enum StatsHudPosition {
+    TOP_LEFT("左上"),
+    TOP_RIGHT("右上"),
+    BOTTOM_LEFT("左下"),
+    BOTTOM_RIGHT("右下");
+
+    private final String label;
+
+    StatsHudPosition(String label) {
+        this.label = label;
+    }
+
+    @Override
+    public String toString() {
+        return label;
+    }
+}
+
 Setting<MiningMode> miningMode = sgGeneral.add(new EnumSetting.Builder<MiningMode>()
     .name("挖矿模式")
     .description("钻石（主世界）或远古残骸（下界）.")
@@ -168,12 +190,6 @@ Setting<Boolean> avoidDeepDark = sgGeneral.add(new BoolSetting.Builder()
     .defaultValue(true)
     .build());
 
-Setting<Boolean> pickDroppedItems = sgGeneral.add(new BoolSetting.Builder()
-    .name("捡取挖掘掉落物")
-    .description("开启后让 Baritone 在挖矿找不到新矿时把地面掉落物当目标捡起，兜住挖了没捡到的钻石/残骸.")
-    .defaultValue(true)
-    .build());
-
 Setting<Integer> pickaxeThreshold = sgGeneral.add(new IntSetting.Builder()
     .name("镐子耐久阈值")
     .description("镐子剩余耐久低于该值时，残骸模式自动挖石英修复（仅残骸模式生效）.")
@@ -198,6 +214,34 @@ Setting<Integer> craftWaitDelay = sgGeneral.add(new IntSetting.Builder()
     .sliderMax(20)
     .build());
 
+// ===== 统计 =====
+Setting<Boolean> miningStats = sgStats.add(new BoolSetting.Builder()
+    .name("挖矿统计")
+    .description("统计本局挖到的钻石/残骸、合成块数、存盒次数与效率，关闭模块时聊天汇报.")
+    .defaultValue(true)
+    .build());
+
+Setting<Boolean> statsHud = sgStats.add(new BoolSetting.Builder()
+    .name("统计面板")
+    .description("在游戏画面角落显示本局统计.")
+    .defaultValue(true)
+    .build());
+
+Setting<StatsHudPosition> statsHudPosition = sgStats.add(new EnumSetting.Builder<StatsHudPosition>()
+    .name("面板位置")
+    .description("统计面板显示在哪个角落.")
+    .defaultValue(StatsHudPosition.TOP_RIGHT)
+    .build());
+
+Setting<Integer> statsReportMinutes = sgStats.add(new IntSetting.Builder()
+    .name("汇报间隔")
+    .description("每隔多少分钟在聊天栏汇报一次本局统计，0 为关闭定时汇报.")
+    .defaultValue(10)
+    .min(0)
+    .sliderMin(0)
+    .sliderMax(60)
+    .build());
+
 // ===== 状态机 =====
 MiningState state = MiningState.IDLE;
 MiningState previousState = MiningState.IDLE;
@@ -208,10 +252,27 @@ int miningStartedTick = 0;
 int pathTimeoutTicks = 0;
 int pickupTimeoutTicks = 0;
 int craftActionTicks = 0;
+int craftAttempts = 0;
 int placeActionTicks = 0;
 int lastTrashTick = -100;
 int placeRetryTicks = 0;             // V4.56：放置格被占用时"挪开一格重试"窗口
 BlockPos standingTarget = null;      // V4.57：放置前强制回洞里的目标站立格
+// 7.4p1：放置校验（发包后确认方块真的放下）
+int placeVerifyTicks = 0;
+int placeFailCount = 0;
+Predicate<BlockState> placeExpected = null;
+MiningState placeNextState = null;
+BlockPos lastPlaceFailPos = null;
+int lastOpenTick = -100;              // 打开容器节流：两次右键至少隔 4 tick
+// 修复 / 逃离超时
+int repairStartTick = 0;
+int escapeStartTick = 0;
+int escapeRetryCount = 0;
+// 统计
+final MiningStats miningStatsData = new MiningStats();
+int lastStatsSampleTick = 0;
+int lastStatsReportTick = 0;
+boolean storedInCurrentBox = false; // 当前潜影盒是否真的存入过目标物品（统计存盒次数用）
 
 // ===== 目标位置 =====
 BlockPos safeSpot = null;          // 安全放置位置（3x3x3 清理中心）
@@ -236,6 +297,23 @@ String disconnectMsg = null;
 // ===== 3x3x3 清理 =====
 List<BlockPos> clearBlocks = new ArrayList<>();
 int clearIndex = 0;
+
+/** 当前背包的挖矿价值：钻石 1 颗=1，钻石块 1 块=9；残骸模式只数残骸 */
+int currentMiningValue() {
+    if (mc.player == null) return 0;
+    int value = 0;
+    for (int i = 0; i < 36; i++) {
+        ItemStack s = mc.player.getInventory().getStack(i);
+        if (s.isEmpty()) continue;
+        if (miningMode.get() == MiningMode.ANCIENT_DEBRIS) {
+            if (s.getItem() == Items.ANCIENT_DEBRIS) value += s.getCount();
+        } else {
+            if (s.getItem() == Items.DIAMOND) value += s.getCount();
+            else if (s.getItem() == Items.DIAMOND_BLOCK) value += s.getCount() * 9;
+        }
+    }
+    return value;
+}
 
 void debug(String msg) {
     if (debugOutput.get()) info(msg);

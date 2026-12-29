@@ -56,9 +56,32 @@ class StashMoverUiTextTest {
     }
 
     @Test
+    void 双号角色全中文() {
+        for (StashMover.DualRole r : StashMover.DualRole.values()) {
+            assertTrue(hasChinese(r.toString()), r + " 缺中文");
+            assertFalse(hasAsciiLetter(r.toString()), r + " 含英文: " + r);
+        }
+    }
+
+    @Test
     void 模式项齐全() {
-        assertEquals(3, StashMover.Mode.values().length);
+        assertEquals(2, StashMover.Mode.values().length);
+        assertEquals(2, StashMover.DualRole.values().length);
         assertEquals(3, StashMover.ChestMode.values().length);
         assertEquals(2, StashMover.SuicideMode.values().length);
+    }
+
+    @Test
+    void 角色判定无自递归() throws Exception {
+        // 8.7p2 回归：isDual() 必须直接比 mode，绝不能调 isDualMover()/isDualPuller()
+        java.nio.file.Path file = java.nio.file.Paths.get("src/main/java/com/fo/addon/modules/StashMoverConfig.java");
+        assertTrue(java.nio.file.Files.isRegularFile(file), "找不到源码: " + file.toAbsolutePath());
+        String src = java.nio.file.Files.readString(file, java.nio.charset.StandardCharsets.UTF_8);
+        int i = src.indexOf("boolean isDual()");
+        assertTrue(i >= 0, "找不到 isDual() 方法");
+        String body = src.substring(i, src.indexOf('}', i));
+        assertTrue(body.contains("mode.get()"), "isDual() 应直接比较 mode");
+        assertFalse(body.contains("isDualMover("), "isDual() 不得调用 isDualMover()（会递归）");
+        assertFalse(body.contains("isDualPuller("), "isDual() 不得调用 isDualPuller()（会递归）");
     }
 }

@@ -19,6 +19,8 @@ import com.fo.addon.modules.FOVaultLoot;
 import com.fo.addon.modules.StashMover;
 import com.fo.addon.utils.EnchantLevelMapSetting;
 import com.fo.addon.utils.FoSectionSetting;
+import com.fo.addon.utils.FoCrosshairPosSetting;
+import com.fo.addon.utils.StashInitSetting;
 import com.fo.addon.utils.StashStats;
 import com.fo.addon.utils.StashStatsSetting;
 import com.fo.addon.utils.StealStatsSetting;
@@ -44,6 +46,10 @@ import com.fo.addon.modules.FOPitch40Fix;
 import com.fo.addon.modules.FOChorusFarmPrinter;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.text.Text;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
@@ -262,6 +268,58 @@ public class AddonTemplate extends MeteorAddon {
             };
         });
 
+        SettingsWidgetFactory.registerCustomFactory(FoCrosshairPosSetting.class, theme -> (table, setting) -> {
+            FoCrosshairPosSetting s = (FoCrosshairPosSetting) setting;
+            BlockPos v = s.get();
+            CharFilter digit = (text, c) -> {
+                if (c == '-' && text.isEmpty()) return true;
+                if (!Character.isDigit(c)) return false;
+                try {
+                    Integer.parseInt(text + c);
+                    return true;
+                } catch (NumberFormatException e) {
+                    return false;
+                }
+            };
+            WTextBox bx = table.add(theme.textBox(Integer.toString(v.getX()), digit)).minWidth(55).widget();
+            WTextBox by = table.add(theme.textBox(Integer.toString(v.getY()), digit)).minWidth(55).widget();
+            WTextBox bz = table.add(theme.textBox(Integer.toString(v.getZ()), digit)).minWidth(55).widget();
+            WButton aim = table.add(theme.button("设置准星坐标")).widget();
+            Runnable commit = () -> {
+                BlockPos cur = s.get();
+                s.set(new BlockPos(parseCoord(bx.get(), cur.getX()), parseCoord(by.get(), cur.getY()), parseCoord(bz.get(), cur.getZ())));
+            };
+            bx.actionOnUnfocused = commit;
+            by.actionOnUnfocused = commit;
+            bz.actionOnUnfocused = commit;
+            aim.action = () -> {
+                MinecraftClient mc = MinecraftClient.getInstance();
+                if (mc.crosshairTarget instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK) {
+                    BlockPos p = hit.getBlockPos();
+                    s.set(p);
+                    bx.set(Integer.toString(p.getX()));
+                    by.set(Integer.toString(p.getY()));
+                    bz.set(Integer.toString(p.getZ()));
+                } else if (mc.player != null) {
+                    mc.player.sendMessage(Text.literal("【搬运】准星没有指着方块，先对准目标方块再点。"), false);
+                }
+            };
+        });
+
+        // 8.7p1：扫描初始化按钮 + 识别结果摘要（不承载配置）。
+        // 8.7p3：改紧凑两列——左「扫描初始化」（框架标题）| 右「扫描展示框」按钮，
+        //   下面单行左对齐结果；去掉嵌套表与居中抬头，避免和「模式」行风格不一致的大横幅。
+        SettingsWidgetFactory.registerCustomFactory(StashInitSetting.class, theme -> (table, setting) -> {
+            StashInitSetting s = (StashInitSetting) setting;
+            WButton scan = table.add(theme.button("扫描展示框")).widget();
+            table.row();
+            WLabel status = table.add(theme.label(s.status().replace("\n", "；"))).expandCellX().widget();
+            scan.action = () -> {
+                s.scan();
+                status.set(s.status().replace("\n", "；"));
+            };
+        });
+
         // V6.27：累计统计要在模块启动前就能被设置页读到，所以加载期先读一次文件
         AncientStealStats.get().replaceWith(StealStatsFile.load());
 
@@ -290,6 +348,9 @@ public class AddonTemplate extends MeteorAddon {
         Modules.get().add(new FOPitch40Fix());
         Modules.get().add(new com.fo.addon.modules.FOWindBurstSynthesis());
         Modules.get().add(new com.fo.addon.modules.FOSearchHighlight());
+        Modules.get().add(new com.fo.addon.modules.FOAutoRepair());
+        Modules.get().add(new com.fo.addon.modules.FONetherrackCollector());
+        Modules.get().add(new com.fo.addon.modules.FODickHighway());
     }
 
     @Override
@@ -305,5 +366,15 @@ public class AddonTemplate extends MeteorAddon {
     @Override
     public GithubRepo getRepo() {
         return new GithubRepo("jialebot6666", "FO");
+    }
+
+    /** 坐标输入框解析：空/非法回退当前值（8.7p1 准星坐标控件用）。 */
+    private static int parseCoord(String text, int fallback) {
+        if (text == null || text.isEmpty() || text.equals("-")) return fallback;
+        try {
+            return Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
     }
 }

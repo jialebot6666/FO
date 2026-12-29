@@ -122,7 +122,20 @@ public static boolean shouldRestartMining(boolean miningActive, int elapsedTicks
 void repairingPickaxe() {
     if (repairPickaxeSlot == -1 || mc.player.getInventory().getStack(repairPickaxeSlot).isEmpty()) {
         repairPickaxeSlot = -1;
+        repairStartTick = 0;
         state = MiningState.MINING;
+        return;
+    }
+
+    // 7.4p1：修镐只修时运镐；进状态时把它切到手上，保证经验修补落在它身上
+    if (repairStartTick == 0) {
+        repairStartTick = tickCount;
+        ensureFortuneInHand();
+    }
+    // 60 秒还修不好就放弃，回挖矿，不无限挖石英
+    if (tickCount - repairStartTick > 1200) {
+        info("时运镐60秒未修复，继续挖矿");
+        finishRepair();
         return;
     }
 
@@ -139,11 +152,33 @@ void repairingPickaxe() {
 
     // 镐子已修复 → 立即恢复残骸 Y 范围并继续挖掘
     if (isPickaxeRepaired()) {
-        PathManagers.get().stop();
         info("镐子已完全修复，继续挖掘残骸");
-        repairPickaxeSlot = -1;
-        startMining(); // 内部 applyYRange 恢复残骸范围（变化才弹）
-        state = MiningState.MINING;
+        finishRepair();
+    }
+}
+
+/** 结束修镐：停挖掘、清状态、恢复残骸 Y 范围回挖矿 */
+void finishRepair() {
+    PathManagers.get().stop();
+    repairPickaxeSlot = -1;
+    repairStartTick = 0;
+    startMining();
+    state = MiningState.MINING;
+}
+
+/** 修镐前把时运镐切到当前热键槽（在背包里就挪到手上） */
+void ensureFortuneInHand() {
+    int fortune = findFortunePickaxeSlot();
+    if (fortune == -1) return;
+    int selected = mc.player.getInventory().getSelectedSlot();
+    if (fortune == selected) return;
+    if (fortune > 8) {
+        InvUtils.move().from(fortune).toHotbar(selected);
+        repairPickaxeSlot = selected;
+    } else {
+        InvUtils.swap(fortune, false);
+        mc.player.networkHandler.sendPacket(new net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket(fortune));
+        repairPickaxeSlot = fortune;
     }
 }
 
@@ -266,6 +301,9 @@ void clearingArea() {
 
 /** PLACING_CRAFTING_TABLE：找位置放工作台 → CRAFTING */
 void placingCraftingTable() {
+    // 7.4p1：先处理上一 tick 的放置校验
+    if (handlePlacement()) return;
+
     if (safeSpot == null) {
         state = MiningState.FINDING_SAFE_SPOT;
         return;
@@ -289,9 +327,10 @@ void placingCraftingTable() {
     placeRetryTicks = 0;
     placeTarget = target;
     placeBlockAt(target, slot);
-    placedPos = target;
+    craftAttempts = 0;
+    craftActionTicks = 0;
+    beginPlacement(target, st -> st.isOf(Blocks.CRAFTING_TABLE), MiningState.CRAFTING);
     debug("已到位，放置工作台到: " + target.toShortString());
-    waitTicks(MiningState.CRAFTING, 10);
 }
 
 /** CRAFTING：打开工作台 → 钻石合成 → 放潜影盒存钻石块（对齐 misaka：CRAFTING→PLACING_SHULKER） */
@@ -321,6 +360,9 @@ void crafting() {
 
 /** PLACING_SHULKER：找存储目标盒放盒 → STORING_ITEMS；无盒 → 末影箱流程 */
 void placingShulker() {
+    // 7.4p1：先处理上一 tick 的放置校验
+    if (handlePlacement()) return;
+
     if (safeSpot == null) {
         state = MiningState.FINDING_SAFE_SPOT;
         return;
@@ -365,10 +407,10 @@ void placingShulker() {
     placeRetryTicks = 0;
     placeTarget = target;
     placeBlockAt(target, slot);
-    placedPos = target;
+    storedInCurrentBox = false;
+    beginPlacement(target, st -> st.getBlock() instanceof ShulkerBoxBlock, MiningState.STORING_ITEMS);
     debug("已到位，放置潜影盒到: " + target.toShortString());
     storingToEnder = false;
-    waitTicks(MiningState.STORING_ITEMS, 10);
 }
 
 /** STORING_ITEMS：打开潜影盒，把背包目标物品 QUICK_MOVE 进盒；盒满 → 挖盒 */
@@ -399,6 +441,11 @@ void storingItems() {
     if (isShulkerFull(h)) {
         mc.player.closeHandledScreen();
         info("潜影盒已满，挖掉潜影盒");
+        if (storedInCurrentBox) {
+            miningStatsData.addBox();
+            miningStatsData.noteStorage(currentMiningValue());
+        }
+        storedInCurrentBox = false;
         minePos = placedPos;
         placedPos = null;
         state = MiningState.MINING_SHULKER;
@@ -411,6 +458,11 @@ void storingItems() {
         // 背包没有可存储的目标物品 → 存完，挖盒
         mc.player.closeHandledScreen();
         info("背包中没有可存储的" + target.getName().getString() + "，挖掉潜影盒");
+        if (storedInCurrentBox) {
+            miningStatsData.addBox();
+            miningStatsData.noteStorage(currentMiningValue());
+        }
+        storedInCurrentBox = false;
         minePos = placedPos;
         placedPos = null;
         state = MiningState.MINING_SHULKER;
@@ -420,6 +472,7 @@ void storingItems() {
     // 背包槽 → 潜影盒界面屏幕槽（ShulkerBox: 主背包 27-53，热键 54-62）
     int screenSlot = invSlot < 9 ? invSlot + 54 : invSlot + 18;
     mc.interactionManager.clickSlot(h.syncId, screenSlot, 0, SlotActionType.QUICK_MOVE, mc.player);
+    storedInCurrentBox = true;
     waitTicks(MiningState.STORING_ITEMS, 5);
 }
 }

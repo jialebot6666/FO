@@ -212,20 +212,14 @@ class StashMoveLogicTest {
     }
 
     @Test
-    void 珍珠箱本区专用优先于通用() {
-        assertEquals(StashMoveLogic.PEARL_CHEST_ZONE, StashMoveLogic.pickPearlChestSlot(true, true));
-        assertEquals(StashMoveLogic.PEARL_CHEST_ZONE, StashMoveLogic.pickPearlChestSlot(true, false));
+    void 本区珍珠箱填了就用本区() {
+        assertEquals(StashMoveLogic.PEARL_CHEST_ZONE, StashMoveLogic.pickPearlChestSlot(true));
     }
 
     @Test
-    void 本区专用没填时回退通用珍珠箱() {
-        // 关键回归点：只放了一个珍珠箱的老配置必须继续能用
-        assertEquals(StashMoveLogic.PEARL_CHEST_COMMON, StashMoveLogic.pickPearlChestSlot(false, true));
-    }
-
-    @Test
-    void 两个珍珠箱都没填时返回未设置() {
-        assertEquals(StashMoveLogic.PEARL_CHEST_NONE, StashMoveLogic.pickPearlChestSlot(false, false));
+    void 本区珍珠箱没填返回未设置() {
+        // 8.7p1：通用珍珠箱已删，两区各自设，没填就是没填
+        assertEquals(StashMoveLogic.PEARL_CHEST_NONE, StashMoveLogic.pickPearlChestSlot(false));
     }
 
     // ==================== V6.7p11：居中计数（照 PearlDrop 的 APPROACH） ====================

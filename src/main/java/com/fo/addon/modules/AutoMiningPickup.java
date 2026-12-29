@@ -193,6 +193,20 @@ void rotateWaitFallthrough() {
 
 /** ESCAPING_DEEP_DARK：深暗质心反向 128 格逃离（V4.54 对齐 misaka x0005/x0076/x0273） */
 void escapingDeepDark() {
+    // 7.4p1：30 秒未逃出去 → 重算方向；连续 3 次失败 → 报错关模块，不永远卡在逃离态
+    if (escapeStartTick == 0) escapeStartTick = tickCount;
+    if (tickCount - escapeStartTick > 600) {
+        escapeRetryCount++;
+        if (escapeRetryCount >= 3) {
+            error("逃离深暗之域失败3次，请手动离开深暗之域");
+            toggle();
+            return;
+        }
+        info("逃离超时，重新计算逃离方向");
+        escapeTarget = null;
+        escapeStartTick = tickCount;
+    }
+
     if (escapeTarget == null) {
         escapeTarget = computeEscapeTargetPos();
         if (escapeTarget == null) {
@@ -210,6 +224,8 @@ void escapingDeepDark() {
         PathManagers.get().stop();
         info("已逃离深暗之域，继续挖掘");
         escapeTarget = null;
+        escapeStartTick = 0;
+        escapeRetryCount = 0;
         state = MiningState.MINING;
     }
 }

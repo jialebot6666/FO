@@ -54,6 +54,11 @@ boolean enableKillAura() {
     KillAura ka = Modules.get().get(KillAura.class);
     if (ka == null) return false;
     if (!ka.isActive()) {
+        // 同 Lotus：开杀戮光环前把「自动切换」打开、「切换回来」关掉（主手没拿武器也能自动切到武器）
+        Setting<Boolean> autoSwitch = ka.settings.get("auto-switch", Boolean.class);
+        if (autoSwitch != null) autoSwitch.set(true);
+        Setting<Boolean> swapBack = ka.settings.get("swap-back", Boolean.class);
+        if (swapBack != null) swapBack.set(false);
         ka.toggle();
         killAuraOwned = true;
     } else {

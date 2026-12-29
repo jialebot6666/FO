@@ -96,14 +96,9 @@ String zoneName() {
  */
 BlockPos zonePearlChest() {
     BlockPos own = trioZone == StashMoveLogic.Zone.SOURCE ? sourcePearlChest.get() : storePearlChest.get();
-    BlockPos common = trioPearlChest.get();
     boolean ownSet = own != null && !own.equals(BlockPos.ORIGIN);
-    boolean commonSet = common != null && !common.equals(BlockPos.ORIGIN);
-    return switch (StashMoveLogic.pickPearlChestSlot(ownSet, commonSet)) {
-        case StashMoveLogic.PEARL_CHEST_ZONE -> own;
-        case StashMoveLogic.PEARL_CHEST_COMMON -> common;
-        default -> BlockPos.ORIGIN;
-    };
+    return StashMoveLogic.pickPearlChestSlot(ownSet) == StashMoveLogic.PEARL_CHEST_ZONE
+        ? own : BlockPos.ORIGIN;
 }
 
 /** 当前所在区的活板门坐标。 */
@@ -235,7 +230,6 @@ List<int[]> protectedChestAnchors() {
     addProtectedAnchor(out, storeChest.get());
     addProtectedAnchor(out, pearlChest.get());
     addProtectedAnchor(out, trioStoreChest.get());
-    addProtectedAnchor(out, trioPearlChest.get());
     addProtectedAnchor(out, sourcePearlChest.get());
     addProtectedAnchor(out, storePearlChest.get());
     return out;

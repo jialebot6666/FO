@@ -1,4 +1,8 @@
 package com.fo.addon.modules;
+import net.minecraft.block.BlockState;
+import net.minecraft.entity.decoration.ItemFrameEntity;
+import net.minecraft.client.MinecraftClient;
+import com.fo.addon.utils.StashInitLogic;
 
 import com.fo.addon.AddonTemplate;
 import com.fo.addon.pathing.PathManagers;
@@ -101,6 +105,14 @@ import java.util.function.BooleanSupplier;
  */
 public class StashMover extends StashMoverTrio {
 
+// ===== 8.7p1：扫描初始化 + 腔室自动加载 =====
+private static final double SCAN_RANGE = 16.0;
+private static final int SIGN_SCAN_UP = 3;
+BlockPos scanStorePos, scanLootPos, scanPearlPos;
+String scanSummary = "还没扫描。站到箱子旁点「扫描展示框」。";
+StashMoveLogic.Zone lastAutoLoadZone = null;
+boolean dualChamberLoaded;
+
 public StashMover() {
     super(AddonTemplate.CATEGORY, "FO 自动搬运",
         "珍珠超穿自动搬运：双号搬运/拉珍珠、三号模式（1搬运+2拉珍珠）。"
@@ -145,6 +157,8 @@ public void onActivate() {
     lastProgressTick = 0;
     resetEnderTrip();
     invalidateEnderCache();
+    lastAutoLoadZone = null;
+    dualChamberLoaded = false;
 
     // V6.7p14：双号新增的几个阶段状态
     dualTeleportWaitStart = 0;
@@ -309,6 +323,7 @@ void onTick(TickEvent.Pre event) {
     }
 
     try {
+        maybeAutoLoadChamber();
         if (isMoverRole()) {
             if (mode.get() == Mode.TRIO) tickTrioMover();
             else tickDualMover();
@@ -370,7 +385,7 @@ void onRender(Render3DEvent event) {
     Color active = new Color(255, 255, 255, 220);   // 当前正在操作的箱子
 
     if (isMoverRole()) {
-        if (mode.get() == Mode.MOVER) {
+        if (isDualMover()) {
             drawIfSet(event, targetChest.get(), source);    // 待搬运箱（单箱子模式的坐标）
             drawIfSet(event, trapdoor.get(), green);
             drawIfSet(event, pearlChest.get(), blue);
@@ -379,7 +394,6 @@ void onRender(Render3DEvent event) {
             drawIfSet(event, sourceTarget.get(), source);   // 待搬运箱（三号模式坐标）
             drawIfSet(event, sourceTrapdoor.get(), green);
             drawIfSet(event, storeTrapdoor.get(), green);
-            drawIfSet(event, trioPearlChest.get(), blue);
             drawIfSet(event, trioStoreChest.get(), yellow);
         }
         // 自动/框选扫到的待搬运箱队列（当前目标另外用高亮画）
@@ -406,6 +420,171 @@ void onRender(Render3DEvent event) {
             event.renderer.box(pullPos, green, green, ShapeMode.Both, 0);
         }
     }
+}
+
+// ==================== 扫描初始化 + 腔室自动加载（8.7p1） ====================
+
+@Override
+void scanInit() {
+    if (mc.player == null || mc.world == null) {
+        scanSummary = "还没进游戏，进服后再扫描。";
+        return;
+    }
+    BlockPos center = mc.player.getBlockPos();
+    BlockPos store = null, loot = null, pearl = null;
+    double sd = Double.MAX_VALUE, ld = Double.MAX_VALUE, pd = Double.MAX_VALUE;
+    for (ItemFrameEntity frame : mc.world.getEntitiesByClass(ItemFrameEntity.class,
+        mc.player.getBoundingBox().expand(SCAN_RANGE), e -> true)) {
+        ItemStack held = frame.getHeldItemStack();
+        if (held.isEmpty()) continue;
+        String id = Registries.ITEM.getId(held.getItem()).toString();
+        StashInitLogic.MarkRole role = StashInitLogic.roleOfMarker(id);
+        if (role == StashInitLogic.MarkRole.NONE) continue;
+        BlockPos pos = resolveFrameContainer(frame);
+        if (pos == null) continue;
+        double d = pos.getSquaredDistance(center);
+        if (role == StashInitLogic.MarkRole.STORE && d < sd) { sd = d; store = pos; }
+        else if (role == StashInitLogic.MarkRole.LOOT && d < ld) { ld = d; loot = pos; }
+        else if (role == StashInitLogic.MarkRole.PEARL && d < pd) { pd = d; pearl = pos; }
+    }
+    scanStorePos = store; scanLootPos = loot; scanPearlPos = pearl;
+
+    List<String> lines = new ArrayList<>();
+    if (isDualMover()) {
+        if (store != null) { storeChest.set(store); lines.add("存储箱 " + store.toShortString()); }
+        if (loot != null) {
+            chestMode.set(ChestMode.SINGLE); targetChest.set(loot);
+            lines.add("取货箱 " + loot.toShortString() + "（已切单箱）");
+        }
+        if (pearl != null) { pearlChest.set(pearl); lines.add("珍珠箱 " + pearl.toShortString()); }
+    } else if (isTrioMover()) {
+        if (store != null) { trioStoreChest.set(store); lines.add("存储箱 " + store.toShortString()); }
+        if (loot != null) {
+            sourceChestMode.set(ChestMode.SINGLE); sourceTarget.set(loot);
+            lines.add("取货箱 " + loot.toShortString() + "（已切单箱）");
+        }
+        if (pearl != null) {
+            BlockPos srcAnchor = sourceTarget.get(), stAnchor = trioStoreChest.get();
+            boolean hasSrc = isSetPos(srcAnchor), hasSt = isSetPos(stAnchor);
+            double dSrc = hasSrc ? pearl.getSquaredDistance(srcAnchor) : Double.MAX_VALUE;
+            double dSt = hasSt ? pearl.getSquaredDistance(stAnchor) : Double.MAX_VALUE;
+            StashMoveLogic.Zone z = StashInitLogic.pearlZone(dSrc, dSt, hasSrc, hasSt);
+            if (z == StashMoveLogic.Zone.SOURCE) {
+                sourcePearlChest.set(pearl); lines.add("珍珠箱→待搬运区 " + pearl.toShortString());
+            } else if (z == StashMoveLogic.Zone.STORE) {
+                storePearlChest.set(pearl); lines.add("珍珠箱→存储区 " + pearl.toShortString());
+            } else {
+                lines.add("珍珠箱 " + pearl.toShortString() + "：先设取货/存储箱才能分区，未写入");
+            }
+        }
+    } else {
+        lines.add("拉珍珠端不搬货，不用扫描箱子。");
+    }
+    if (isMoverRole() && store == null && loot == null && pearl == null) {
+        lines.add("周围 16 格没认到标记展示框（红石块/红石粉/珍珠）。");
+    }
+    scanSummary = String.join("\n", lines);
+    // 聊天栏只报认到了哪几类箱子，绝不带坐标（无政府服坐标泄露=暴露基地）
+    if (isMoverRole()) {
+        List<String> found = new ArrayList<>();
+        if (store != null) found.add("存储箱");
+        if (loot != null) found.add("取货箱");
+        if (pearl != null) found.add("珍珠箱");
+        info(found.isEmpty()
+            ? "【搬运】扫描初始化：周围 16 格没认到标记展示框（红石块/红石粉/珍珠）"
+            : "【搬运】扫描初始化：认到" + String.join("、", found) + "，坐标已填入设置");
+    }
+}
+
+@Override
+String initStatus() {
+    return scanSummary;
+}
+
+static boolean isSetPos(BlockPos p) {
+    return p != null && !p.equals(BlockPos.ORIGIN);
+}
+
+/** 展示框标记 → 对应容器：箱子/陷阱箱（双箱取另一半）或木桶；框下 2 格潜影盒。 */
+BlockPos resolveFrameContainer(ItemFrameEntity frame) {
+    Direction facing = frame.getHorizontalFacing();
+    BlockPos attached = frame.getAttachedBlockPos();
+    if (attached != null) {
+        BlockPos supportPos = attached.offset(facing.getOpposite());
+        BlockState support = mc.world.getBlockState(supportPos);
+        if (isScanChest(support)) {
+            BlockPos other = otherChestHalf(support, supportPos);
+            return other != null ? other : supportPos;
+        }
+        if (support.isOf(Blocks.BARREL)) return supportPos;
+    }
+    BlockPos below2 = frame.getBlockPos().down(2);
+    if (mc.world.getBlockState(below2).getBlock() instanceof ShulkerBoxBlock) return below2;
+    return null;
+}
+
+static boolean isScanChest(BlockState st) {
+    return st.isOf(Blocks.CHEST) || st.isOf(Blocks.TRAPPED_CHEST);
+}
+
+BlockPos otherChestHalf(BlockState state, BlockPos pos) {
+    if (!state.contains(ChestBlock.CHEST_TYPE) || !state.contains(ChestBlock.FACING)) return null;
+    ChestType type = state.get(ChestBlock.CHEST_TYPE);
+    if (type == ChestType.SINGLE) return null;
+    Direction dir = state.get(ChestBlock.FACING);
+    Direction neighborDir = switch (dir) {
+        case NORTH -> type == ChestType.LEFT ? Direction.EAST : Direction.WEST;
+        case SOUTH -> type == ChestType.LEFT ? Direction.WEST : Direction.EAST;
+        case WEST -> type == ChestType.LEFT ? Direction.NORTH : Direction.SOUTH;
+        case EAST -> type == ChestType.LEFT ? Direction.SOUTH : Direction.NORTH;
+        default -> null;
+    };
+    if (neighborDir == null) return null;
+    BlockPos neighbor = pos.offset(neighborDir);
+    BlockState other = mc.world.getBlockState(neighbor);
+    if (!isScanChest(other)) return null;
+    if (other.get(ChestBlock.CHEST_TYPE) == type) return null;
+    if (other.get(ChestBlock.FACING) != dir) return null;
+    return neighbor;
+}
+
+/** 每 tick 调用，但按区切换/开机节流：只在需要时真正扫一次腔室。 */
+void maybeAutoLoadChamber() {
+    if (!isMoverRole() || mc.player == null || mc.world == null) return;
+    if (isTrio()) {
+        if (trioZone == StashMoveLogic.Zone.UNKNOWN || trioZone == lastAutoLoadZone) return;
+        lastAutoLoadZone = trioZone;
+        autoLoadChamber(trioZone == StashMoveLogic.Zone.SOURCE ? sourceTrapdoor : storeTrapdoor);
+    } else if (isDualMover()) {
+        if (dualChamberLoaded) return;
+        dualChamberLoaded = true;
+        autoLoadChamber(trapdoor);
+    }
+}
+
+/** 找周围 16 格里牌面含本号名字的告示牌：下方 1 格活板门 → 腔室=下方 1 格，否则下方 2 格。 */
+void autoLoadChamber(Setting<BlockPos> trapdoorSetting) {
+    String name = mc.player.getName().getString();
+    BlockPos center = mc.player.getBlockPos();
+    BlockPos bestSign = null;
+    double best = Double.MAX_VALUE;
+    BlockPos min = center.add(-16, -SIGN_SCAN_UP, -16);
+    BlockPos max = center.add(16, SIGN_SCAN_UP, 16);
+    for (BlockPos p : BlockPos.iterate(min, max)) {
+        if (!(mc.world.getBlockState(p).getBlock() instanceof AbstractSignBlock)) continue;
+        if (!(mc.world.getBlockEntity(p) instanceof SignBlockEntity sign)) continue;
+        StringBuilder sb = new StringBuilder();
+        for (var line : sign.getFrontText().getMessages(false)) sb.append(line.getString()).append('\n');
+        if (!StashInitLogic.signContainsName(sb.toString(), name)) continue;
+        double d = p.getSquaredDistance(center);
+        if (d < best) { best = d; bestSign = p.toImmutable(); }
+    }
+    if (bestSign == null) return;
+    boolean trapdoorAtDown1 = mc.world.getBlockState(bestSign.down(1)).getBlock() instanceof TrapdoorBlock;
+    int steps = StashInitLogic.chamberDownSteps(trapdoorAtDown1);
+    BlockPos chamber = bestSign.down(steps);
+    trapdoorSetting.set(chamber);
+    info("【搬运】腔室自动加载：" + StashInitLogic.chamberAnnounce(trapdoorAtDown1) + "（坐标已填入设置）");
 }
 
 void drawIfSet(Render3DEvent event, BlockPos pos, Color color) {

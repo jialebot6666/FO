@@ -585,7 +585,7 @@ void handleAck(PeerMessageLogic.Parsed parsed) {
 }
 
 String expectedPartnerId() {
-    if (mode.get() == Mode.MOVER) return targetPlayer.get().trim();
+    if (isDualMover()) return targetPlayer.get().trim();
     if (mode.get() == Mode.TRIO) {
         return trioZone == StashMoveLogic.Zone.SOURCE ? peerStore.get().trim() : peerSource.get().trim();
     }

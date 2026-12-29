@@ -6,8 +6,10 @@ import com.fo.addon.utils.FacingLogic;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.InteractionUtils;
 import com.fo.addon.utils.CraftingSlotMath;
+import com.fo.addon.utils.AutoMiningCrafting;
 import com.fo.addon.utils.PickupNextLogic;
 import com.fo.addon.utils.PickupTimeoutLogic;
+import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.systems.modules.player.AutoTool;
@@ -121,11 +123,12 @@ public void onActivate() {
         info("建议打开 FO Log增强版 模块（血量/图腾过低自动下线保护）");
     }
 
-    // Baritone 避让设置 + 关闭自动换工具（V4.31 起：关 Baritone autoTool，防其选"速度最优但不保时运"的工具挖钻石掉原矿）
+    // Baritone 避让设置；工具交给彗星 AutoTool：
+    // assumeExternalAutoTool=true 让 Baritone 不碰热键栏，mineScanDroppedItems=true 让它把地上的钻石当目标捡
     PathManagers.get().applyMiningAvoidance(avoidMobs.get(), avoidBlocks.get());
-    PathManagers.get().setAutoTool(false);
-    // V4.42：挖矿找不到新矿时把掉落物当目标捡起（兜住挖了没捡到钻石）
-    PathManagers.get().setMineScanDroppedItems(pickDroppedItems.get());
+    PathManagers.get().setAssumeExternalAutoTool(true);
+    PathManagers.get().setMineScanDroppedItems(true);
+    AutoMiningCrafting.invalidateCache();
 
     // V4.55 方案C：单向联动确保 Meteor 原版 AutoTool 激活（时运优先挖矿 / 精准采集末影箱 / 铲斧自动切换），
     // 替代 FO 自锁时运镐；关 FO 时不动 AutoTool（系统级常驻模块，挖沙/种树同样受益）
@@ -149,14 +152,30 @@ public void onActivate() {
     tickCount = 0;
     miningStartedTick = 0;
     lastPickaxeCheck = 0;
+    craftActionTicks = 0;
+    craftAttempts = 0;
     escapeTarget = null;
+    escapeStartTick = 0;
+    escapeRetryCount = 0;
+    repairStartTick = 0;
+    placeVerifyTicks = 0;
+    placeFailCount = 0;
+    placeExpected = null;
+    lastPlaceFailPos = null;
+    lastOpenTick = -100;
     disconnectFlag = false;
+    miningStatsData.reset(miningMode.get() == MiningMode.ANCIENT_DEBRIS, 0, currentMiningValue());
+    lastStatsSampleTick = 0;
+    lastStatsReportTick = 0;
     startMining();
     info("已启动（" + miningMode.get() + "）");
 }
 
 @Override
 public void onDeactivate() {
+    // 关闭前最后汇报一次本局统计
+    reportStats();
+    miningStatsData.stop();
     // 恢复 Baritone 设置 + 关闭联动 + 停止寻路/挖掘
     PathManagers.get().resetMiningAvoidance();
     if (autoTrash.get()) {
@@ -177,6 +196,16 @@ public void onDeactivate() {
     escapeTarget = null;
     standingTarget = null;
     openContainerTicks = 0;
+    openTarget = null;
+    lastOpenTick = -100;
+    placeVerifyTicks = 0;
+    placeFailCount = 0;
+    placeExpected = null;
+    lastPlaceFailPos = null;
+    storedInCurrentBox = false;
+    repairStartTick = 0;
+    escapeStartTick = 0;
+    escapeRetryCount = 0;
     appliedYRange = null;
     clearBlocks.clear();
     clearIndex = 0;
@@ -194,6 +223,19 @@ void onTick(TickEvent.Post event) {
     if (mc.player == null || mc.world == null) return;
     tickCount++;
 
+    // 统计采样（每 20 tick 一次）+ 定时聊天汇报
+    if (miningStats.get() && miningStatsData.isRunning()) {
+        if (tickCount - lastStatsSampleTick >= 20) {
+            miningStatsData.sample(currentMiningValue());
+            lastStatsSampleTick = tickCount;
+        }
+        int reportTicks = statsReportMinutes.get() * 1200;
+        if (reportTicks > 0 && tickCount - lastStatsReportTick >= reportTicks) {
+            reportStats();
+            lastStatsReportTick = tickCount;
+        }
+    }
+
     // 深暗之域检测（V4.54 对齐 misaka 主 tick：每 tick 检测，仅钻石模式 + 避让开启 + 非逃离状态）
     if (miningMode.get() == MiningMode.DIAMOND && avoidDeepDark.get()
         && state != MiningState.ESCAPING_DEEP_DARK
@@ -201,6 +243,8 @@ void onTick(TickEvent.Post event) {
         PathManagers.get().stop();
         info("检测到深暗之域，开始逃离");
         escapeTarget = null;
+        escapeStartTick = tickCount;
+        escapeRetryCount = 0;
         state = MiningState.ESCAPING_DEEP_DARK;
         return;
     }
@@ -233,6 +277,48 @@ void onTick(TickEvent.Post event) {
         case WAITING -> waiting();
         case PLACE_ROTATE_WAIT, PLACE_SNAPBACK_WAIT, OPEN_ROTATE_WAIT, OPEN_SNAPBACK_WAIT -> rotateWaitFallthrough();
         case ESCAPING_DEEP_DARK -> escapingDeepDark();
+    }
+}
+
+// ================= 统计 / HUD =================
+
+/** 时运镐耐久文字；没有时运镐时显示 -- */
+private String currentPickaxeText() {
+    if (mc.player == null) return "时运镐 --";
+    int slot = findFortunePickaxeSlot();
+    if (slot == -1) return "时运镐 --";
+    ItemStack s = mc.player.getInventory().getStack(slot);
+    int remain = Math.max(0, s.getMaxDamage() - s.getDamage());
+    return "时运镐 " + remain + "/" + s.getMaxDamage();
+}
+
+/** 聊天汇报本局统计 */
+private void reportStats() {
+    if (!miningStats.get() || !miningStatsData.isRunning() || mc.player == null) return;
+    info(miningStatsData.chatLine(tickCount, currentPickaxeText()));
+}
+
+@EventHandler
+private void onRender2D(Render2DEvent event) {
+    if (!statsHud.get() || !miningStatsData.isRunning()) return;
+    List<String> lines = miningStatsData.hudLines(tickCount, currentPickaxeText());
+    int lineHeight = mc.textRenderer.fontHeight + 2;
+    int width = 0;
+    for (String line : lines) width = Math.max(width, mc.textRenderer.getWidth(line));
+    int height = lines.size() * lineHeight;
+
+    int x;
+    int y;
+    switch (statsHudPosition.get()) {
+        case TOP_LEFT -> { x = 6; y = 6; }
+        case TOP_RIGHT -> { x = event.screenWidth - width - 6; y = 6; }
+        case BOTTOM_LEFT -> { x = 6; y = event.screenHeight - height - 6; }
+        default -> { x = event.screenWidth - width - 6; y = event.screenHeight - height - 6; }
+    }
+
+    event.drawContext.fill(x - 3, y - 3, x + width + 3, y + height + 3, 0x80000000);
+    for (int i = 0; i < lines.size(); i++) {
+        event.drawContext.drawText(mc.textRenderer, lines.get(i), x, y + i * lineHeight, 0xFFFFFFFF, true);
     }
 }
 }

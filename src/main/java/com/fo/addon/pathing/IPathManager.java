@@ -174,4 +174,23 @@ public interface IPathManager {
      * 恢复随 resetMiningAvoidance 一起处理。
      */
     void setMiningYRange(int minY, int maxY);
+
+    /**
+     * 7.5 下界岩采集：临时备份并设置 mineScanDroppedItems，关闭模块时恢复。
+     */
+    default void restoreMineScanDroppedItems() {
+    }
+
+    /**
+     * 7.5 下界岩采集：普通模式写入 Baritone 的液体避让三件套：
+     * strictLiquidCheck=true、blocksToAvoid 追加岩浆、avoidance=true；传 false 时恢复原值。
+     */
+    default void setLavaAvoidance(boolean enabled) {
+    }
+
+    /**
+     * 7.5p8：普通模式/修镐时禁止 Baritone 挖脚底正下方方块，关闭时恢复原值。
+     */
+    default void setFootProtection(boolean protect) {
+    }
 }

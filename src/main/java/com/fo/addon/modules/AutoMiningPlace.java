@@ -117,7 +117,7 @@ boolean isSolid5x5x5(BlockPos center) {
                     || b instanceof FluidBlock
                     || b == Blocks.LAVA || b == Blocks.WATER || b == Blocks.MAGMA_BLOCK
                     || b instanceof TallPlantBlock || b instanceof ShortPlantBlock
-                    || b instanceof FlowerBlock || b instanceof GrassBlock
+                    || b instanceof FlowerBlock
                     || b == Blocks.TORCH || b == Blocks.WALL_TORCH || b == Blocks.SNOW
                     || b == Blocks.GRAVEL || s.isReplaceable()) return false;
             }
@@ -137,7 +137,7 @@ BlockPos findPlacePosition(BlockPos center) {
         for (int dy = -1; dy <= 1; dy++) {
             for (int dz = -1; dz <= 1; dz++) {
                 BlockPos p = center.add(dx, dy, dz);
-                if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead))) return p;
+                if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead) || p.equals(lastPlaceFailPos))) return p;
             }
         }
     }
@@ -146,7 +146,7 @@ BlockPos findPlacePosition(BlockPos center) {
         for (int dy = -1; dy <= 1; dy++) {
             for (int dz = -1; dz <= 1; dz++) {
                 BlockPos p = playerFeet.add(dx, dy, dz);
-                if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead))) return p;
+                if (isPlaceableSlot(canPlaceAt(p), p.equals(playerFeet) || p.equals(playerHead) || p.equals(lastPlaceFailPos))) return p;
             }
         }
     }
@@ -229,27 +229,21 @@ public static String firstMissingStartupItem(boolean hasFortunePick, boolean has
     return null;
 }
 
-/** 选最佳挖掘工具：时运镐优先（挖矿石掉落），其次最高效率工具；没有返回 -1（用当前槽） */
+/** 选最佳挖掘工具：完全复用彗星 AutoTool 的评分（末影箱精准、矿石时运、木头斧头、石头镐） */
 int findBestToolSlot(BlockPos target) {
-    net.minecraft.block.BlockState bs = mc.world.getBlockState(target);
-    int fortuneSlot = -1;
-    int bestEffSlot = -1;
-    float bestEff = 1.0f;
+    BlockState state = mc.world.getBlockState(target);
+    int bestSlot = -1;
+    double bestScore = -1;
     for (int i = 0; i < 36; i++) {
-        ItemStack s = mc.player.getInventory().getStack(i);
-        if (s.isEmpty()) continue;
-        if (isPickaxe(s.getItem())) {
-            if (getFortuneLevel(s) > 0 && fortuneSlot == -1) {
-                fortuneSlot = i;
-            }
-        }
-        float speed = s.getMiningSpeedMultiplier(bs);
-        if (speed > bestEff) {
-            bestEff = speed;
-            bestEffSlot = i;
+        ItemStack stack = mc.player.getInventory().getStack(i);
+        if (stack.isEmpty()) continue;
+        double score = AutoTool.getScore(stack, state, true, true, AutoTool.EnchantPreference.Fortune, s -> true);
+        if (score > bestScore) {
+            bestScore = score;
+            bestSlot = i;
         }
     }
-    return fortuneSlot != -1 ? fortuneSlot : bestEffSlot;
+    return bestSlot;
 }
 
 // ================= V4.31 方案B：工具策略（锁时运 / 精准采集挖末影箱） =================

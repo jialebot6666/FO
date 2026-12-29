@@ -6,6 +6,7 @@ import com.fo.addon.utils.FacingLogic;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.InteractionUtils;
 import com.fo.addon.utils.CraftingSlotMath;
+import com.fo.addon.utils.AutoMiningCrafting;
 import com.fo.addon.utils.PickupNextLogic;
 import com.fo.addon.utils.PickupTimeoutLogic;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -42,6 +43,7 @@ import net.minecraft.item.BlockItem;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
+import net.minecraft.recipe.RecipeDisplayEntry;
 import net.minecraft.registry.RegistryKey;
 import net.minecraft.registry.RegistryKeys;
 import net.minecraft.screen.CraftingScreenHandler;
@@ -122,6 +124,52 @@ boolean mineBlockWithTool(BlockPos pos, int toolSlot) {
     return mc.world.getBlockState(pos).isAir();
 }
 
+/** 开始一次放置校验：等 10 tick 后确认世界里的方块是不是预期方块 */
+void beginPlacement(BlockPos target, java.util.function.Predicate<BlockState> expected, MiningState nextState) {
+    placedPos = target;
+    placeExpected = expected;
+    placeNextState = nextState;
+    placeVerifyTicks = 10;
+}
+
+/**
+ * 放置校验。
+ * @return true 表示本 tick 已处理（等待中或已成功/已关闭），调用方直接 return；
+ *         false 表示校验失败但还可以换位置重试，调用方继续往下找新位置。
+ */
+boolean handlePlacement() {
+    if (placeVerifyTicks <= 0) return false;
+    if (--placeVerifyTicks > 0) return true;
+
+    BlockState actual = placedPos == null ? null : mc.world.getBlockState(placedPos);
+    if (actual != null && placeExpected != null && placeExpected.test(actual)) {
+        placeVerifyTicks = 0;
+        placeFailCount = 0;
+        lastPlaceFailPos = null;
+        MiningState next = placeNextState;
+        placeExpected = null;
+        placeNextState = null;
+        waitTicks(next, 10);
+        return true;
+    }
+
+    // 没放上：记下这个格，换位置重试；连续 3 次失败直接关模块
+    BlockPos failed = placedPos;
+    placeVerifyTicks = 0;
+    placeExpected = null;
+    placeNextState = null;
+    placedPos = null;
+    lastPlaceFailPos = failed;
+    placeFailCount++;
+    if (placeFailCount >= 3) {
+        error("放置方块连续失败3次，关闭模块");
+        toggle();
+        return true;
+    }
+    info("方块没有放下，换位置重试");
+    return false;
+}
+
 /** 放置方块到 target（地面放置：点下方方块 UP 面）；放置旋转开关控制是否转头 */
 void placeBlockAt(BlockPos target, int invSlot) {
     // 交换到快捷栏
@@ -166,6 +214,9 @@ void openContainer(BlockPos pos) {
         PathManagers.get().moveTo(pos, false);
         return;
     }
+    // 7.4p1：两次右键至少隔 4 tick，避免高延迟下每 tick 发包把界面开了又关
+    if (tickCount - lastOpenTick < 4) return;
+    lastOpenTick = tickCount;
     int faceIdx = FacingLogic.bestFaceIndex(
         mc.player.getEyePos().x, mc.player.getEyePos().y, mc.player.getEyePos().z,
         pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
@@ -176,9 +227,9 @@ void openContainer(BlockPos pos) {
 // ================= 钻石合成（CraftingScreenHandler） =================
 
 /**
- * 钻石合成（移植 misaka x0035）：
- * 输出槽有钻石块 → 取出（5 tick 等待）→ 完成；
- * 钻石 ≥ 9 → 清空合成格 → 拖拽 9 钻石入 1-9 → 等待合成。
+ * 钻石合成（7.4p1 走配方书，7.4p2 未解锁提示）：
+ * 输出槽有钻石块 → 取出（5 tick 等待）→ 继续下一轮；
+ * 钻石 ≥ 9 → 请求服务端按配方书铺料 → 等结果；不到 9 个则结束本轮。
  */
 boolean craftDiamondBlock() {
     if (craftActionTicks > 0) {
@@ -190,64 +241,73 @@ boolean craftDiamondBlock() {
     CraftingScreenHandler h = (CraftingScreenHandler) mc.player.currentScreenHandler;
     ItemStack out = h.getSlot(0).getStack();
 
-    // 输出槽有钻石块 → 取出到背包，等 5 tick 完成
+    // 输出槽有钻石块 → 取出到背包，等 5 tick 后继续下一轮
     if (!out.isEmpty() && out.getItem() == Items.DIAMOND_BLOCK) {
-        // V4.39 容量兜底（misaka 语义）：背包满时丢一组钻石腾出空间，保证产物能取走
-        if (!hasEmptyInventorySlot()) {
+        if (!canAcceptCrafted()) {
             int dropDiamondSlot = findLargestDiamondSlot(h);
             if (dropDiamondSlot != -1) {
+                int dropped = h.getSlot(dropDiamondSlot).getStack().getCount();
                 mc.interactionManager.clickSlot(h.syncId, dropDiamondSlot, 0, SlotActionType.PICKUP, mc.player);
                 mc.interactionManager.clickSlot(h.syncId, -999, 0, SlotActionType.PICKUP, mc.player);
-                info("背包已满，丢弃一组钻石以腾出空间");
-            } else {
-                // V4.53 对齐 misaka x0035：背包满且背包里没有钻石可丢 → "先存储物品"，
-                // 返回 true 由 crafting() 关界面回存储链（放弃输出槽产物防卡合成台，与 misaka 一致）
-                info("背包已满且没有可丢弃的钻石，先存储现有物品");
-                tookOutBlock = false;
-                return true;
+                miningStatsData.noteDrop(dropped);
+                craftActionTicks = 5;
+                info("背包已满，丢弃一组钻石腾出空间");
+                return false;
             }
+            info("背包已满且没有钻石可丢，先存储现有物品");
+            tookOutBlock = false;
+            return true;
         }
         mc.interactionManager.clickSlot(h.syncId, 0, 0, SlotActionType.QUICK_MOVE, mc.player);
         tookOutBlock = true;
+        craftAttempts = 0;
         craftActionTicks = 5;
         debug("取出钻石块");
         return false;
     }
 
-    // 取出等待结束（输出槽已空且上次取出动作完成）→ 本次合成完成
-    if (craftActionTicks == 0 && out.isEmpty() && tookOutBlock) {
+    // 上一块取出后的等待结束，继续看还能不能合下一块
+    if (tookOutBlock && out.isEmpty()) {
+        miningStatsData.addBlock();
         tookOutBlock = false;
-        return true;
+        return false;
     }
 
-    // 统计钻石（背包 + 合成格）
+    // 钻石不足 9 个 → 本轮合成结束，关台去存储
     if (diamondCount(h) < 9) {
-        // V4.47 bug3：对齐 misaka——钻石不足 9 个视为"本轮合成结束"返回 true，关工作台进存储链，
-        // 防止永远卡在合成台退不出（原逻辑 return false 导致 CRAFTING 状态永不切换）
-        debug("钻石不足9个，无法合成，先存储现有钻石块");
+        debug("钻石不足9个，无法继续合成，先存储现有钻石块");
         tookOutBlock = false;
         return true;
     }
 
-    // 找最大钻石堆槽（背包）
-    int diamondSlot = findLargestDiamondSlot(h);
-    if (diamondSlot == -1) return false;
-
-    // 清空合成格中的非钻石物品
-    clearCraftingGrid(h);
-    craftActionTicks = craftWaitDelay.get();
-
-    // 拖拽分配 9 钻石到合成格 1-9
-    mc.interactionManager.clickSlot(h.syncId, diamondSlot, 0, SlotActionType.PICKUP, mc.player);
-    mc.interactionManager.clickSlot(h.syncId, -999, 0, SlotActionType.QUICK_CRAFT, mc.player);
-    for (int i = 1; i <= 9; i++) {
-        mc.interactionManager.clickSlot(h.syncId, i, 1, SlotActionType.QUICK_CRAFT, mc.player);
+    // 走配方书：服务端按配方把材料铺进合成格
+    RecipeDisplayEntry recipe = AutoMiningCrafting.findRecipe(Items.DIAMOND_BLOCK);
+    if (recipe == null) {
+        // 7.4p2：配方书里没有钻石块 → 提示用户手动合一次解锁，并关闭模块
+        tookOutBlock = false;
+        toggle();
+        info("您当前未解锁钻石块配方书，请手动合成一次钻石块以便解锁配方书才能自动合成。");
+        return false;
     }
-    mc.interactionManager.clickSlot(h.syncId, -999, 2, SlotActionType.QUICK_CRAFT, mc.player);
-    // 光标剩余钻石放回（拿起后原槽已空，必能找到空槽）
-    returnCursorStack(h);
-    tookOutBlock = false;
-    info("合成格已填满，等待合成结果...");
+    if (++craftAttempts > 5) {
+        info("合成连续5次没有结果，先存储现有物品");
+        craftAttempts = 0;
+        tookOutBlock = false;
+        return true;
+    }
+    AutoMiningCrafting.placeRecipe(h, recipe, true);
+    craftActionTicks = Math.max(5, craftWaitDelay.get());
+    debug("配方书铺料，等待合成结果...");
+    return false;
+}
+
+/** 背包能否接住一块钻石块：有空位，或已有未满的钻石块堆 */
+boolean canAcceptCrafted() {
+    for (int i = 0; i < 36; i++) {
+        ItemStack s = mc.player.getInventory().getStack(i);
+        if (s.isEmpty()) return true;
+        if (s.getItem() == Items.DIAMOND_BLOCK && s.getCount() < s.getMaxCount()) return true;
+    }
     return false;
 }
 
@@ -267,18 +327,29 @@ int diamondCount(CraftingScreenHandler h) {
     return count;
 }
 
-/** 找背包中钻石数量最多的槽位 → 返回合成台界面屏幕槽（换算见 CraftingSlotMath，对齐 misaka x0005） */
+/** 找钻石数量最多的槽位（优先背包，其次合成格 1-9）→ 返回合成台界面屏幕槽 */
 int findLargestDiamondSlot(CraftingScreenHandler h) {
     int best = -1;
     int bestCount = 0;
+    boolean inGrid = false;
     for (int i = 0; i < 36; i++) {
         ItemStack s = mc.player.getInventory().getStack(i);
         if (s.getItem() == Items.DIAMOND && s.getCount() > bestCount) {
             bestCount = s.getCount();
             best = i;
+            inGrid = false;
         }
     }
-    return best == -1 ? -1 : CraftingSlotMath.inventoryIndexToCraftingScreenSlot(best);
+    for (int i = 1; i <= 9; i++) {
+        ItemStack s = h.getSlot(i).getStack();
+        if (s.getItem() == Items.DIAMOND && s.getCount() > bestCount) {
+            bestCount = s.getCount();
+            best = i;
+            inGrid = true;
+        }
+    }
+    if (best == -1) return -1;
+    return inGrid ? best : CraftingSlotMath.inventoryIndexToCraftingScreenSlot(best);
 }
 
 /** 清空合成格中的非钻石物品（QUICK_MOVE 移回背包） */

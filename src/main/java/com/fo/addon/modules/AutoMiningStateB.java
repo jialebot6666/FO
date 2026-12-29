@@ -203,6 +203,9 @@ void miningEnderChest() {
 
 /** PLACING_ENDER_CHEST：找位置放末影箱 → STORING_IN_ENDER_CHEST */
 void placingEnderChest() {
+    // 7.4p1：先处理上一 tick 的放置校验
+    if (handlePlacement()) return;
+
     if (safeSpot == null) {
         storingToEnder = false;
         state = MiningState.FINDING_SAFE_SPOT;
@@ -227,9 +230,8 @@ void placingEnderChest() {
     placeRetryTicks = 0;
     placeTarget = target;
     placeBlockAt(target, slot);
-    placedPos = target;
+    beginPlacement(target, st -> st.isOf(Blocks.ENDER_CHEST), MiningState.STORING_IN_ENDER_CHEST);
     debug("已到位，放置末影箱到: " + target.toShortString());
-    waitTicks(MiningState.STORING_IN_ENDER_CHEST, 10);
 }
 
 /** 进入拾取：记录目标类型、设 200 tick 超时倒计时、记录背包目标物品基数（计数+1即拾取完成，对齐 misaka x0016） */
