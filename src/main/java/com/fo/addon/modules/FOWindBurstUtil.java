@@ -4,7 +4,6 @@ import com.fo.addon.AddonTemplate;
 import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.WindBurstMergeLogic;
-import com.fo.addon.utils.WindBurstMergeLogic.Pull;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -133,14 +132,6 @@ int[] findInventoryBookSlots(int level) {
     return null;
 }
 
-int findInventoryLeftoverBook() {
-    for (int i = 0; i < 36; i++) {
-        int level = pureWindBurstLevel(mc.player.getInventory().getStack(i));
-        if (level == 1 || level == 2) return i;
-    }
-    return -1;
-}
-
 int freeSlots() {
     int empty = 0;
     for (int i = 0; i < 36; i++) {
@@ -221,7 +212,7 @@ boolean isStorageOpen() {
 
 boolean stateExpectsGui() {
     return switch (state) {
-        case INPUT_OPEN, INPUT_TAKE, OUTPUT_OPEN, OUTPUT_PUT, RETURN_OPEN, RETURN_PUT,
+        case INPUT_OPEN, INPUT_TAKE, OUTPUT_OPEN, OUTPUT_PUT,
              ANVIL_OPEN, ANVIL_PUT, ANVIL_CHECK, ANVIL_TAKEN, ANVIL_RECALL -> true;
         default -> false;
     };

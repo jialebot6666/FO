@@ -4,7 +4,6 @@ import com.fo.addon.AddonTemplate;
 import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.WindBurstMergeLogic;
-import com.fo.addon.utils.WindBurstMergeLogic.Pull;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -57,9 +56,11 @@ import java.util.List;
  * </ul>
  *
  * <p><b>流程</b>：扫描平台 → 背包有风爆 III 就送输出箱；有成对的 I/II 就上铁砧合；
- * 凑不成对就开输入箱按「优先补 II、再补 I、一次最多补 2 本」拿书；
+ * 凑不成对就开输入箱，把箱里所有纯风爆书（I / II / III）全拿进背包、把潜影盒清空
+ * （空盒后喷盒机会喷出装满风爆 I 的新潜影盒，模块会接着开新盒）；
  * 铁砧等级不够就去补经验（自动开彗星端杀戮光环刷经验塔）；
- * 背包剩下凑不成对的余书会塞回输入箱，最后没有可合的自动关闭（可在设置里关掉，改成每 5 秒回看输入箱）。
+ * 凑不成对的余书留在身上、不再塞回输入箱，等喷盒机喷新盒；输入箱清空后也没新盒、背包又凑不成对就自动关闭
+ * （可在设置里关掉，改成每 5 秒回看输入箱）。
  *
  * <p><b>铁砧花费预检</b>：开铁砧界面之前先用一个影子 {@link AnvilScreenHandler} 算好这次要花几级，
  * 等级不够就直接先去补经验，不把书放进铁砧（原版关掉铁砧界面时，槽里的书会掉在地上）。
@@ -92,8 +93,8 @@ public void onActivate() {
     reachWarnTicks = 0;
     reachWarned = false;
     inputCheckedEmpty = false;
+    emptyRetried = false;
     pullSlots.clear();
-    pullLevel = 0;
     pullIndex = 0;
     pendingSlot = -1;
     pendingTicks = 0;
@@ -166,9 +167,6 @@ void onTick(TickEvent.Post event) {
         case OUTPUT_GO -> tickOutputGo();
         case OUTPUT_OPEN -> tickOutputOpen();
         case OUTPUT_PUT -> tickOutputPut();
-        case RETURN_GO -> tickReturnGo();
-        case RETURN_OPEN -> tickReturnOpen();
-        case RETURN_PUT -> tickReturnPut();
         case XP_KILL -> tickXpKill();
         case WAIT -> tickWait();
         case DONE -> {

@@ -4,7 +4,6 @@ import com.fo.addon.AddonTemplate;
 import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.WindBurstMergeLogic;
-import com.fo.addon.utils.WindBurstMergeLogic.Pull;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -58,6 +57,8 @@ static final int ANVIL_RANGE_H = 5;
 static final int ANVIL_RANGE_V = 3;
 /** 没有可合的书、且不自动关闭时，隔多久回看一次输入箱。 */
 static final int WAIT_TICKS = 100;
+/** 输入箱清空后等喷盒机喷出新潜影盒的时间。 */
+static final int EMPTY_RETRY_TICKS = 20 * 2;
 /** 开容器界面最多等几刻。 */
 static final int OPEN_TIMEOUT = 40;
 /** 开容器界面失败最多重试几次。 */
@@ -101,7 +102,7 @@ Setting<Boolean> autoReplaceAnvil = sgGeneral.add(new BoolSetting.Builder()
 
 Setting<Boolean> stopWhenEmpty = sgGeneral.add(new BoolSetting.Builder()
     .name("无书可合时自动关闭")
-    .description("输入箱和背包都没有能凑对的风爆书时自动关闭；关掉则每 5 秒回看一次输入箱。")
+    .description("输入箱清空后也没等来新的一箱、背包又凑不成对时自动关闭；关掉则每 5 秒回看一次输入箱。")
     .defaultValue(true)
     .build());
 
@@ -123,9 +124,6 @@ enum State {
     OUTPUT_GO,
     OUTPUT_OPEN,
     OUTPUT_PUT,
-    RETURN_GO,
-    RETURN_OPEN,
-    RETURN_PUT,
     XP_KILL,
     WAIT,
     DONE
@@ -152,8 +150,8 @@ boolean reachWarned;
 
 // 输入箱
 boolean inputCheckedEmpty;
+boolean emptyRetried;
 List<Integer> pullSlots = new ArrayList<>();
-int pullLevel;
 int pullIndex;
 int pendingSlot = -1;
 int pendingTicks;

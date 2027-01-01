@@ -4,7 +4,6 @@ import com.fo.addon.AddonTemplate;
 import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.WindBurstMergeLogic;
-import com.fo.addon.utils.WindBurstMergeLogic.Pull;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;

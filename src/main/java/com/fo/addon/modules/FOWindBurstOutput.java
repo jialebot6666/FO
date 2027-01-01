@@ -4,7 +4,6 @@ import com.fo.addon.AddonTemplate;
 import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.WindBurstMergeLogic;
-import com.fo.addon.utils.WindBurstMergeLogic.Pull;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -103,67 +102,6 @@ void tickOutputPut() {
     if (idx < 0) {
         closeScreen();
         state = State.PLAN;
-        return;
-    }
-    quickMove(playerSlotId(handler, idx));
-    pendingSlot = idx;
-    pendingTicks = 0;
-    actionWait = 2;
-}
-
-// ==================== 输入箱：余书放回 ====================
-
-void tickReturnGo() {
-    if (!isContainerBlock(inputPos)) {
-        state = State.SCAN;
-        return;
-    }
-    if (!requireReach(inputPos, "输入箱")) return;
-    openBlock(inputPos);
-    state = State.RETURN_OPEN;
-    waitTicks = 0;
-    openRetries = 0;
-    pendingSlot = -1;
-    pendingTicks = 0;
-}
-
-void tickReturnOpen() {
-    if (isStorageOpen()) {
-        state = State.RETURN_PUT;
-        return;
-    }
-    if (++waitTicks > OPEN_TIMEOUT) {
-        if (++openRetries > OPEN_RETRIES) {
-            fail("打不开输入箱（可能被挡住了）");
-            return;
-        }
-        openBlock(inputPos);
-        waitTicks = 0;
-    }
-}
-
-void tickReturnPut() {
-    ScreenHandler handler = handler();
-    if (!isStorageOpen() || handler == null) {
-        handleNoWork();
-        return;
-    }
-    if (pendingSlot >= 0) {
-        int lv = pureWindBurstLevel(mc.player.getInventory().getStack(pendingSlot));
-        if (lv == 1 || lv == 2) {
-            if (++pendingTicks > SYNC_TIMEOUT) {
-                closeScreen();
-                fail("余书放不回输入箱（可能满了）");
-                return;
-            }
-            return;
-        }
-        pendingSlot = -1;
-    }
-    int idx = findInventoryLeftoverBook();
-    if (idx < 0) {
-        closeScreen();
-        handleNoWork();
         return;
     }
     quickMove(playerSlotId(handler, idx));

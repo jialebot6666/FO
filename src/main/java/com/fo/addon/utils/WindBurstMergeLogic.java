@@ -15,8 +15,6 @@ import java.util.List;
 public final class WindBurstMergeLogic {
     /** 风爆满级（风爆 III）。 */
     public static final int MAX_LEVEL = 3;
-    /** 从输入箱一次最多补几本书（够凑一对就行）。 */
-    public static final int MAX_PULL = 2;
 
     private WindBurstMergeLogic() {
     }
@@ -47,37 +45,22 @@ public final class WindBurstMergeLogic {
         return 0;
     }
 
-    /** 从输入箱补书的一次计划：补哪一级、补几本。 */
-    public record Pull(int level, int count) {
-        public static final Pull NONE = new Pull(0, 0);
-
-        public boolean has() {
-            return level > 0 && count > 0;
-        }
-    }
-
     /**
-     * 背包里凑不出一对时，决定从输入箱补哪一级、补几本。
+     * 输入箱里这次要拿的槽位：箱里的纯风爆书（I / II / III 都算）按槽位顺序<b>全部拿走</b>，把盒子清空
+     * （空盒后喷盒机会喷出装满风爆 I 的新潜影盒）。背包空位不够时只拿能装下的前 room 本，
+     * 合完腾出空格后再回来接着拿。
      *
-     * <p>顺序：① 背包有 1 本 II → 先补 1 本 II 凑一对；② 背包没有 II 但箱里够 2 本 II → 直接补 2 本 II；
-     * ③ 背包有 1 本 I → 补 1 本 I；④ 背包没有 I/II 或只剩 1 本 II 时，箱里够 2 本 I → 补 2 本 I
-     * （合出 II 去配已有的 II）。都不满足就返回 {@link Pull#NONE}。
-     *
-     * @param inv 背包里的计数（下标 1..3）
-     * @param box 输入箱里的计数（下标 1..3，只看 1 和 2）
+     * @param slotLevels 输入箱每个槽位的纯风爆等级（不是书为 0）
+     * @param room       背包还能放几本书（空格数）
      */
-    public static Pull planPull(int[] inv, int[] box) {
-        if (inv == null || box == null) return Pull.NONE;
-        if (pairToMerge(inv) != 0) return Pull.NONE;
-        int have1 = count(inv, 1);
-        int have2 = count(inv, 2);
-        int box1 = count(box, 1);
-        int box2 = count(box, 2);
-        if (have2 == 1 && box2 >= 1) return new Pull(2, 1);
-        if (have2 == 0 && box2 >= MAX_PULL) return new Pull(2, MAX_PULL);
-        if (have1 == 1 && box1 >= 1) return new Pull(1, 1);
-        if (have1 == 0 && box1 >= MAX_PULL) return new Pull(1, MAX_PULL);
-        return Pull.NONE;
+    public static List<Integer> pickAllBooks(int[] slotLevels, int room) {
+        List<Integer> out = new ArrayList<>();
+        if (slotLevels == null || room <= 0) return out;
+        for (int i = 0; i < slotLevels.length && out.size() < room; i++) {
+            int level = slotLevels[i];
+            if (level >= 1 && level <= MAX_LEVEL) out.add(i);
+        }
+        return out;
     }
 
     /** 统计每个等级有几本书（下标 1..3；其它值忽略）。 */

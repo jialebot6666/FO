@@ -4,7 +4,6 @@ import com.fo.addon.AddonTemplate;
 import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.WindBurstMergeLogic;
-import com.fo.addon.utils.WindBurstMergeLogic.Pull;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -79,7 +78,7 @@ void tickInputOpen() {
     }
 }
 
-/** 打开输入箱后：统计箱内的纯风爆书，决定这次拿哪些槽位（全部 III，或按 planPull 补 I/II）。 */
+/** 打开输入箱后：箱里所有纯风爆书（I / II / III）全拿进背包，把潜影盒清空（空盒后喷盒机会喷出装满风爆 I 的新潜影盒）。 */
 void snapshotInput() {
     ScreenHandler handler = handler();
     if (handler == null) {
@@ -92,45 +91,40 @@ void snapshotInput() {
         levels[i] = pureWindBurstLevel(handler.getSlot(i).getStack());
     }
     int[] box = WindBurstMergeLogic.countLevels(levels);
-    int[] inv = countInventoryBooks();
+    int total = box[1] + box[2] + box[3];
     pullSlots.clear();
     pullIndex = 0;
     pendingSlot = -1;
     pendingTicks = 0;
-    int room = freeSlots();
 
-    if (box[3] > 0) {
-        if (room <= 0) {
-            closeScreen();
-            fail("背包没有空位，放不下风爆 III 附魔书");
-            return;
-        }
-        pullLevel = 3;
-        pullSlots.addAll(WindBurstMergeLogic.pickSlots(levels, 3, Math.min(box[3], room)));
-    } else {
-        Pull pull = WindBurstMergeLogic.planPull(inv, box);
-        if (!pull.has()) {
-            inputCheckedEmpty = true;
-            closeScreen();
+    if (total == 0) {
+        // 盒子已经空了：先等一小会儿，看喷盒机有没有喷出装满风爆 I 的新潜影盒
+        closeScreen();
+        inputCheckedEmpty = true;
+        if (!emptyRetried) {
+            emptyRetried = true;
+            waitTicks = EMPTY_RETRY_TICKS;
+            state = State.WAIT;
+        } else {
             state = State.PLAN;
-            return;
         }
-        if (room < pull.count()) {
-            closeScreen();
-            fail("背包空格不够，至少腾出 %d 个空格再开", pull.count());
-            return;
-        }
-        pullLevel = pull.level();
-        pullSlots.addAll(WindBurstMergeLogic.pickSlots(levels, pullLevel, pull.count()));
+        return;
     }
-
-    inputCheckedEmpty = false;
+    int room = freeSlots();
+    if (room <= 0) {
+        closeScreen();
+        fail("背包没有空位，清空不了输入箱");
+        return;
+    }
+    pullSlots.addAll(WindBurstMergeLogic.pickAllBooks(levels, room));
     if (pullSlots.isEmpty()) {
         inputCheckedEmpty = true;
         closeScreen();
         state = State.PLAN;
         return;
     }
+    inputCheckedEmpty = false;
+    emptyRetried = false;
     state = State.INPUT_TAKE;
 }
 
@@ -142,7 +136,7 @@ void tickInputTake() {
     }
     if (pendingSlot >= 0) {
         ItemStack still = handler.getSlot(pendingSlot).getStack();
-        if (!still.isEmpty() && pureWindBurstLevel(still) == pullLevel) {
+        if (!still.isEmpty()) {
             if (++pendingTicks > SYNC_TIMEOUT) {
                 closeScreen();
                 fail("背包没空位，输入箱里的书取不出来");
@@ -159,7 +153,7 @@ void tickInputTake() {
     }
     int slot = pullSlots.get(pullIndex++);
     if (slot < 0 || slot >= handler.slots.size()) return;
-    if (pureWindBurstLevel(handler.getSlot(slot).getStack()) != pullLevel) return;
+    if (pureWindBurstLevel(handler.getSlot(slot).getStack()) <= 0) return;
     quickMove(slot);
     pendingSlot = slot;
     pendingTicks = 0;

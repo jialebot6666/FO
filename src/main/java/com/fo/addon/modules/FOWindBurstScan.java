@@ -4,7 +4,6 @@ import com.fo.addon.AddonTemplate;
 import com.fo.addon.utils.BlockClicker;
 import com.fo.addon.utils.FoStopKey;
 import com.fo.addon.utils.WindBurstMergeLogic;
-import com.fo.addon.utils.WindBurstMergeLogic.Pull;
 import it.unimi.dsi.fastutil.objects.Object2IntMap;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -198,10 +197,7 @@ void tickPlan() {
         state = State.INPUT_GO;
         return;
     }
-    if (inv[1] + inv[2] > 0) {
-        state = State.RETURN_GO;
-        return;
-    }
+    // 余书不再塞回输入箱：盒子要一直保持清空，喷盒机才会喷出下一箱风爆 I
     handleNoWork();
 }
 

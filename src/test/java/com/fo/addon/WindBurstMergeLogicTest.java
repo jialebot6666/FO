@@ -1,14 +1,12 @@
 package com.fo.addon;
 
 import com.fo.addon.utils.WindBurstMergeLogic;
-import com.fo.addon.utils.WindBurstMergeLogic.Pull;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 风爆附魔书合成纯逻辑（{@link WindBurstMergeLogic}）的单元测试。 */
@@ -51,63 +49,39 @@ class WindBurstMergeLogicTest {
         assertEquals(0, WindBurstMergeLogic.pairToMerge(null));
     }
 
-    // ---------- planPull ----------
+    // ---------- pickAllBooks ----------
 
     @Test
-    void 空背包时从箱里补两本一级() {
-        Pull pull = WindBurstMergeLogic.planPull(new int[4], new int[]{0, 3, 0, 0});
-        assertTrue(pull.has());
-        assertEquals(1, pull.level());
-        assertEquals(2, pull.count());
+    void 箱里不足四本一级也要全部拿走清空盒子() {
+        // 3 本一级（不足 4 本、凑不成两对）、2 本一样拿完
+        assertEquals(List.of(0, 1, 2), WindBurstMergeLogic.pickAllBooks(new int[]{1, 1, 1}, 10));
+        assertEquals(List.of(0, 1), WindBurstMergeLogic.pickAllBooks(new int[]{1, 1}, 10));
+        assertEquals(List.of(0), WindBurstMergeLogic.pickAllBooks(new int[]{1}, 10));
     }
 
     @Test
-    void 背包有一本二级时优先补一本二级() {
-        Pull pull = WindBurstMergeLogic.planPull(new int[]{0, 0, 1, 0}, new int[]{0, 2, 1, 0});
-        assertTrue(pull.has());
-        assertEquals(2, pull.level());
-        assertEquals(1, pull.count());
+    void 箱里一二三级风爆书混着也全部拿走() {
+        int[] slots = {1, 0, 2, 1, 3, 1, 0, 2};
+        // 所有非 0 的槽位（含风爆 III）全拿，按槽位顺序
+        assertEquals(List.of(0, 2, 3, 4, 5, 7), WindBurstMergeLogic.pickAllBooks(slots, 27));
     }
 
     @Test
-    void 箱里没有二级时背包的一本一级补成一对() {
-        Pull pull = WindBurstMergeLogic.planPull(new int[]{0, 1, 0, 0}, new int[]{0, 1, 0, 0});
-        assertEquals(1, pull.level());
-        assertEquals(1, pull.count());
+    void 背包空位不够时只拿装得下的前几本() {
+        int[] slots = {1, 0, 2, 1, 3};
+        assertEquals(List.of(0, 2), WindBurstMergeLogic.pickAllBooks(slots, 2));
+        assertEquals(List.of(0, 2, 3, 4), WindBurstMergeLogic.pickAllBooks(slots, 99));
     }
 
     @Test
-    void 背包只有一本二级但箱里够两本一级时补两本一级凑第二本二级() {
-        Pull pull = WindBurstMergeLogic.planPull(new int[]{0, 0, 1, 0}, new int[]{0, 2, 0, 0});
-        assertEquals(1, pull.level());
-        assertEquals(2, pull.count());
-    }
-
-    @Test
-    void 背包没有书但箱里够两本二级时直接补两本二级() {
-        Pull pull = WindBurstMergeLogic.planPull(new int[4], new int[]{0, 1, 2, 0});
-        assertEquals(2, pull.level());
-        assertEquals(2, pull.count());
-    }
-
-    @Test
-    void 背包已有能合的一对时不再补书() {
-        Pull pull = WindBurstMergeLogic.planPull(new int[]{0, 2, 0, 0}, new int[]{0, 2, 0, 0});
-        assertFalse(pull.has());
-    }
-
-    @Test
-    void 箱里的书凑不成对时返回空计划() {
-        assertFalse(WindBurstMergeLogic.planPull(new int[4], new int[]{0, 1, 0, 0}).has());
-        assertFalse(WindBurstMergeLogic.planPull(new int[4], new int[]{0, 0, 1, 0}).has());
-        // 有 1 本 II 且有 3 本 I：补两本 I 合出第二本 II → 可成对，应返回 Pull(1,2)
-        Pull pull = WindBurstMergeLogic.planPull(new int[]{0, 0, 1, 0}, new int[]{0, 3, 0, 0});
-        assertEquals(1, pull.level());
-        assertEquals(2, pull.count());
-        // 箱子里只有一本 II + 一本 I 时凑不出任何一对
-        assertFalse(WindBurstMergeLogic.planPull(new int[4], new int[]{0, 1, 1, 0}).has());
-        assertFalse(WindBurstMergeLogic.planPull(null, new int[4]).has());
-        assertFalse(WindBurstMergeLogic.planPull(new int[4], null).has());
+    void 非法等级忽略_空箱空位不足返回空() {
+        int[] slots = {1, 4, -1, 0, 2};
+        assertEquals(List.of(0, 4), WindBurstMergeLogic.pickAllBooks(slots, 10));
+        assertTrue(WindBurstMergeLogic.pickAllBooks(slots, 0).isEmpty());
+        assertTrue(WindBurstMergeLogic.pickAllBooks(slots, -1).isEmpty());
+        assertTrue(WindBurstMergeLogic.pickAllBooks(new int[]{0, 0, 0}, 10).isEmpty());
+        assertTrue(WindBurstMergeLogic.pickAllBooks(new int[0], 10).isEmpty());
+        assertTrue(WindBurstMergeLogic.pickAllBooks(null, 10).isEmpty());
     }
 
     // ---------- countLevels / pickSlots ----------
