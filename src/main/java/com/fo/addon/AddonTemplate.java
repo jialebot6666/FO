@@ -351,6 +351,7 @@ public class AddonTemplate extends MeteorAddon {
         Modules.get().add(new com.fo.addon.modules.FOAutoRepair());
         Modules.get().add(new com.fo.addon.modules.FONetherrackCollector());
         Modules.get().add(new com.fo.addon.modules.FODickHighway());
+        Modules.get().add(new com.fo.addon.modules.FOAutoPlaceMap());
     }
 
     @Override
