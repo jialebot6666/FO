@@ -23,6 +23,7 @@ import com.fo.addon.vault.TrialChamberFieldScan;
 import com.fo.addon.vault.TrialChamberStore;
 import com.fo.addon.vault.TrialChamberVaultPredictor;
 import com.fo.addon.vault.VaultCorridorCheckpointStore;
+import com.fo.addon.vault.VaultCorridorMidStartLogic;
 import com.fo.addon.vault.VaultConnectionEvidence;
 import com.fo.addon.vault.VaultCorridorStore;
 import com.fo.addon.vault.VaultGuardLogic;
@@ -267,15 +268,30 @@ void handleSettings() {
     if (start.get()) {
         start.set(false);
         if (stage == Stage.READY && renderReady && !startedOnce) {
-            if (planAnchor == null
-                || mc.player.getBlockPos().getSquaredDistance(planAnchor) > 32.0 * 32.0) {
-                if (debugMode.get()) {
-                    debugInfo("请回到 1 号试炼之地起点 (%d,%d,%d) 附近再点「开始」。",
-                        planAnchor == null ? 0 : planAnchor.getX(),
-                        planAnchor == null ? 0 : planAnchor.getY(),
-                        planAnchor == null ? 0 : planAnchor.getZ());
+            BlockPos startAnchor = planAnchor;
+            boolean midStart = midStartActive;
+            if (midStart) {
+                int[] midStand = VaultCorridorMidStartLogic.standOf(plannedRoutes, midStartStep, midStartFace);
+                if (midStand == null) {
+                    midStartActive = false;
+                    midStartStep = -1;
+                    midStartFace = -1;
+                    midStart = false;
                 } else {
-                    notify("请回到 1 号试炼之地起点附近再点「开始」。");
+                    startAnchor = new BlockPos(midStand[0], midStand[1], midStand[2]);
+                }
+            }
+            if (startAnchor == null
+                || mc.player.getBlockPos().getSquaredDistance(startAnchor) > 32.0 * 32.0) {
+                if (debugMode.get()) {
+                    debugInfo(midStart ? "请回到中途启动点 (%d,%d,%d) 附近再点「开始」。"
+                            : "请回到 1 号试炼之地起点 (%d,%d,%d) 附近再点「开始」。",
+                        startAnchor == null ? 0 : startAnchor.getX(),
+                        startAnchor == null ? 0 : startAnchor.getY(),
+                        startAnchor == null ? 0 : startAnchor.getZ());
+                } else {
+                    notify(midStart ? "请回到中途启动点附近再点「开始」。"
+                        : "请回到 1 号试炼之地起点附近再点「开始」。");
                 }
             } else if (!planFrozen) {
                 notify("当前图纸还有段没规划成功，检查预演后再点「开始」。");
@@ -338,6 +354,64 @@ void handleSettings() {
         rebuildManualPlan();
         notify("已清空 %d 条已连记录%s，已重新预演。", removed, saved ? "" : "（保存失败，本次有效）");
     }
+}
+
+// ==================== 中途任意点启动（8.10p3） ====================
+
+/** 站在预演路线附近记录中途启动点：自动对齐到最近路线面，只从该面往前挖。 */
+void recordMidStart() {
+    if (midStartActive) {
+        notify("已设置中途启动点；想换点请先点「取消中途启动点」再重新记录。");
+        return;
+    }
+    if (!renderReady || !planFrozen || plannedRoutes.isEmpty()) {
+        notify("还没有冻结图纸：先记录试炼之地等预演完成，再记录中途启动点。");
+        return;
+    }
+    if (startedOnce) {
+        notify("已经出发过了，不能再设置中途启动点。");
+        return;
+    }
+    if (mc.player == null) {
+        notify("玩家不可用，无法记录中途启动点。");
+        return;
+    }
+    BlockPos p = mc.player.getBlockPos();
+    VaultCorridorMidStartLogic.Snap snap = VaultCorridorMidStartLogic.snap(
+        plannedRoutes, p.getX(), p.getY(), p.getZ(), 16);
+    if (snap == null) {
+        notify("附近 16 格内没有找到预演路线面；请走到路线附近再点记录。");
+        return;
+    }
+    midStartActive = true;
+    midStartStep = snap.step();
+    midStartFace = snap.face();
+    saveCheckpoint(true);
+    int stepCount = plannedRoutes.size();
+    int faceCount = plannedRoutes.get(midStartStep).faces().size();
+    if (debugMode.get()) {
+        int[] stand = VaultCorridorMidStartLogic.standOf(plannedRoutes, midStartStep, midStartFace);
+        debugInfo("已记录中途启动点：第 %d/%d 段第 %d/%d 面（站位 %d,%d,%d），前面 %d 面不挖，只向前挖（约 %d%%）。",
+            midStartStep + 1, stepCount, midStartFace + 1, faceCount,
+            stand == null ? 0 : stand[0], stand == null ? 0 : stand[1], stand == null ? 0 : stand[2],
+            snap.facesBefore(), snap.percentBefore());
+    } else {
+        notify("已记录中途启动点：第 %d/%d 段第 %d/%d 面，前面 %d 面不挖，只向前挖。",
+            midStartStep + 1, stepCount, midStartFace + 1, faceCount, snap.facesBefore());
+    }
+}
+
+/** 取消中途启动点，回到正常从图纸起点开始。 */
+void clearMidStart() {
+    if (!midStartActive) {
+        notify("当前没有设置中途启动点。");
+        return;
+    }
+    midStartActive = false;
+    midStartStep = -1;
+    midStartFace = -1;
+    saveCheckpoint(true);
+    notify("已取消中途启动点。");
 }
 
 /** 给手动暂停的详细原因（仅调试模式显示）带上当前工作面/走位坐标，正常模式由 briefReason 去掉坐标。 */
@@ -483,6 +557,39 @@ void renderPreview(Render3DEvent event) {
         renderPreviewTunnels(event);
         renderManualAnchors(event);
     }
+    renderMidStartMarker(event);
+}
+
+/** 中途启动点高亮：黄框标出选中路线面与它的施工站位格子。 */
+void renderMidStartMarker(Render3DEvent event) {
+    if (!midStartActive || !VaultCorridorMidStartLogic.validFace(plannedRoutes, midStartStep, midStartFace)) {
+        return;
+    }
+    CorridorGeometry.Face f = plannedRoutes.get(midStartStep).faces().get(midStartFace);
+    int[] cols = f.columns();
+    int lo = cols[0];
+    int hi = cols[cols.length - 1];
+    double x1;
+    double x2;
+    double z1;
+    double z2;
+    if (f.axis() == CorridorGeometry.Axis.X) {
+        x1 = f.plane();
+        x2 = f.plane() + 1;
+        z1 = lo;
+        z2 = hi + 1;
+    } else {
+        z1 = f.plane();
+        z2 = f.plane() + 1;
+        x1 = lo;
+        x2 = hi + 1;
+    }
+    SettingColor color = new SettingColor(255, 235, 59, 255);
+    event.renderer.box(x1, f.footY(), z1, x2, f.footY() + f.height(), z2,
+        color, color, ShapeMode.Lines, 0);
+    int[] stand = CorridorGeometry.standPos(f);
+    event.renderer.box(stand[0], stand[1], stand[2], stand[0] + 1, stand[1] + 1, stand[2] + 1,
+        color, color, ShapeMode.Lines, 0);
 }
 
 /** 手动点标记：出发点绿色框、接入点琥珀色框，标在脚下那格地板方块上（原地不挖）。 */

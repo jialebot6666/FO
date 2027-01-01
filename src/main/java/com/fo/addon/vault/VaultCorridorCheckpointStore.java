@@ -36,13 +36,27 @@ public final class VaultCorridorCheckpointStore {
                        List<Node> nodes, List<Step> steps, List<Route> routes,
                        List<Long> dockingKeys,
                        boolean startedOnce, boolean rootMarked,
-                       int stepIndex, int faceIndex, boolean cleanedEdge, boolean routeActive) {
+                       int stepIndex, int faceIndex, boolean cleanedEdge, boolean routeActive,
+                       boolean midStartActive, int midStartStep, int midStartFace) {
 
         public Data {
             nodes = List.copyOf(nodes);
             steps = List.copyOf(steps);
             routes = List.copyOf(routes);
             dockingKeys = List.copyOf(dockingKeys);
+        }
+
+        /** 旧 18 参构造器（无中途启动点）；既有测试与旧调用保持兼容。 */
+        public Data(String scope, long seed, String signature,
+                    int anchorX, int anchorY, int anchorZ,
+                    int rootIndex, int planChambers,
+                    List<Node> nodes, List<Step> steps, List<Route> routes,
+                    List<Long> dockingKeys,
+                    boolean startedOnce, boolean rootMarked,
+                    int stepIndex, int faceIndex, boolean cleanedEdge, boolean routeActive) {
+            this(scope, seed, signature, anchorX, anchorY, anchorZ, rootIndex, planChambers,
+                nodes, steps, routes, dockingKeys, startedOnce, rootMarked,
+                stepIndex, faceIndex, cleanedEdge, routeActive, false, -1, -1);
         }
     }
 
@@ -143,7 +157,13 @@ public final class VaultCorridorCheckpointStore {
             }
             sb.append("]}");
         }
-        sb.append("]}");
+        if (d.midStartActive()) {
+            sb.append("],\"midStart\":[").append(d.midStartStep()).append(',')
+                .append(d.midStartFace()).append(']');
+        } else {
+            sb.append("]");
+        }
+        sb.append("}");
         return sb.toString();
     }
 
@@ -221,9 +241,20 @@ public final class VaultCorridorCheckpointStore {
             if (rootIndex < 0 || rootIndex >= nodes.size()) return null;
             if (stepIndex < 0 || stepIndex > steps.size()) return null;
             if (faceIndex < 0) return null;
+            boolean midStartActive = false;
+            int midStartStep = -1;
+            int midStartFace = -1;
+            if (root.get("midStart") instanceof List<?> rawMid) {
+                if (rawMid.size() != 2) return null;
+                midStartStep = (int) num(rawMid.get(0));
+                midStartFace = (int) num(rawMid.get(1));
+                if (!VaultCorridorMidStartLogic.validFace(routes, midStartStep, midStartFace)) return null;
+                midStartActive = true;
+            }
             return new Data(scope, seed, signature, anchor[0], anchor[1], anchor[2],
                 rootIndex, planChambers, nodes, steps, routes, dockingKeys,
-                startedOnce, rootMarked, stepIndex, faceIndex, cleanedEdge, routeActive);
+                startedOnce, rootMarked, stepIndex, faceIndex, cleanedEdge, routeActive,
+                midStartActive, midStartStep, midStartFace);
         } catch (RuntimeException e) {
             return null;
         }

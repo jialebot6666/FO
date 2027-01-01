@@ -13,6 +13,7 @@ import com.fo.addon.utils.VaultPreviewLogic;
 import com.fo.addon.vault.CorridorDigger;
 import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
+import com.fo.addon.vault.VaultCorridorMidStartLogic;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
 import com.fo.addon.vault.FaceRetryLogic;
@@ -84,9 +85,26 @@ void startTravel() {
     if (!planFrozen && planAnchor != null) {
         buildManualPreview(planAnchor);
     }
-    // 走预演定死的同一个锚点，不再每次重新挑落脚点，否则第一段就从别处起算。
-    travelGoal = planAnchor != null ? planAnchor
-        : safeStandNear(new BlockPos(root.x(), root.y(), root.z()));
+    boolean mid = false;
+    if (midStartActive) {
+        int[] midStand = VaultCorridorMidStartLogic.standOf(plannedRoutes, midStartStep, midStartFace);
+        if (midStand == null) {
+            midStartActive = false;
+            midStartStep = -1;
+            midStartFace = -1;
+            pauseManual("中途启动点已失效（图纸变了），请重新记录或清除后再开始");
+            return;
+        }
+        // 中途启动：从选中的面开始，只向前挖；前面的段/面不碰。
+        stepIndex = midStartStep;
+        faceIndex = midStartFace;
+        travelGoal = new BlockPos(midStand[0], midStand[1], midStand[2]);
+        mid = true;
+    } else {
+        // 走预演定死的同一个锚点，不再每次重新挑落脚点，否则第一段就从别处起算。
+        travelGoal = planAnchor != null ? planAnchor
+            : safeStandNear(new BlockPos(root.x(), root.y(), root.z()));
+    }
     travelTicks = 0;
     startedOnce = true;
     if (mc.player.getBlockPos().getSquaredDistance(travelGoal) <= 9.0) {
@@ -97,7 +115,14 @@ void startTravel() {
     tunnelTravel = true;
     PathManagers.get().moveToNear(travelGoal, 2);
     stage = Stage.TRAVEL;
-    if (debugMode.get()) {
+    if (mid) {
+        if (debugMode.get()) {
+            debugInfo("男中音挖掘/垫脚前往中途启动点附近 %d,%d,%d；只从这里往前挖。",
+                travelGoal.getX(), travelGoal.getY(), travelGoal.getZ());
+        } else {
+            notify("男中音出发前往中途启动点附近；只从该面往前挖。");
+        }
+    } else if (debugMode.get()) {
         debugInfo("男中音挖掘/垫脚前往起点附近 %d,%d,%d；没路会自己用海晶灯和默认方块垫。",
             travelGoal.getX(), travelGoal.getY(), travelGoal.getZ());
     } else {
@@ -187,10 +212,6 @@ CorridorGeometry.Route plannedRoute(int index) {
 void beginEdge() {
     suffixRepairAttempts = 0;
     repairTriedObstacles.clear();
-    if (!rootMarked && rootIndex >= 0 && rootIndex < nodes.size()) {
-        markConnected(nodes.get(rootIndex));
-        rootMarked = true;
-    }
     if (stepIndex >= steps.size()) {
         finishAll();
         return;
@@ -227,31 +248,44 @@ void beginEdge() {
         }
     }
     if (planned.faces().isEmpty()) {
+        if (!rootMarked && stepIndex == 0 && faceIndex == 0 && rootIndex >= 0 && rootIndex < nodes.size()) {
+            markConnected(nodes.get(rootIndex));
+            rootMarked = true;
+        }
         markConnected(target);
         currentNode = step.to();
         stepIndex++;
+        faceIndex = 0;
         beginEdge();
         return;
     }
 
+    // 8.10p3：保留调用方指定的起始面（中途启动）；普通推进/AdvanceEdge 时 faceIndex 已复位为 0。
+    int startFace = faceIndex >= 0 && faceIndex < planned.faces().size() ? faceIndex : 0;
+    if (!rootMarked && stepIndex == 0 && startFace == 0 && rootIndex >= 0 && rootIndex < nodes.size()) {
+        markConnected(nodes.get(rootIndex));
+        rootMarked = true;
+    }
     targetNode = target;
     route = planned;
     routeDimension = mc.world.getRegistryKey();
     faces = planned.faces();
-    faceIndex = 0;
+    faceIndex = startFace;
     faceRetryCount = 0;
     buildSettleTicks = 0;
     repositionForFace = false;
     stage = Stage.POSITION;
     positionTicks = 0;
-    int[] stand = CorridorGeometry.standPos(faces.get(0));
+    int[] stand = CorridorGeometry.standPos(faces.get(startFace));
     positionGoal = new BlockPos(stand[0], stand[1], stand[2]);
     if (!travelTunnel(positionGoal)) return;
     if (debugMode.get()) {
-        debugInfo("第 %d/%d 段：→ (%d,%d,%d)，%d 面。", stepIndex + 1, steps.size(),
-            target.x(), target.y(), target.z(), faces.size());
+        debugInfo("第 %d/%d 段：→ (%d,%d,%d)，%d 面%s。", stepIndex + 1, steps.size(),
+            target.x(), target.y(), target.z(), faces.size(),
+            startFace > 0 ? "，从中途第 " + (startFace + 1) + " 面开始" : "");
     } else {
-        notify("开始第 %d/%d 段施工（%d 面）。", stepIndex + 1, steps.size(), faces.size());
+        notify("开始第 %d/%d 段施工（%d 面%s）。", stepIndex + 1, steps.size(), faces.size(),
+            startFace > 0 ? "，从中途第 " + (startFace + 1) + " 面开始" : "");
     }
 }
 

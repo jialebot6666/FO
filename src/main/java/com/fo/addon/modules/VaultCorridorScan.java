@@ -172,6 +172,9 @@ void resetNetwork() {
     chunkWaitTicks = 0;
     plannedFloorCount = 0;
     planChambers = 0;
+    midStartActive = false;
+    midStartStep = -1;
+    midStartFace = -1;
     digger.stop();
     PathManagers.get().stopBuilding();
 }

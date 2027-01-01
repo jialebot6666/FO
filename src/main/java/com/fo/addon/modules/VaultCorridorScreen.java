@@ -2,6 +2,7 @@ package com.fo.addon.modules;
 
 import com.fo.addon.utils.NativeSettingsBridge;
 import com.fo.addon.vault.CorridorGeometry;
+import com.fo.addon.vault.VaultCorridorMidStartLogic;
 import com.fo.addon.vault.VaultCorridorPanelLogic;
 import meteordevelopment.meteorclient.gui.GuiTheme;
 import meteordevelopment.meteorclient.gui.WindowScreen;
@@ -72,6 +73,7 @@ public class VaultCorridorScreen extends WindowScreen {
     private WLabel routeValue;
     private WLabel sizeValue;
     private WLabel hintValue;
+    private WLabel midStatusValue;
     private WProgressBar progressBar;
     private WLabel percentLabel;
 
@@ -183,6 +185,26 @@ public class VaultCorridorScreen extends WindowScreen {
         clearConnected.action = () -> module.clearConnected.set(true);
         WButton clearAbandoned = clears.add(theme.button("清空放弃记录")).expandX().widget();
         clearAbandoned.action = () -> module.clearAbandoned.set(true);
+
+        WSection midSection = content.add(theme.section("中途启动", true)).expandX().widget();
+        midStatusValue = midSection.add(theme.label("未设置：从图纸起点正常施工。", 520)).expandX().widget();
+        midStatusValue.color(COLOR_MUTED);
+        WHorizontalList midActions = midSection.add(theme.horizontalList()).expandX().widget();
+        midActions.spacing = 4;
+        WButton recordMid = midActions.add(theme.button("记录当前位置为中途启动点")).expandX().widget();
+        recordMid.action = () -> {
+            module.recordMidStart();
+            reload();
+        };
+        WButton clearMid = midActions.add(theme.button("取消中途启动点")).expandX().widget();
+        clearMid.action = () -> {
+            module.clearMidStart();
+            reload();
+        };
+        WLabel midTip = midSection.add(theme.label(
+            "站在预演路线附近（16 格内）记录：自动对齐最近路线面，只从该面往前挖，前面不挖。想换点请先取消再重新记录。", 520))
+            .expandX().widget();
+        midTip.color(COLOR_MUTED);
 
         WSection hintSection = content.add(theme.section("当前提示", true)).expandX().widget();
         hintValue = hintSection.add(theme.label("等待记录试炼之地。", 520)).expandX().widget();
@@ -518,6 +540,28 @@ public class VaultCorridorScreen extends WindowScreen {
         progressBar.setProgress(VaultCorridorPanelLogic.progress(totalFaces, doneFaces));
         percentLabel.set(Math.round(VaultCorridorPanelLogic.progress(totalFaces, doneFaces) * 100) + "%");
 
+        if (midStatusValue != null) {
+            if (module.midStartActive && VaultCorridorMidStartLogic.validFace(
+                module.plannedRoutes, module.midStartStep, module.midStartFace)) {
+                CorridorGeometry.Route midRoute = module.plannedRoutes.get(module.midStartStep);
+                int faceCount = midRoute.faces().size();
+                int totalFacesMid = VaultCorridorMidStartLogic.totalFaces(module.plannedRoutes);
+                int before = 0;
+                for (int i = 0; i < module.midStartStep; i++) {
+                    CorridorGeometry.Route r = module.plannedRoutes.get(i);
+                    if (r != null) before += r.faces().size();
+                }
+                before += module.midStartFace;
+                int pct = totalFacesMid <= 0 ? 0 : (int) Math.round(before * 100.0 / totalFacesMid);
+                midStatusValue.set("已设置：第 " + (module.midStartStep + 1) + "/" + module.plannedRoutes.size()
+                    + " 段 · 第 " + (module.midStartFace + 1) + "/" + faceCount + " 面（总进度约 " + pct
+                    + "%，前面 " + before + " 面不挖，只向前挖）");
+                midStatusValue.color(COLOR_ACCENT);
+            } else {
+                midStatusValue.set("未设置：从图纸起点正常施工。");
+                midStatusValue.color(COLOR_MUTED);
+            }
+        }
         if (hintValue != null) {
             String hint = module.manualBrief == null ? "" : module.manualBrief.trim();
             if (hint.isEmpty()) {

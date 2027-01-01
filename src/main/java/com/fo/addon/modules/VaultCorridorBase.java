@@ -144,6 +144,10 @@ int plannedFloorCount;
 int chunkWaitTicks;
 int lastCorridorWidth = -1;
 int lastCorridorHeight = -1;
+/** 8.10p3 中途任意点启动：从冻结图纸的 (midStartStep, midStartFace) 开始只往前挖；未设置时走原起点。 */
+boolean midStartActive;
+int midStartStep = -1;
+int midStartFace = -1;
 boolean repositionForFace;
 boolean cleanedEdge;
 int cleanTicks;

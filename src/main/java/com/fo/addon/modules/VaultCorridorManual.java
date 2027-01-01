@@ -296,14 +296,16 @@ void saveCheckpoint(boolean force) {
     String stateSig = scope + "|" + seed + "|" + chamberSig + "|" + planAnchor + "|" + rootIndex
         + "|" + nodes.hashCode() + "|" + plannedRoutes.hashCode() + "|" + dockingStationKeys.hashCode()
         + "|" + startedOnce + "|" + rootMarked + "|" + stepIndex + "|" + faceIndex
-        + "|" + cleanedEdge + "|" + routeActive;
+        + "|" + cleanedEdge + "|" + routeActive
+        + "|" + midStartActive + ":" + midStartStep + ":" + midStartFace;
     if (!force && stateSig.equals(lastCheckpointSignature)) {
         return;
     }
     VaultCorridorCheckpointStore.Data data = new VaultCorridorCheckpointStore.Data(
         scope, seed, chamberSig, planAnchor.getX(), planAnchor.getY(), planAnchor.getZ(),
         rootIndex, planChambers, nodes, steps, plannedRoutes, new ArrayList<>(dockingStationKeys),
-        startedOnce, rootMarked, stepIndex, faceIndex, cleanedEdge, routeActive);
+        startedOnce, rootMarked, stepIndex, faceIndex, cleanedEdge, routeActive,
+        midStartActive, midStartStep, midStartFace);
     if (VaultCorridorCheckpointStore.save(data)) {
         lastCheckpointSignature = stateSig;
     }
@@ -356,6 +358,9 @@ boolean restoreCheckpoint(VaultCorridorCheckpointStore.Data cp) {
     plannedRoutes.addAll(cp.routes());
     dockingStationKeys.clear();
     dockingStationKeys.addAll(cp.dockingKeys());
+    midStartActive = cp.midStartActive();
+    midStartStep = cp.midStartStep();
+    midStartFace = cp.midStartFace();
     rootIndex = cp.rootIndex();
     planChambers = cp.planChambers();
     planAnchor = new BlockPos(cp.anchorX(), cp.anchorY(), cp.anchorZ());
