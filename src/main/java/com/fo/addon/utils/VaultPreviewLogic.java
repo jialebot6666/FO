@@ -17,10 +17,13 @@ public final class VaultPreviewLogic {
 
     /**
      * 一面要画的所有方框，和 {@code BaritoneBuildPlan.faceCells} 是同一套格子：
-     * 3×2 通道、脚底 3 格、脚底后方支撑 3 格，上台阶再加 6 格天花板。
+     * 宽×高通道、脚底一排地板、脚底后方支撑背排，台阶再加头顶净空。
      */
     public static List<Box> faceBoxes(CorridorGeometry.Face face) {
         List<Box> out = new ArrayList<>(4);
+        int[] cols = face.columns();
+        int lo = cols[0];
+        int hi = cols[cols.length - 1];
         int x1;
         int x2;
         int z1;
@@ -28,16 +31,16 @@ public final class VaultPreviewLogic {
         if (face.axis() == CorridorGeometry.Axis.X) {
             x1 = face.plane();
             x2 = face.plane() + 1;
-            z1 = face.center() - 1;
-            z2 = face.center() + 2;
+            z1 = lo;
+            z2 = hi + 1;
         } else {
             z1 = face.plane();
             z2 = face.plane() + 1;
-            x1 = face.center() - 1;
-            x2 = face.center() + 2;
+            x1 = lo;
+            x2 = hi + 1;
         }
         out.add(new Box(x1, face.footY() - 1, z1, x2, face.footY(), z2, true));
-        out.add(new Box(x1, face.footY(), z1, x2, face.footY() + 2, z2, false));
+        out.add(new Box(x1, face.footY(), z1, x2, face.footY() + face.height(), z2, false));
         // 脚底后方这一排也画出来：下台阶/开放空间靠它给新地板当侧向支撑；
         // 8.2p12 起上台阶不再生成旧站位左右两格凸起，背排为空（与 backRowBlocks 一致）。
         for (int[] b : CorridorGeometry.backRowBlocks(face)) {

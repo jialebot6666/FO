@@ -452,6 +452,10 @@ void finishAll() {
     PathManagers.get().stop();
 }
 
+CorridorGeometry.Spec corridorSpec() {
+    return new CorridorGeometry.Spec(corridorWidth.get(), corridorHeight.get());
+}
+
 CorridorDigger.Options options() {
     return new CorridorDigger.Options(reach.get(), pickPercent.get(), stuckTicks.get(),
         autoWalk.get(), stepMode.get(), floorBlock.get(), minFloor.get(), vaultKeys(),
@@ -511,7 +515,7 @@ ConnectionInspection inspectConnections(String scope, List<int[]> vaults, boolea
         return new ConnectionInspection(connected, false);
     }
     VaultConnectionEvidence.ChamberEvidence raw =
-        VaultConnectionEvidence.inspect(vaults, this::evidenceCell);
+        VaultConnectionEvidence.inspect(vaults, this::evidenceCell, corridorSpec());
     int present = 0;
     for (int i = 0; i < n; i++) {
         VaultConnectionEvidence.Evidence state = raw.arrivals().get(i);

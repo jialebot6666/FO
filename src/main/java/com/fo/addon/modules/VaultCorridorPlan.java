@@ -182,7 +182,7 @@ void buildPreview() {
     }
 
     CorridorPlan.Plan plan = CorridorPlan.plan(nodes, steps, rootIndex,
-        planAnchor.getX(), planAnchor.getY(), planAnchor.getZ(), recordedVaultNodes());
+        planAnchor.getX(), planAnchor.getY(), planAnchor.getZ(), recordedVaultNodes(), corridorSpec());
     plannedRoutes.addAll(plan.routes());
     planFrozen = plan.frozen();
     int totalFaces = plan.faceCount();
@@ -192,8 +192,8 @@ void buildPreview() {
     }
 
     if (totalFaces > 0) {
-        int floorCount = totalFaces * 3;
-        int digCount = totalFaces * 6;
+        int floorCount = totalFaces * corridorSpec().width();
+        int digCount = totalFaces * corridorSpec().width() * corridorSpec().height();
         notify("预先渲染：宝库 %d｜通道 %d 面｜约挖 %d 块｜海晶灯 %d 个｜预计 %d 分钟%s",
             nodes.size(), totalFaces, digCount, floorCount, Math.max(1, digCount / 120),
             skipped > 0 ? "｜" + skipped + " 段极端同点垂差暂未画" : "");

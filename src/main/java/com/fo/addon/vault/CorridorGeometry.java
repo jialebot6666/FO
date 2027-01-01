@@ -18,14 +18,36 @@ import java.util.Set;
  */
 public final class CorridorGeometry {
 
-    /** 通道宽度（格）。 */
+    /** 默认通道宽度（格）。 */
     public static final int WIDTH = 3;
-    /** 通道净高（格）。 */
+    /** 默认通道净高（格）。 */
     public static final int HEIGHT = 2;
+    /** 可调通道宽高范围（格）：宽度 2~3，高度 2~3。 */
+    public static final int MIN_WIDTH = 2;
+    public static final int MAX_WIDTH = 3;
+    public static final int MIN_HEIGHT = 2;
+    public static final int MAX_HEIGHT = 3;
     /** 一级台阶只允许 1 格。 */
     public static final int MAX_STEP_PER_BLOCK = 1;
-    /** U 形绕行的侧移宽度：两条平行的 3 宽通道之间留 1 格墙。 */
+    /** U 形绕行的侧移宽度：两条平行通道之间留 1 格墙（宽度 2~3 都适用）。 */
     static final int RAMP_SIDE = 4;
+
+    /**
+     * 通道尺寸：宽（横向格数）+ 净高（脚层起算格数）。
+     * 默认 3×2，可调成 2×3；规划出的每个 {@link Face} 都带上自己的宽高，断点/预演/施工共用。
+     */
+    public record Spec(int width, int height) {
+        public static final Spec DEFAULT = new Spec(WIDTH, HEIGHT);
+
+        public Spec {
+            width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width));
+            height = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, height));
+        }
+
+        public static Spec of(int width, int height) {
+            return new Spec(width, height);
+        }
+    }
 
     public enum Axis {
         X, Z
@@ -66,22 +88,46 @@ public final class CorridorGeometry {
     }
 
     /**
-     * 一面墙：垂直于 axis、位于 plane，三列以 center 为中列，脚层 footY。
-     * corner 只在直角转弯后的第一个面上非空，携带外侧缺失的两列空气/地板补格。
+     * 一面墙：垂直于 axis、位于 plane，横向以 center 为锚点列（玩家走的那一列），脚层 footY。
+     * width=3 时三列是 center-1/center/center+1；width=2 时是 center 与朝右一列（center 是靠左的玩家列）。
+     * height 是净高（脚层起算格数）。corner 只在直角转弯后的第一个面上非空，携带外侧缺失的空气/地板补格。
      */
-    public record Face(Axis axis, int dir, int plane, int center, int footY, int standY, CornerFill corner) {
+    public record Face(Axis axis, int dir, int plane, int center, int footY, int standY,
+                       int width, int height, CornerFill corner) {
 
         public Face {
+            width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, width));
+            height = Math.max(MIN_HEIGHT, Math.min(MAX_HEIGHT, height));
             corner = corner == null ? CornerFill.NONE : corner;
         }
 
-        /** 普通单面（无拐角补格）；测试、现场证据和旧调用继续用这个构造器。 */
+        /** 旧尺寸（3 宽 2 高）+ 拐角补格；旧调用/测试/断点兼容。 */
+        public Face(Axis axis, int dir, int plane, int center, int footY, int standY, CornerFill corner) {
+            this(axis, dir, plane, center, footY, standY, WIDTH, HEIGHT, corner);
+        }
+
+        /** 普通单面（默认 3 宽 2 高、无拐角补格）；测试、现场证据和旧调用继续用这个构造器。 */
         public Face(Axis axis, int dir, int plane, int center, int footY, int standY) {
-            this(axis, dir, plane, center, footY, standY, CornerFill.NONE);
+            this(axis, dir, plane, center, footY, standY, WIDTH, HEIGHT, CornerFill.NONE);
+        }
+
+        public Face(Axis axis, int dir, int plane, int center, int footY, int standY, int width, int height) {
+            this(axis, dir, plane, center, footY, standY, width, height, CornerFill.NONE);
+        }
+
+        public Spec spec() {
+            return new Spec(width, height);
         }
 
         public int[] columns() {
-            return new int[]{center - 1, center, center + 1};
+            int rightDir = axis == Axis.X ? dir : -dir;
+            int right = center + rightDir;
+            int left = right - rightDir * (width - 1);
+            int lo = Math.min(left, right);
+            int hi = Math.max(left, right);
+            int[] out = new int[hi - lo + 1];
+            for (int i = 0; i < out.length; i++) out[i] = lo + i;
+            return out;
         }
 
         public int along(int x, int z) {
@@ -93,7 +139,8 @@ public final class CorridorGeometry {
         }
 
         public boolean containsColumn(int lateral) {
-            return lateral >= center - 1 && lateral <= center + 1;
+            int[] cols = columns();
+            return lateral >= cols[0] && lateral <= cols[cols.length - 1];
         }
 
         /** 宝库是否正好落在这一面的右列（到站判定的几何部分）。 */
@@ -198,6 +245,11 @@ public final class CorridorGeometry {
         return planRoute(sx, sy, sz, vx, vy, vz, List.of());
     }
 
+    /** 按指定通道尺寸规划（默认 3×2）。 */
+    public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz, Spec spec) {
+        return planRoute(sx, sy, sz, vx, vy, vz, List.of(), Set.of(), null, spec);
+    }
+
     public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
                                   List<Footprint> previous) {
         return planRoute(sx, sy, sz, vx, vy, vz, previous, Set.of());
@@ -242,6 +294,11 @@ public final class CorridorGeometry {
         if (newSuffix.targetMode() != oldRoute.targetMode()) {
             return null;
         }
+        Face oldLast = oldRoute.lastFace();
+        Face newLast = newSuffix.lastFace();
+        if (oldLast.width() != newLast.width() || oldLast.height() != newLast.height()) {
+            return null;
+        }
         List<Face> combined = new ArrayList<>(cut + newSuffix.faces().size());
         combined.addAll(oldRoute.faces().subList(0, cut));
         combined.addAll(newSuffix.faces());
@@ -258,7 +315,12 @@ public final class CorridorGeometry {
      */
     public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
                                   List<Footprint> previous, Set<Long> protectedVaults) {
-        return planRoute(sx, sy, sz, vx, vy, vz, previous, protectedVaults, null);
+        return planRoute(sx, sy, sz, vx, vy, vz, previous, protectedVaults, null, Spec.DEFAULT);
+    }
+
+    public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
+                                  List<Footprint> previous, Set<Long> protectedVaults, Spec spec) {
+        return planRoute(sx, sy, sz, vx, vy, vz, previous, protectedVaults, null, spec);
     }
 
     /**
@@ -267,7 +329,14 @@ public final class CorridorGeometry {
      */
     public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
                                   List<Footprint> previous, Set<Long> protectedVaults, Face previousFace) {
-        return planRouteMode(sx, sy, sz, vx, vy, vz, previous, protectedVaults, previousFace, TargetMode.VAULT);
+        return planRoute(sx, sy, sz, vx, vy, vz, previous, protectedVaults, previousFace, Spec.DEFAULT);
+    }
+
+    public static Route planRoute(int sx, int sy, int sz, int vx, int vy, int vz,
+                                  List<Footprint> previous, Set<Long> protectedVaults,
+                                  Face previousFace, Spec spec) {
+        return planRouteMode(sx, sy, sz, vx, vy, vz, previous, protectedVaults, previousFace,
+            TargetMode.VAULT, spec);
     }
 
     /**
@@ -276,22 +345,33 @@ public final class CorridorGeometry {
      */
     public static Route planRouteToLantern(int sx, int sy, int sz, int px, int py, int pz,
                                            List<Footprint> previous, Set<Long> protectedVaults, Face previousFace) {
+        return planRouteToLantern(sx, sy, sz, px, py, pz, previous, protectedVaults, previousFace, Spec.DEFAULT);
+    }
+
+    public static Route planRouteToLantern(int sx, int sy, int sz, int px, int py, int pz,
+                                           List<Footprint> previous, Set<Long> protectedVaults, Face previousFace,
+                                           Spec spec) {
         return planRouteMode(sx, sy, sz, px, py + 1, pz, previous, protectedVaults, previousFace,
-            TargetMode.MANUAL_LANTERN);
+            TargetMode.MANUAL_LANTERN, spec);
     }
 
     public static Route planRouteToLantern(int sx, int sy, int sz, int px, int py, int pz) {
-        return planRouteToLantern(sx, sy, sz, px, py, pz, List.of(), Set.of(), null);
+        return planRouteToLantern(sx, sy, sz, px, py, pz, List.of(), Set.of(), null, Spec.DEFAULT);
+    }
+
+    public static Route planRouteToLantern(int sx, int sy, int sz, int px, int py, int pz, Spec spec) {
+        return planRouteToLantern(sx, sy, sz, px, py, pz, List.of(), Set.of(), null, spec);
     }
 
     public static Route planRouteToLantern(int sx, int sy, int sz, int px, int py, int pz,
                                            List<Footprint> previous, Set<Long> protectedVaults) {
-        return planRouteToLantern(sx, sy, sz, px, py, pz, previous, protectedVaults, null);
+        return planRouteToLantern(sx, sy, sz, px, py, pz, previous, protectedVaults, null, Spec.DEFAULT);
     }
 
     static Route planRouteMode(int sx, int sy, int sz, int vx, int vy, int vz,
                                        List<Footprint> previous, Set<Long> protectedVaults, Face previousFace,
-                                       TargetMode mode) {
+                                       TargetMode mode, Spec spec) {
+        Spec shape = spec == null ? Spec.DEFAULT : spec;
         List<Footprint> blocked = previous == null ? List.of() : previous;
         Set<Long> vaults = protectedVaults == null ? Set.of() : protectedVaults;
         int need = Math.abs(vy - sy);
@@ -316,7 +396,7 @@ public final class CorridorGeometry {
             // 离开上一段/根锚点先平走至多 2 格，避免第一级台阶的背排/地板压在上一段通道上；
             // 高差仍全部集中在靠起点一侧。
             int lead = Math.min(2, horizontal - need);
-            Route candidate = attachLeadingCorner(buildDirect(raw, sx, sy, sz, vx, vy, vz, lead, mode), previousFace);
+            Route candidate = attachLeadingCorner(buildDirect(raw, sx, sy, sz, vx, vy, vz, lead, mode, shape), previousFace);
             if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
                 || !avoidsVaults(candidate, vaults) || CorridorGeometryPlan.collides(candidate, blocked)) {
                 continue;
@@ -326,7 +406,7 @@ public final class CorridorGeometry {
             }
         }
         if (best == null && need > 0) {
-            for (Route rawCandidate : CorridorGeometryPlan.towerCandidates(sx, sy, sz, vx, vy, vz, mode)) {
+            for (Route rawCandidate : CorridorGeometryPlan.towerCandidates(sx, sy, sz, vx, vy, vz, mode, shape)) {
                 Route candidate = attachLeadingCorner(rawCandidate, previousFace);
                 if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
                     || !avoidsVaults(candidate, vaults) || CorridorGeometryPlan.collides(candidate, blocked)) {
@@ -340,7 +420,7 @@ public final class CorridorGeometry {
         if (best == null && need == 0) {
             // 平层直达 L 形被宝库实体挡住时的让行方案：先换到旁边的平行通道，
             // 绕过障碍后再回到目标右列对应的中列，最后一面照旧从右列开到宝库。
-            for (Route rawCandidate : flatDetourCandidates(sx, sy, sz, vx, vy, vz, mode)) {
+            for (Route rawCandidate : flatDetourCandidates(sx, sy, sz, vx, vy, vz, mode, shape)) {
                 Route candidate = attachLeadingCorner(rawCandidate, previousFace);
                 if (!validRoute(candidate, sx, sy, sz, vx, vy, vz)
                     || !avoidsVaults(candidate, vaults) || CorridorGeometryPlan.collides(candidate, blocked)) {
@@ -355,7 +435,7 @@ public final class CorridorGeometry {
     }
 
     /** 平层绕障候选：终点规则不变（宝库右列 / 手动点居中），只在前面多走一条平行“让行车道”。 */
-    static List<Route> flatDetourCandidates(int sx, int sy, int sz, int vx, int vy, int vz, TargetMode mode) {
+    static List<Route> flatDetourCandidates(int sx, int sy, int sz, int vx, int vy, int vz, TargetMode mode, Spec spec) {
         List<Route> out = new ArrayList<>();
         int[] offsets = {4, -4, 6, -6, 8, -8};
         for (int f = -1; f <= 1; f += 2) {
@@ -369,7 +449,7 @@ public final class CorridorGeometry {
                 addLeg(legs, Axis.X, sx, nearX, laneZ, sy);
                 addLeg(legs, Axis.Z, laneZ, centerZ, nearX, sy);
                 legs.add(new Leg(Axis.X, f, centerZ, nearX, vx, sy, sy));
-                out.add(routeFromLegs(legs, sx, sy, sz, vx, vy, vz, mode));
+                out.add(routeFromLegs(legs, sx, sy, sz, vx, vy, vz, mode, spec));
             }
             // 最后一面朝 Z：宝库让出右列；手动点直接用 P 的 x 作为中列。
             int centerX = finalCenter(Axis.Z, f, vx, mode);
@@ -381,7 +461,7 @@ public final class CorridorGeometry {
                 addLeg(legs, Axis.Z, sz, nearZ, laneX, sy);
                 addLeg(legs, Axis.X, laneX, centerX, nearZ, sy);
                 legs.add(new Leg(Axis.Z, f, centerX, nearZ, vz, sy, sy));
-                out.add(routeFromLegs(legs, sx, sy, sz, vx, vy, vz, mode));
+                out.add(routeFromLegs(legs, sx, sy, sz, vx, vy, vz, mode, spec));
             }
         }
         return out;
@@ -445,7 +525,7 @@ public final class CorridorGeometry {
      * 不再把高差按比例摊到整段；Leg 列表仅用于调试/测试参考，实际以 faces 为准。
      */
     static Route buildDirect(List<Leg> raw, int sx, int sy, int sz,
-                                     int vx, int vy, int vz, int lead, TargetMode mode) {
+                                     int vx, int vy, int vz, int lead, TargetMode mode, Spec spec) {
         int need = Math.abs(vy - sy);
         int sign = Integer.signum(vy - sy);
         List<Face> faces = new ArrayList<>();
@@ -466,7 +546,8 @@ public final class CorridorGeometry {
                     foot = vy;
                     stand = vy;
                 }
-                faces.add(new Face(leg.axis(), leg.dir(), plane, leg.fixed(), foot, stand));
+                faces.add(new Face(leg.axis(), leg.dir(), plane, leg.fixed(), foot, stand,
+                    spec.width(), spec.height()));
                 index++;
             }
         }
@@ -512,9 +593,14 @@ public final class CorridorGeometry {
 
     static Route routeFromLegs(List<Leg> legs, int sx, int sy, int sz,
                                        int vx, int vy, int vz, TargetMode mode) {
+        return routeFromLegs(legs, sx, sy, sz, vx, vy, vz, mode, Spec.DEFAULT);
+    }
+
+    static Route routeFromLegs(List<Leg> legs, int sx, int sy, int sz,
+                                       int vx, int vy, int vz, TargetMode mode, Spec spec) {
         List<Face> faces = new ArrayList<>();
         for (Leg leg : legs) {
-            CorridorGeometryPlan.appendFaces(faces, leg);
+            CorridorGeometryPlan.appendFaces(faces, leg, spec);
         }
         return new Route(List.copyOf(legs), attachCorners(faces), sx, sz, sy, vx, vy, vz, mode);
     }
@@ -538,10 +624,11 @@ public final class CorridorGeometry {
         List<Face> out = new ArrayList<>(faces.size());
         Face previous = null;
         for (Face raw : faces) {
-            Face base = new Face(raw.axis(), raw.dir(), raw.plane(), raw.center(), raw.footY(), raw.standY());
+            Face base = new Face(raw.axis(), raw.dir(), raw.plane(), raw.center(), raw.footY(), raw.standY(),
+                raw.width(), raw.height());
             CornerFill fill = previous == null ? CornerFill.NONE : cornerFillBetween(previous, base);
             Face face = fill.isEmpty() ? base : new Face(base.axis(), base.dir(), base.plane(), base.center(),
-                base.footY(), base.standY(), fill);
+                base.footY(), base.standY(), base.width(), base.height(), fill);
             out.add(face);
             previous = base;
         }
@@ -564,7 +651,8 @@ public final class CorridorGeometry {
         }
         List<Face> combined = new ArrayList<>(route.faces().size() + 1);
         combined.add(new Face(previousFace.axis(), previousFace.dir(), previousFace.plane(),
-            previousFace.center(), previousFace.footY(), previousFace.standY()));
+            previousFace.center(), previousFace.footY(), previousFace.standY(),
+            previousFace.width(), previousFace.height()));
         combined.addAll(route.faces());
         List<Face> cornered = attachCorners(combined);
         List<Face> adjusted = new ArrayList<>(cornered.subList(1, cornered.size()));
@@ -602,7 +690,7 @@ public final class CorridorGeometry {
         }
         // 旧路最后一面沿旧方向多延续一层，得到理论上的外侧拐角完整剖面。
         Face extended = new Face(previous.axis(), previous.dir(), previous.plane() + previous.dir(),
-            previous.center(), previous.footY(), previous.standY());
+            previous.center(), previous.footY(), previous.standY(), previous.width(), previous.height());
 
         Set<Long> nextWork = new HashSet<>();
         Set<String> nextMainColumns = new HashSet<>();

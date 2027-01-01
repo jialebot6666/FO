@@ -141,6 +141,22 @@ Setting<Boolean> debugMode = sgGeneral.add(new BoolSetting.Builder()
     .defaultValue(false)
     .build());
 
+Setting<Integer> corridorWidth = sgDig.add(new IntSetting.Builder()
+    .name("通道宽度")
+    .description("通道横向格数，2~3，默认 3；宝库永远在前进方向最右列，2 宽时宝库紧贴玩家右侧。")
+    .defaultValue(CorridorGeometry.WIDTH)
+    .range(CorridorGeometry.MIN_WIDTH, CorridorGeometry.MAX_WIDTH)
+    .sliderRange(CorridorGeometry.MIN_WIDTH, CorridorGeometry.MAX_WIDTH)
+    .build());
+
+Setting<Integer> corridorHeight = sgDig.add(new IntSetting.Builder()
+    .name("通道高度")
+    .description("通道净高（脚层起算），2~3，默认 2；3 高时台阶头顶净空自动加到 5 格。")
+    .defaultValue(CorridorGeometry.HEIGHT)
+    .range(CorridorGeometry.MIN_HEIGHT, CorridorGeometry.MAX_HEIGHT)
+    .sliderRange(CorridorGeometry.MIN_HEIGHT, CorridorGeometry.MAX_HEIGHT)
+    .build());
+
 Setting<String> floorBlock = sgDig.add(new StringSetting.Builder()
     .name("地板方块")
     .description("铺地板用的方块 id，必须是完整方块，默认海晶灯。")
@@ -277,39 +293,39 @@ Setting<Boolean> renderVault = sgRender.add(new BoolSetting.Builder()
 
 Setting<Boolean> renderRoute = sgRender.add(new BoolSetting.Builder()
     .name("渲染路线")
-    .description("画 3 宽 2 高通道轮廓；8.2p2 起每个面只画一个整框，不再逐格小方块。")
+    .description("画通道轮廓；每个面只画一个整框，不再逐格小方块。")
     .defaultValue(true)
     .build());
 
 Setting<SettingColor> routeColor = sgRender.add(new ColorSetting.Builder()
     .name("路线颜色")
-    .description("预先渲染的 3 宽 2 高通道轮廓颜色。")
+    .description("预先渲染的通道轮廓颜色。")
     .defaultValue(new SettingColor(255, 255, 255, 230))
     .visible(renderRoute::get)
     .build());
 
 Setting<Boolean> renderFace = sgRender.add(new BoolSetting.Builder()
     .name("渲染当前面")
-    .description("把正在挖的那一面 3×2 方块画成白框。")
+    .description("把正在挖的那一面方块画成白框。")
     .defaultValue(true)
     .build());
 
 Setting<Boolean> renderFloor = sgRender.add(new BoolSetting.Builder()
     .name("渲染地板")
-    .description("画 3 格宽的海晶灯地板带。默认开，这是判断路线走向的主要参照。")
+    .description("画海晶灯地板带。默认开，这是判断路线走向的主要参照。")
     .defaultValue(true)
     .build());
 
 Setting<SettingColor> floorColor = sgRender.add(new ColorSetting.Builder()
     .name("地板颜色")
-    .description("预先渲染画的 3 格宽海晶灯地板带。")
+    .description("预先渲染画的海晶灯地板带。")
     .defaultValue(new SettingColor(0, 160, 255, 120))
     .visible(renderFloor::get)
     .build());
 
 Setting<SettingColor> faceColor = sgRender.add(new ColorSetting.Builder()
     .name("当前面颜色")
-    .description("正在挖的那一面 3×2 方块框。")
+    .description("正在挖的那一面方块框。")
     .defaultValue(new SettingColor(255, 255, 255, 200))
     .build());
 }

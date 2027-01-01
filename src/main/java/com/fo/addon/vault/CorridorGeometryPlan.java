@@ -11,7 +11,8 @@ import java.util.Set;
 public final class CorridorGeometryPlan {
     private CorridorGeometryPlan() {}
 
-    static List<CorridorGeometry.Route> towerCandidates(int sx, int sy, int sz, int vx, int vy, int vz, CorridorGeometry.TargetMode mode) {
+    static List<CorridorGeometry.Route> towerCandidates(int sx, int sy, int sz, int vx, int vy, int vz,
+                                                        CorridorGeometry.TargetMode mode, CorridorGeometry.Spec spec) {
         int need = Math.abs(vy - sy);
         if (need == 0) {
             return List.of();
@@ -42,7 +43,7 @@ public final class CorridorGeometryPlan {
                         for (CorridorGeometry.Leg leg : tail.legs()) {
                             all.add(new CorridorGeometry.Leg(leg.axis(), leg.dir(), leg.fixed(), leg.from(), leg.to(), vy, vy));
                         }
-                        CorridorGeometry.Route candidate = CorridorGeometry.routeFromLegs(all, sx, sy, sz, vx, vy, vz, mode);
+                        CorridorGeometry.Route candidate = CorridorGeometry.routeFromLegs(all, sx, sy, sz, vx, vy, vz, mode, spec);
                         if (CorridorGeometry.validRoute(candidate, sx, sy, sz, vx, vy, vz)) {
                             out.add(candidate);
                         }
@@ -286,7 +287,7 @@ public final class CorridorGeometryPlan {
         return out;
     }
 
-    static void appendFaces(List<CorridorGeometry.Face> out, CorridorGeometry.Leg leg) {
+    static void appendFaces(List<CorridorGeometry.Face> out, CorridorGeometry.Leg leg, CorridorGeometry.Spec spec) {
         int len = leg.length();
         if (len == 0) {
             return;
@@ -298,7 +299,8 @@ public final class CorridorGeometryPlan {
             // 台阶集中在段首：前 steps 面逐级上下，后面的面平直。
             int foot = leg.footY() + sign * Math.min(steps, d);
             int stand = leg.footY() + sign * Math.min(steps, d - 1);
-            out.add(new CorridorGeometry.Face(leg.axis(), leg.dir(), plane, leg.fixed(), foot, stand));
+            out.add(new CorridorGeometry.Face(leg.axis(), leg.dir(), plane, leg.fixed(), foot, stand,
+                spec.width(), spec.height()));
         }
     }
 
@@ -351,10 +353,10 @@ public final class CorridorGeometryPlan {
         return ((long) (x & 0x1FFFFF) << 42) | ((long) (y & 0x1FFFFF) << 21) | (z & 0x1FFFFF);
     }
 
-    /** 本面基础 3×2 待挖方块（不含拐角补格）；供 cornerFillBetween 计算补格时避免递归。 */
+    /** 本面基础 宽×高 待挖方块（不含拐角补格）；供 cornerFillBetween 计算补格时避免递归。 */
     static List<int[]> baseFaceBlocks(CorridorGeometry.Face face) {
-        List<int[]> out = new ArrayList<>(6);
-        for (int dy = CorridorGeometry.HEIGHT - 1; dy >= 0; dy--) {
+        List<int[]> out = new ArrayList<>(face.width() * face.height());
+        for (int dy = face.height() - 1; dy >= 0; dy--) {
             for (int col : face.columns()) {
                 int x = face.axis() == CorridorGeometry.Axis.X ? face.plane() : col;
                 int z = face.axis() == CorridorGeometry.Axis.X ? col : face.plane();
@@ -376,9 +378,9 @@ public final class CorridorGeometryPlan {
         return out;
     }
 
-    /** 本面基础 3 格主地板（不含拐角补格）。 */
+    /** 本面基础 宽 格主地板（不含拐角补格）。 */
     static List<int[]> baseFloorBlocks(CorridorGeometry.Face face) {
-        List<int[]> out = new ArrayList<>(CorridorGeometry.WIDTH);
+        List<int[]> out = new ArrayList<>(face.width());
         for (int col : face.columns()) {
             int x = face.axis() == CorridorGeometry.Axis.X ? face.plane() : col;
             int z = face.axis() == CorridorGeometry.Axis.X ? col : face.plane();
@@ -412,18 +414,20 @@ public final class CorridorGeometryPlan {
         if (face.footY() == face.standY()) {
             return out;
         }
-        // 新面：原净空层 + 再高一层，三列都加高。
-        for (int lift = 2; lift <= 3; lift++) {
+        // 台阶头顶净空 = 净高 H 之上再补 2 层：H=2 时总高 4 格，H=3 时总高 5 格。
+        int base = face.height();
+        int top = base + 1;
+        for (int lift = base; lift <= top; lift++) {
             for (int col : face.columns()) {
                 int x = face.axis() == CorridorGeometry.Axis.X ? face.plane() : col;
                 int z = face.axis() == CorridorGeometry.Axis.X ? col : face.plane();
                 out.add(new int[]{x, face.footY() + lift, z});
             }
         }
-        // 上台阶的旧站位同样再抬一层（原 standY+2，再加 standY+3）。
+        // 上台阶的旧站位同样再抬 2 层（相对 standY）。
         if (face.footY() > face.standY()) {
             int standPlane = face.plane() - face.dir();
-            for (int lift = 2; lift <= 3; lift++) {
+            for (int lift = base; lift <= top; lift++) {
                 for (int col : face.columns()) {
                     int x = face.axis() == CorridorGeometry.Axis.X ? standPlane : col;
                     int z = face.axis() == CorridorGeometry.Axis.X ? col : standPlane;
@@ -446,7 +450,7 @@ public final class CorridorGeometryPlan {
         if (face.footY() > face.standY()) {
             return List.of();
         }
-        List<int[]> out = new ArrayList<>(3);
+        List<int[]> out = new ArrayList<>(face.width());
         int back = face.plane() - face.dir();
         for (int column : face.columns()) {
             int x = face.axis() == CorridorGeometry.Axis.X ? back : column;

@@ -207,9 +207,9 @@ void beginEdge() {
         BlockPos start = mc.player.getBlockPos();
         planned = target.isManualEnd()
             ? CorridorGeometry.planRouteToLantern(start.getX(), start.getY(), start.getZ(),
-                target.x(), target.y(), target.z())
+                target.x(), target.y(), target.z(), corridorSpec())
             : CorridorGeometry.planRoute(start.getX(), start.getY(), start.getZ(),
-                target.x(), target.y(), target.z());
+                target.x(), target.y(), target.z(), corridorSpec());
         if (planned == null) {
             targetNode = target;
             route = null;

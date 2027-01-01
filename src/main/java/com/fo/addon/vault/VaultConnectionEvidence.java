@@ -51,6 +51,27 @@ public final class VaultConnectionEvidence {
      * 四个方向都完整读取且不匹配才是 ABSENT。
      */
     public static Evidence arrival(int vx, int vy, int vz, Probe probe) {
+        return arrival(vx, vy, vz, probe, CorridorGeometry.Spec.DEFAULT);
+    }
+
+    /**
+     * 按指定通道尺寸（或兼容旧 3×2 隧道）判断：新尺寸挖出的到达面按 spec 认，
+     * 以前 3 宽 2 高的旧隧道也照样算已连。
+     */
+    public static Evidence arrival(int vx, int vy, int vz, Probe probe, CorridorGeometry.Spec spec) {
+        CorridorGeometry.Spec shape = spec == null ? CorridorGeometry.Spec.DEFAULT : spec;
+        Evidence first = arrivalForSpec(vx, vy, vz, probe, shape);
+        if (first == Evidence.PRESENT || shape.equals(CorridorGeometry.Spec.DEFAULT)) {
+            return first;
+        }
+        Evidence legacy = arrivalForSpec(vx, vy, vz, probe, CorridorGeometry.Spec.DEFAULT);
+        if (legacy == Evidence.PRESENT) {
+            return Evidence.PRESENT;
+        }
+        return first == Evidence.UNKNOWN || legacy == Evidence.UNKNOWN ? Evidence.UNKNOWN : Evidence.ABSENT;
+    }
+
+    private static Evidence arrivalForSpec(int vx, int vy, int vz, Probe probe, CorridorGeometry.Spec spec) {
         boolean unknown = false;
         for (Axis axis : Axis.values()) {
             for (int dir = -1; dir <= 1; dir += 2) {
@@ -58,7 +79,7 @@ public final class VaultConnectionEvidence {
                 int lateral = axis == Axis.X ? vz : vx;
                 int center = CorridorGeometry.rightCenter(axis, dir, lateral);
                 // 最后一面平着到宝库所在层：脚高=站高=宝库 Y，宝库本体恰好落在右列脚格。
-                Face face = new Face(axis, dir, plane, center, vy, vy);
+                Face face = new Face(axis, dir, plane, center, vy, vy, spec.width(), spec.height());
                 Evidence one = orientation(face, vx, vy, vz, probe);
                 if (one == Evidence.PRESENT) {
                     return Evidence.PRESENT;
@@ -126,6 +147,10 @@ public final class VaultConnectionEvidence {
      * </ul>
      */
     public static ChamberEvidence inspect(List<int[]> vaults, Probe probe) {
+        return inspect(vaults, probe, CorridorGeometry.Spec.DEFAULT);
+    }
+
+    public static ChamberEvidence inspect(List<int[]> vaults, Probe probe, CorridorGeometry.Spec spec) {
         int n = vaults.size();
         List<Evidence> arrivals = new ArrayList<>(n);
         boolean[] direct = new boolean[n];
@@ -133,7 +158,7 @@ public final class VaultConnectionEvidence {
         int missingIndex = -1;
         for (int i = 0; i < n; i++) {
             int[] v = vaults.get(i);
-            Evidence e = arrival(v[0], v[1], v[2], probe);
+            Evidence e = arrival(v[0], v[1], v[2], probe, spec);
             arrivals.add(e);
             if (e == Evidence.PRESENT) {
                 direct[i] = true;

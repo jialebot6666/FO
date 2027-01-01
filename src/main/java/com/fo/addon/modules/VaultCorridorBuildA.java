@@ -361,7 +361,7 @@ boolean tryRepairBlockedSuffix(String reason) {
     }
     CorridorGeometry.Face previousFace = faceIndex > 0 ? faces.get(faceIndex - 1) : null;
     CorridorGeometry.Route suffix = CorridorGeometry.planRoute(frontier[0], frontier[1], frontier[2],
-        targetNode.x(), targetNode.y(), targetNode.z(), previous, protectedKeys, previousFace);
+        targetNode.x(), targetNode.y(), targetNode.z(), previous, protectedKeys, previousFace, corridorSpec());
     CorridorGeometry.Route spliced = CorridorGeometry.spliceSuffix(route, faceIndex, suffix);
     if (spliced == null) {
         if (debugMode.get()) {

@@ -82,7 +82,7 @@ public final class TrialChainPlan {
     }
 
     public static Plan build(List<ChamberInput> inputs) {
-        return build(inputs, List.of());
+        return build(inputs, List.of(), null, null, CorridorGeometry.Spec.DEFAULT);
     }
 
     /**
@@ -90,7 +90,7 @@ public final class TrialChainPlan {
      *                       规划时所有候选路线都不得挖到/穿过这些宝库，只有本段目标宝库的右列脚格例外。
      */
     public static Plan build(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults) {
-        return build(inputs, physicalVaults, null, null);
+        return build(inputs, physicalVaults, null, null, CorridorGeometry.Spec.DEFAULT);
     }
 
     /**
@@ -101,20 +101,29 @@ public final class TrialChainPlan {
      */
     public static Plan build(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults,
                              CorridorNetwork.Node manualStart, CorridorNetwork.Node manualEnd) {
+        return build(inputs, physicalVaults, manualStart, manualEnd, CorridorGeometry.Spec.DEFAULT);
+    }
+
+    /** 带通道尺寸（宽×高）的规划：默认 3×2，可调 2×3。 */
+    public static Plan build(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults,
+                             CorridorNetwork.Node manualStart, CorridorNetwork.Node manualEnd,
+                             CorridorGeometry.Spec spec) {
+        CorridorGeometry.Spec shape = spec == null ? CorridorGeometry.Spec.DEFAULT : spec;
         List<ChamberInput> safeInputs = inputs == null ? List.of() : inputs;
         CorridorNetwork.Node start = normalize(manualStart, CorridorNetwork.NodeKind.MANUAL_START);
         CorridorNetwork.Node end = normalize(manualEnd, CorridorNetwork.NodeKind.MANUAL_END);
         if (start == null && end == null) {
-            return buildLegacy(safeInputs, physicalVaults);
+            return buildLegacy(safeInputs, physicalVaults, shape);
         }
-        return buildManual(safeInputs, physicalVaults, start, end);
+        return buildManual(safeInputs, physicalVaults, start, end, shape);
     }
 
     private static CorridorNetwork.Node normalize(CorridorNetwork.Node node, CorridorNetwork.NodeKind kind) {
         return node == null ? null : new CorridorNetwork.Node(node.x(), node.y(), node.z(), kind);
     }
 
-    private static Plan buildLegacy(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults) {
+    private static Plan buildLegacy(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults,
+                                    CorridorGeometry.Spec spec) {
         if (inputs == null || inputs.isEmpty()) {
             return Plan.empty();
         }
@@ -171,7 +180,7 @@ public final class TrialChainPlan {
 
                 List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
                 remaining.remove(entry);
-                Order order = greedyOrder(currentAnchor, remaining, previous, vaultKeys);
+                Order order = greedyOrder(currentAnchor, remaining, previous, vaultKeys, spec);
                 if (order != null) {
                     visit.addAll(order.nodes());
                     currentAnchor = order.finalAnchor();
@@ -182,7 +191,7 @@ public final class TrialChainPlan {
                 }
                 first = false;
             } else if (input.dockingOnly()) {
-                Docking docking = shortestDocking(vaults, currentAnchor, previous, vaultKeys);
+                Docking docking = shortestDocking(vaults, currentAnchor, previous, vaultKeys, spec);
                 if (docking == null) {
                     // 所有接驳候选都进不去时不伪造路线；允许前面的可规划部分继续生成。
                     continue;
@@ -192,7 +201,7 @@ public final class TrialChainPlan {
                 currentAnchor = docking.exitStand();
                 previous.addAll(docking.added());
             } else {
-                ChamberOrder chosen = shortestChamber(vaults, currentAnchor, previous, vaultKeys);
+                ChamberOrder chosen = shortestChamber(vaults, currentAnchor, previous, vaultKeys, spec);
                 if (chosen == null) {
                     CorridorNetwork.Node entry = nearest(vaults, node(currentAnchor));
                     entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
@@ -221,7 +230,8 @@ public final class TrialChainPlan {
     }
 
     private static Plan buildManual(List<ChamberInput> inputs, Collection<CorridorNetwork.Node> physicalVaults,
-                                    CorridorNetwork.Node start, CorridorNetwork.Node end) {
+                                    CorridorNetwork.Node start, CorridorNetwork.Node end,
+                                    CorridorGeometry.Spec spec) {
         if (start != null && end != null
             && start.x() == end.x() && start.y() == end.y() && start.z() == end.z()) {
             return Plan.empty();
@@ -285,7 +295,7 @@ public final class TrialChainPlan {
                 if (input.dockingOnly()) continue;
                 List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
                 remaining.remove(entry);
-                Order order = greedyOrder(currentAnchor, remaining, previous, vaultKeys);
+                Order order = greedyOrder(currentAnchor, remaining, previous, vaultKeys, spec);
                 if (order != null) {
                     visit.addAll(order.nodes());
                     currentAnchor = order.finalAnchor();
@@ -297,7 +307,7 @@ public final class TrialChainPlan {
             }
 
             if (input.dockingOnly()) {
-                Docking docking = shortestDocking(vaults, currentAnchor, previous, vaultKeys);
+                Docking docking = shortestDocking(vaults, currentAnchor, previous, vaultKeys, spec);
                 if (docking == null) continue;
                 entries.add(new Entry(input.number(), docking.node(), visit.size(), 0));
                 visit.add(docking.node());
@@ -310,7 +320,7 @@ public final class TrialChainPlan {
                 firstAfterManualStart = false;
                 // 手动出发点启用后，第一座试炼之地的入口宝库不再是“无到达面的根”，而是正常目标。
                 CorridorNetwork.Node entry = chooseFirstEntry(input);
-                CorridorGeometry.Route first = route(currentAnchor, entry, previous, vaultKeys);
+                CorridorGeometry.Route first = route(currentAnchor, entry, previous, vaultKeys, spec);
                 if (first != null && !first.faces().isEmpty()) {
                     entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
                     visit.add(entry);
@@ -318,7 +328,7 @@ public final class TrialChainPlan {
                     currentAnchor = first.exitStand();
                     List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
                     remaining.remove(entry);
-                    Order internal = greedyOrder(currentAnchor, remaining, previous, vaultKeys);
+                    Order internal = greedyOrder(currentAnchor, remaining, previous, vaultKeys, spec);
                     if (internal != null) {
                         visit.addAll(internal.nodes());
                         currentAnchor = internal.finalAnchor();
@@ -330,7 +340,7 @@ public final class TrialChainPlan {
                 }
             }
 
-            ChamberOrder chosen = shortestChamber(vaults, currentAnchor, previous, vaultKeys);
+            ChamberOrder chosen = shortestChamber(vaults, currentAnchor, previous, vaultKeys, spec);
             if (chosen == null) {
                 CorridorNetwork.Node entry = nearest(vaults, node(currentAnchor));
                 entries.add(new Entry(input.number(), entry, visit.size(), vaults.size()));
@@ -351,7 +361,7 @@ public final class TrialChainPlan {
             if (currentAnchor == null) {
                 return Plan.empty();
             }
-            CorridorGeometry.Route route = route(currentAnchor, end, previous, vaultKeys);
+            CorridorGeometry.Route route = route(currentAnchor, end, previous, vaultKeys, spec);
             if (route == null || route.faces().isEmpty()) {
                 return Plan.empty();
             }
@@ -386,11 +396,12 @@ public final class TrialChainPlan {
      * 候选全部来自已连记录，选实际规划面数最短的一条；目标宝库由几何规划器按普通到站处理（右列脚格豁免）。
      */
     private static Docking shortestDocking(List<CorridorNetwork.Node> vaults, int[] startAnchor,
-                                           List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys) {
+                                           List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys,
+                                           CorridorGeometry.Spec spec) {
         Docking best = null;
         int bestLength = Integer.MAX_VALUE;
         for (CorridorNetwork.Node candidate : vaults) {
-            CorridorGeometry.Route route = route(startAnchor, candidate, previous, vaultKeys);
+            CorridorGeometry.Route route = route(startAnchor, candidate, previous, vaultKeys, spec);
             if (route == null || route.faces().isEmpty()) {
                 continue;
             }
@@ -408,7 +419,8 @@ public final class TrialChainPlan {
      * 并把上一段实际出口落点作为下一段起点。先看真实规划的 face 数，避免直线距离骗人。
      */
     private static Order greedyOrder(int[] startAnchor, List<CorridorNetwork.Node> remaining,
-                                     List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys) {
+                                     List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys,
+                                     CorridorGeometry.Spec spec) {
         List<CorridorNetwork.Node> left = new ArrayList<>(remaining);
         List<CorridorNetwork.Node> order = new ArrayList<>();
         List<CorridorGeometry.Footprint> added = new ArrayList<>();
@@ -422,7 +434,7 @@ public final class TrialChainPlan {
             int bestLength = Integer.MAX_VALUE;
             for (int i = 0; i < left.size(); i++) {
                 CorridorNetwork.Node candidate = left.get(i);
-                CorridorGeometry.Route route = route(current, candidate, trial, vaultKeys);
+                CorridorGeometry.Route route = route(current, candidate, trial, vaultKeys, spec);
                 if (route == null || route.faces().isEmpty()) {
                     continue;
                 }
@@ -450,10 +462,11 @@ public final class TrialChainPlan {
 
     /** 2 号起：枚举本座入口候选，挑「跨号隧道 + 本座内部最短总和」最小的入口和顺序。 */
     private static ChamberOrder shortestChamber(List<CorridorNetwork.Node> vaults, int[] startAnchor,
-                                                List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys) {
+                                                List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys,
+                                                CorridorGeometry.Spec spec) {
         ChamberOrder best = null;
         for (CorridorNetwork.Node entry : vaults) {
-            CorridorGeometry.Route first = route(startAnchor, entry, previous, vaultKeys);
+            CorridorGeometry.Route first = route(startAnchor, entry, previous, vaultKeys, spec);
             if (first == null || first.faces().isEmpty()) {
                 continue;
             }
@@ -462,7 +475,7 @@ public final class TrialChainPlan {
             trial.add(firstFootprint);
             List<CorridorNetwork.Node> remaining = new ArrayList<>(vaults);
             remaining.remove(entry);
-            Order internal = greedyOrder(first.exitStand(), remaining, trial, vaultKeys);
+            Order internal = greedyOrder(first.exitStand(), remaining, trial, vaultKeys, spec);
             if (internal == null) {
                 continue;
             }
@@ -478,13 +491,14 @@ public final class TrialChainPlan {
     }
 
     private static CorridorGeometry.Route route(int[] anchor, CorridorNetwork.Node target,
-                                                List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys) {
+                                                List<CorridorGeometry.Footprint> previous, Set<Long> vaultKeys,
+                                                CorridorGeometry.Spec spec) {
         if (target.isManualEnd()) {
             return CorridorGeometry.planRouteToLantern(anchor[0], anchor[1], anchor[2],
-                target.x(), target.y(), target.z(), previous, vaultKeys, null);
+                target.x(), target.y(), target.z(), previous, vaultKeys, null, spec);
         }
         return CorridorGeometry.planRoute(anchor[0], anchor[1], anchor[2],
-            target.x(), target.y(), target.z(), previous, vaultKeys);
+            target.x(), target.y(), target.z(), previous, vaultKeys, null, spec);
     }
 
     private static CorridorNetwork.Node node(int[] anchor) {

@@ -63,13 +63,23 @@ public final class CorridorPlan {
      */
     public static Plan plan(List<CorridorNetwork.Node> nodes, List<CorridorNetwork.Step> steps,
                             int rootIndex, int startX, int startY, int startZ) {
-        return plan(nodes, steps, rootIndex, startX, startY, startZ, List.of());
+        return plan(nodes, steps, rootIndex, startX, startY, startZ, List.of(), CorridorGeometry.Spec.DEFAULT);
     }
 
     /** 带宝库实体避让的整份图纸；{@code physicalVaults} 必须与预演/实际施工时使用的全集一致。 */
     public static Plan plan(List<CorridorNetwork.Node> nodes, List<CorridorNetwork.Step> steps,
                             int rootIndex, int startX, int startY, int startZ,
                             Collection<CorridorNetwork.Node> physicalVaults) {
+        return plan(nodes, steps, rootIndex, startX, startY, startZ, physicalVaults,
+            CorridorGeometry.Spec.DEFAULT);
+    }
+
+    /** 带通道宽高的整份图纸：默认 3×2，可调 2×3。 */
+    public static Plan plan(List<CorridorNetwork.Node> nodes, List<CorridorNetwork.Step> steps,
+                            int rootIndex, int startX, int startY, int startZ,
+                            Collection<CorridorNetwork.Node> physicalVaults,
+                            CorridorGeometry.Spec spec) {
+        CorridorGeometry.Spec shape = spec == null ? CorridorGeometry.Spec.DEFAULT : spec;
         List<CorridorGeometry.Route> routes = new ArrayList<>(steps.size());
         if (rootIndex < 0 || rootIndex >= nodes.size()) {
             return new Plan(routes, startX, startY, startZ);
@@ -102,9 +112,9 @@ public final class CorridorPlan {
             if (from != null && target != null && !target.isManualStart()) {
                 route = target.isManualEnd()
                     ? CorridorGeometry.planRouteToLantern(from[0], from[1], from[2],
-                        target.x(), target.y(), target.z(), previous, vaultKeys, previousFace)
+                        target.x(), target.y(), target.z(), previous, vaultKeys, previousFace, shape)
                     : CorridorGeometry.planRoute(from[0], from[1], from[2],
-                        target.x(), target.y(), target.z(), previous, vaultKeys, previousFace);
+                        target.x(), target.y(), target.z(), previous, vaultKeys, previousFace, shape);
             }
             if (route == null || route.faces().isEmpty()) {
                 routes.add(null);

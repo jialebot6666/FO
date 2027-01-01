@@ -184,7 +184,7 @@ void rebuildManualPlan() {
     boolean hasPendingVaults = inputs.stream().anyMatch(input -> !input.dockingOnly());
     List<CorridorNetwork.Node> physicalVaults = recordedVaultNodes();
     TrialChainPlan.Plan plan = TrialChainPlan.build(inputs, physicalVaults,
-        manualAnchors.startNode(), manualAnchors.endNode());
+        manualAnchors.startNode(), manualAnchors.endNode(), corridorSpec());
     if (plan.isEmpty()) {
         if (hasManualStart && !hasManualEnd && inputs.isEmpty()) {
             notify("只设置了手动出发点，没有待连接宝库或手动接入点；请记录试炼之地，或设置手动接入点直连。");
@@ -224,7 +224,7 @@ void rebuildManualPlan() {
             List<TrialChainPlan.ChamberInput> adjusted = new ArrayList<>(inputs);
             adjusted.set(0, pinned);
             TrialChainPlan.Plan replanned = TrialChainPlan.build(adjusted, physicalVaults,
-                manualAnchors.startNode(), manualAnchors.endNode());
+                manualAnchors.startNode(), manualAnchors.endNode(), corridorSpec());
             if (!replanned.isEmpty()) {
                 plan = replanned;
                 plannedRoot = plan.nodes().get(plan.rootIndex());
@@ -334,6 +334,16 @@ boolean restoreCheckpoint(VaultCorridorCheckpointStore.Data cp) {
     if (cp.steps().size() != cp.routes().size()) {
         return false;
     }
+    // 通道宽高改过以后，旧尺寸的冻结图纸/断点不再续用，重新预演。
+    CorridorGeometry.Spec wantSpec = corridorSpec();
+    for (CorridorGeometry.Route r : cp.routes()) {
+        if (r == null) continue;
+        for (CorridorGeometry.Face f : r.faces()) {
+            if (f.width() != wantSpec.width() || f.height() != wantSpec.height()) {
+                return false;
+            }
+        }
+    }
     for (int i = 0; i < cp.steps().size(); i++) {
         CorridorNetwork.Step st = cp.steps().get(i);
         if (st.to() < 0 || st.to() >= cp.nodes().size() || cp.routes().get(i) == null) {
@@ -359,7 +369,7 @@ boolean restoreCheckpoint(VaultCorridorCheckpointStore.Data cp) {
         totalFaces += r.faces().size();
         addRouteBoxes(r);
     }
-    plannedFloorCount = totalFaces * 3;
+    plannedFloorCount = totalFaces * corridorSpec().width();
     startedOnce = cp.startedOnce();
     rootMarked = cp.rootMarked();
     stepIndex = cp.stepIndex();
@@ -430,7 +440,7 @@ void buildManualPreview(BlockPos anchor) {
     }
     planAnchor = anchor;
     CorridorPlan.Plan plan = CorridorPlan.plan(nodes, steps, rootIndex,
-        anchor.getX(), anchor.getY(), anchor.getZ(), recordedVaultNodes());
+        anchor.getX(), anchor.getY(), anchor.getZ(), recordedVaultNodes(), corridorSpec());
     plannedRoutes.addAll(plan.routes());
     planFrozen = plan.frozen();
     int totalFaces = plan.faceCount();
@@ -439,8 +449,8 @@ void buildManualPreview(BlockPos anchor) {
         addRouteBoxes(r);
     }
     if (totalFaces > 0) {
-        int floorCount = totalFaces * 3;
-        int digCount = totalFaces * 6;
+        int floorCount = totalFaces * corridorSpec().width();
+        int digCount = totalFaces * corridorSpec().width() * corridorSpec().height();
         plannedFloorCount = floorCount;
         notify("预先渲染：节点 %d（含接驳点）｜通道 %d 面｜约挖 %d 块｜海晶灯 %d 个｜预计 %d 分钟%s",
             nodes.size(), totalFaces, digCount, floorCount, Math.max(1, digCount / 120),

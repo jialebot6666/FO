@@ -138,7 +138,8 @@ public final class VaultCorridorCheckpointStore {
                 if (j > 0) sb.append(',');
                 sb.append("[\"").append(f.axis().name()).append("\",").append(f.dir()).append(',')
                     .append(f.plane()).append(',').append(f.center()).append(',')
-                    .append(f.footY()).append(',').append(f.standY()).append(']');
+                    .append(f.footY()).append(',').append(f.standY()).append(',')
+                    .append(f.width()).append(',').append(f.height()).append(']');
             }
             sb.append("]}");
         }
@@ -200,12 +201,15 @@ public final class VaultCorridorCheckpointStore {
                     }
                     List<Face> faces = new ArrayList<>();
                     for (Object rawFace : rawFaces) {
-                        if (!(rawFace instanceof List<?> lf) || lf.size() != 6 || !(lf.get(0) instanceof String axisName)) {
+                        if (!(rawFace instanceof List<?> lf) || (lf.size() != 6 && lf.size() != 8)
+                            || !(lf.get(0) instanceof String axisName)) {
                             return null;
                         }
                         Axis axis = Axis.valueOf(axisName);
+                        int w = lf.size() == 8 ? (int) num(lf.get(6)) : CorridorGeometry.WIDTH;
+                        int h = lf.size() == 8 ? (int) num(lf.get(7)) : CorridorGeometry.HEIGHT;
                         faces.add(new Face(axis, (int) num(lf.get(1)), (int) num(lf.get(2)),
-                            (int) num(lf.get(3)), (int) num(lf.get(4)), (int) num(lf.get(5))));
+                            (int) num(lf.get(3)), (int) num(lf.get(4)), (int) num(lf.get(5)), w, h));
                     }
                     routes.add(new Route(List.of(), List.copyOf(faces), start[0], start[2], start[1],
                         vault[0], vault[1], vault[2], targetMode));

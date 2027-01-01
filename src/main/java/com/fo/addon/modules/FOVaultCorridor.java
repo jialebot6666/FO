@@ -65,13 +65,13 @@ import java.util.concurrent.CompletableFuture;
 
 
 /**
- * FO 不详宝库盾构机（8.0p4）：一条 3 宽 2 高的高速，把 128 格内的不祥宝库串成一棵树。
+ * FO 不详宝库盾构机（8.0p4）：一条 3 宽 2 高（可调 2 宽 3 高）的高速，把 128 格内的不祥宝库串成一棵树。
  *
  * <p>核心行为（v6 方案 + 8.0p2 修复）：
  * <ul>
  *   <li>宝库永远在前进方向的右手列，宝库那一格永远不挖；</li>
  *   <li>挖到宝库那一层不停，跳过宝库格，标记已连，继续往前；</li>
- *   <li>每面 3 宽 × 2 高，先挖面、再整层换海晶灯地板，一面一验，验完才前进；</li>
+ *   <li>每面按配置的宽高挖空气、铺海晶灯地板，一面一验，验完才前进；</li>
  *   <li>地板放不下、走不到、液体封不住——暂停等人，不自动换下一个宝库；</li>
  *   <li>预先渲染默认开，只画蓝色规划线；渲染完成后点「开始」才出发；</li>
  *   <li>男中音去起点/去当前面允许挖、放，海晶灯+默认方块垫脚；</li>
@@ -83,7 +83,7 @@ public class FOVaultCorridor extends VaultCorridorBuildB {
 
 public FOVaultCorridor() {
     super(AddonTemplate.CATEGORY, "FO 不详宝库盾构机",
-        "手动记录 1~10 座试炼之地，3 宽 2 高通道把不详宝库串成一条链，地板铺海晶灯。");
+        "手动记录 1~10 座试炼之地，可调宽高通道把不详宝库串成一条链，地板铺海晶灯。");
 
     store = VaultCorridorStore.load();
     chamberStore = TrialChamberStore.load();
