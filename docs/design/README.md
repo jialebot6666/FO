@@ -23,7 +23,7 @@
 | FO 进食拉升 | `modules/FOEatLift.java` | — |
 | FO 不祥宝库 ESP | `modules/FOVaultEsp.java` | — |
 | FO 不祥宝库战利品定位 | `modules/FOVaultLoot.java` | — |
-| FO 宝库连廊/盾构机 | `modules/FOVaultCorridor.java` | 宝库连廊-项目书 v1/v2；盾构机 8.2p3~p14 系列 12 篇；盾构机-手动选择试炼之地-项目书-v1；盾构机-路线重做与跨号施工-方案-v1 |
+| FO 宝库连廊/盾构机 | `modules/FOVaultCorridor.java`、`modules/VaultCorridorScreen.java` | 宝库连廊-项目书 v1/v2；盾构机 8.2p3~p14 系列 12 篇；盾构机-手动选择试炼之地-项目书-v1；盾构机-路线重做与跨号施工-方案-v1；[FOVaultCorridor.md](FOVaultCorridor.md) |
 | FO 地狱飞行 | `modules/FOHellFlight.java` | — |
 | FO 炼药大管家 | `modules/FOAutoBrewer.java` | FO-PR5-合并计划-6.9p34；FO-PR5-炼药大管家-审查与合并计划 |
 | FO 紫颂果农场打印机 | `modules/FOChorusFarmPrinter.java` | 紫颂果农场打印机-计划书 v1/v2 |
