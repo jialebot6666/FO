@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -353,7 +352,6 @@ boolean restoreCheckpoint(VaultCorridorCheckpointStore.Data cp) {
     planFrozen = true;
     renderReady = true;
     previewFloors.clear();
-    previewShell.clear();
     previewTunnels.clear();
     previewKeys.clear();
     int totalFaces = 0;
@@ -423,7 +421,6 @@ boolean restoreCheckpoint(VaultCorridorCheckpointStore.Data cp) {
 /** 用给定的起点锚点算全局图纸并画预演（不再依赖当前区块是否加载）。 */
 void buildManualPreview(BlockPos anchor) {
     previewFloors.clear();
-    previewShell.clear();
     previewTunnels.clear();
     previewKeys.clear();
     plannedRoutes.clear();

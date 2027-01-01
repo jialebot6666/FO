@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -105,17 +104,13 @@ boolean faceComplete(CorridorGeometry.Face face) {
         }
         if (!isPlacedFloor(pos)) return false;
     }
-    for (CorridorShellPlanner.Target t : shellTargetsFor(faceIndex)) {
-        BlockPos pos = new BlockPos(t.x(), t.y(), t.z());
-        BlockState st = mc.world.getBlockState(pos);
-        if (Registries.BLOCK.getId(st.getBlock()).toString().equals(shellBlock.get().trim())) continue;
-        if (isProtected(pos)) continue;
-        boolean empty = st.getCollisionShape(mc.world, pos).isEmpty();
-        if (!st.isReplaceable() || !empty) {
-            if (replaceShellSolid.get() && !(st.getBlock() instanceof VaultBlock)) return false;
+    for (int[] b : CorridorGeometry.backRowBlocks(face)) {
+        BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+        if (isProtected(pos)) {
+            if (!allowedTargetCell(face, pos)) return false;
             continue;
         }
-        return false;
+        if (!isPlacedFloor(pos)) return false;
     }
     return true;
 }

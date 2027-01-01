@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;

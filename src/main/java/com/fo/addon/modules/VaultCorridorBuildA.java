@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -93,8 +92,30 @@ void startFace() {
         stage = Stage.WAIT_CHUNK;
         return;
     }
-    // 8.2p14：施工始终走自写挖掘/空中放置；Baritone 只用于走路。
-    digger.start(face, options(), shellTargetsFor(faceIndex));
+    if (useBaritone.get()) {
+        PathManagers.get().beginTunnelTravel();
+        IPathManager.BuildOutcome outcome =
+            PathManagers.get().buildFace(face, options().floorBlockId());
+        if (outcome == IPathManager.BuildOutcome.STARTED) {
+            buildTicks = 0;
+            stage = Stage.BUILD;
+            debugInfo("男中音施工：第 %d/%d 面 (%d,%d,%d)，交给 Builder 挖和铺。",
+                faceIndex + 1, faces.size(), face.plane(), face.footY(), face.center());
+            return;
+        }
+        PathManagers.get().endTunnelTravel();
+        if (outcome == IPathManager.BuildOutcome.NOTHING_TO_DO) {
+            // Builder 会跳过受保护方块；没有可下发的目标不等于这一面真的合格。
+            // 必须按面完成标准回读：原本就挖好/铺好的才前进，被其他宝库、容器等挡住的走重试并暂停。
+            if (faceComplete(face)) {
+                completeFace();
+            } else {
+                retryFace("男中音没有可施工的目标，但这一面被保护方块挡住或尚未完成");
+            }
+            return;
+        }
+    }
+    digger.start(face, options());
     stage = Stage.DIG;
 }
 
@@ -132,9 +153,7 @@ boolean faceAreaLoaded(CorridorGeometry.Face face) {
     cells.addAll(CorridorGeometry.faceBlocks(face));
     cells.addAll(CorridorGeometry.stepHeadroomBlocks(face));
     cells.addAll(CorridorGeometry.floorBlocks(face));
-    for (CorridorShellPlanner.Target t : shellTargetsFor(faceIndex)) {
-        cells.add(new int[]{t.x(), t.y(), t.z()});
-    }
+    cells.addAll(CorridorGeometry.backRowBlocks(face));
     for (int[] b : cells) {
         if (!mc.world.getChunkManager().isChunkLoaded(b[0] >> 4, b[2] >> 4)) {
             return false;
@@ -423,19 +442,17 @@ String faceIssue(CorridorGeometry.Face face) {
             return "缺地板 " + pos.toShortString();
         }
     }
-    for (CorridorShellPlanner.Target t : shellTargetsFor(faceIndex)) {
-        BlockPos pos = new BlockPos(t.x(), t.y(), t.z());
-        BlockState st = mc.world.getBlockState(pos);
-        if (Registries.BLOCK.getId(st.getBlock()).toString().equals(shellBlock.get().trim())) continue;
-        if (isProtected(pos)) continue;
-        boolean empty = st.getCollisionShape(mc.world, pos).isEmpty();
-        if (!st.isReplaceable() || !empty) {
-            if (replaceShellSolid.get() && !(st.getBlock() instanceof VaultBlock)) {
-                return "外壳格待挖待换 " + pos.toShortString();
+    for (int[] b : CorridorGeometry.backRowBlocks(face)) {
+        BlockPos pos = new BlockPos(b[0], b[1], b[2]);
+        if (isProtected(pos)) {
+            if (!allowedTargetCell(face, pos)) {
+                return "背排支撑被保护方块挡住 " + pos.toShortString() + " " + blockId(pos);
             }
             continue;
         }
-        return "缺外壳 " + pos.toShortString();
+        if (!isPlacedFloor(pos)) {
+            return "缺背排支撑 " + pos.toShortString();
+        }
     }
     return "格子已满足但仍判定未完成";
 }

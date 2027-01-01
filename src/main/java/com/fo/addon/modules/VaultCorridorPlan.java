@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -166,7 +165,6 @@ double edgeWeight(CorridorNetwork.Node a, CorridorNetwork.Node b) {
  */
 void buildPreview() {
     previewFloors.clear();
-    previewShell.clear();
     previewTunnels.clear();
     previewKeys.clear();
     plannedRoutes.clear();
@@ -224,13 +222,4 @@ BlockPos choosePlanAnchor(CorridorNetwork.Node root) {
     return mc.player == null ? null : mc.player.getBlockPos();
 }
 
-/** 当前路线逐面外壳目标（只算一次；faces 引用变化自动重算）。 */
-List<CorridorShellPlanner.Target> shellTargetsFor(int index) {
-    if (shellPlanFaces != faces) {
-        shellPlanFaces = faces;
-        shellPlan = CorridorShellPlanner.plan(faces);
-    }
-    if (index < 0 || index >= shellPlan.size()) return List.of();
-    return shellPlan.get(index).targets();
-}
 }

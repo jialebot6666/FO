@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -129,9 +128,6 @@ Object routeDimension;
  * 元素可能是 null（这一段规划失败），那时会退化成现场规划并置 planFrozen=false。
  */
 List<CorridorGeometry.Route> plannedRoutes = new ArrayList<>();
-List<CorridorGeometry.Face> shellPlanFaces;
-List<CorridorShellPlanner.FaceTargets> shellPlan = List.of();
-List<double[]> previewShell = new ArrayList<>();
 /** 图纸第一段的起点（预演时定死，施工沿用）。 */
 BlockPos planAnchor;
 boolean planFrozen;

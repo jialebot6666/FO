@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -466,25 +465,7 @@ void renderPreview(Render3DEvent event) {
     }
     if (renderRoute.get()) {
         renderPreviewTunnels(event);
-        renderPreviewShell(event);
         renderManualAnchors(event);
-    }
-}
-
-/** 外壳目标预览：默认跳过的实心格不画，已完成的不画，其余用琥珀色小方框。 */
-void renderPreviewShell(Render3DEvent event) {
-    if (mc.world == null) return;
-    SettingColor color = new SettingColor(251, 191, 36, 220);
-    for (double[] box : previewShell) {
-        BlockPos pos = new BlockPos((int) box[0], (int) box[1], (int) box[2]);
-        BlockState st = mc.world.getBlockState(pos);
-        if (Registries.BLOCK.getId(st.getBlock()).toString().equals(shellBlock.get().trim())) continue;
-        boolean collisionEmpty = st.getCollisionShape(mc.world, pos).isEmpty();
-        if (!st.isReplaceable() || !collisionEmpty) {
-            if (!replaceShellSolid.get() || isProtected(pos)) continue;
-        }
-        event.renderer.box(pos.getX(), pos.getY(), pos.getZ(), pos.getX() + 1, pos.getY() + 1, pos.getZ() + 1,
-            color, color, ShapeMode.Lines, 0);
     }
 }
 

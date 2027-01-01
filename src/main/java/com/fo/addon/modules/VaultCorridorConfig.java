@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -144,25 +143,19 @@ Setting<Boolean> debugMode = sgGeneral.add(new BoolSetting.Builder()
 
 Setting<String> floorBlock = sgDig.add(new StringSetting.Builder()
     .name("地板方块")
-    .description("原地板3格用的方块 id（空中放置），必须是可放置方块，默认海晶灯。")
+    .description("铺地板用的方块 id，必须是完整方块，默认海晶灯。")
     .defaultValue("minecraft:sea_lantern")
-    .build());
-
-Setting<String> shellBlock = sgDig.add(new StringSetting.Builder()
-    .name("外壳方块")
-    .description("8.2p14 新增：道路外面一圈灯壳用什么方块，默认海晶灯；可改成别的可放置方块。")
-    .defaultValue("minecraft:sea_lantern")
-    .build());
-
-Setting<Boolean> replaceShellSolid = sgDig.add(new BoolSetting.Builder()
-    .name("替换实心方块")
-    .description("默认关：外壳目标格若已有其他实心方块就跳过不挖不换。打开：必须替换，先自写挖掘清掉再空中放置成外壳方块；宝库/容器等保护方块仍不挖。")
-    .defaultValue(false)
     .build());
 
 Setting<Boolean> cleanAround = sgDig.add(new BoolSetting.Builder()
     .name("清理宝库周围")
     .description("每段挖到宝库后，把 26 邻格里的蜡烛、花盆、灯笼、铜格栅等全部挖掉；宝库本体和容器不动。")
+    .defaultValue(true)
+    .build());
+
+Setting<Boolean> useBaritone = sgDig.add(new BoolSetting.Builder()
+    .name("用男中音施工")
+    .description("交给男中音 Builder 挖通道和铺地板；没有男中音时自动回退自写放置器。")
     .defaultValue(true)
     .build());
 
@@ -192,12 +185,12 @@ Setting<Integer> pickPercent = sgDig.add(new IntSetting.Builder()
 
 Setting<Double> reach = sgDig.add(new DoubleSetting.Builder()
     .name("可及距离")
-    .description("自写挖/空中放置的客户端手长闸门，默认4.5；实机若反作弊更严可往下调（最低1.5），硬上限4.5。")
+    .description("挖和放的最大距离，硬夹 4.5 格，超过服务端不认。")
     .defaultValue(4.5)
-    .min(1.5)
-    .max(4.5)
-    .sliderMin(1.5)
-    .sliderMax(4.5)
+    .min(3.0)
+    .max(5.0)
+    .sliderMin(3.0)
+    .sliderMax(5.0)
     .build());
 
 Setting<Integer> stuckTicks = sgDig.add(new IntSetting.Builder()

@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -78,7 +77,7 @@ void startTravel() {
         return;
     }
     if (!PathManagers.get().isAvailable()) {
-        pauseManual("没有检测到男中音，走到起点需要纯走路寻路");
+        pauseManual("没有检测到男中音，去起点需要挖掘/垫脚寻路");
         return;
     }
     CorridorNetwork.Node root = nodes.get(rootIndex);
@@ -94,16 +93,15 @@ void startTravel() {
         beginEdge();
         return;
     }
-    // 8.2p14：男中音只负责走路，不再允许它挖掘/放置/垫脚。
-    PathManagers.get().beginWalkOnly();
-    walkOnly = true;
+    PathManagers.get().beginTunnelTravel();
+    tunnelTravel = true;
     PathManagers.get().moveToNear(travelGoal, 2);
     stage = Stage.TRAVEL;
     if (debugMode.get()) {
-        debugInfo("男中音只走路前往起点附近 %d,%d,%d；不调用它的挖掘/放置。",
+        debugInfo("男中音挖掘/垫脚前往起点附近 %d,%d,%d；没路会自己用海晶灯和默认方块垫。",
             travelGoal.getX(), travelGoal.getY(), travelGoal.getZ());
     } else {
-        notify("男中音只负责走路前往起点附近；不调用它的挖掘/放置。");
+        notify("男中音出发前往起点附近；没路会自己用海晶灯和默认方块垫。");
     }
 }
 
@@ -161,9 +159,8 @@ boolean travelTunnel(BlockPos goal) {
         pauseManual("没有检测到男中音，走到起点也需要它");
         return false;
     }
-    // 8.2p14：段间转场也只走路；不再让男中音开路、挖装饰或垫脚。
-    PathManagers.get().beginWalkOnly();
-    walkOnly = true;
+    PathManagers.get().beginTunnelTravel();
+    tunnelTravel = true;
     PathManagers.get().moveToPrecise(goal);
     return true;
 }

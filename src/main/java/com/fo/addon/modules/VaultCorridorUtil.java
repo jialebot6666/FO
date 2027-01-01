@@ -15,7 +15,6 @@ import com.fo.addon.vault.CorridorAnnouncements;
 import com.fo.addon.vault.CorridorGeometry;
 import com.fo.addon.vault.CorridorNetwork;
 import com.fo.addon.vault.CorridorPlan;
-import com.fo.addon.vault.CorridorShellPlanner;
 import com.fo.addon.vault.FaceRetryLogic;
 import com.fo.addon.vault.ManualDockStore;
 import com.fo.addon.vault.TrialChainPlan;
@@ -298,18 +297,10 @@ static String pointSig(ManualDockStore.Point p) {
     return p == null ? "-" : p.x() + "," + p.y() + "," + p.z();
 }
 
-/** 预览加入整段路线的原地板/通道/外壳；外壳每格单独一个方框。 */
+/** 预览加入整段路线的原地板/通道。 */
 void addRouteBoxes(CorridorGeometry.Route r) {
     if (r == null) return;
     for (CorridorGeometry.Face face : r.faces()) addFaceBoxes(face);
-    for (CorridorShellPlanner.FaceTargets ft : CorridorShellPlanner.plan(r.faces())) {
-        for (CorridorShellPlanner.Target t : ft.targets()) {
-            String key = "S" + t.x() + "," + t.y() + "," + t.z();
-            if (previewKeys.add(key)) {
-                previewShell.add(new double[]{t.x(), t.y(), t.z(), t.x() + 1, t.y() + 1, t.z() + 1});
-            }
-        }
-    }
 }
 
 /** 画一个面：方框来自 {@link VaultPreviewLogic#faceBoxes}，和 Builder 要挖的格同一套。 */
@@ -464,8 +455,7 @@ void finishAll() {
 CorridorDigger.Options options() {
     return new CorridorDigger.Options(reach.get(), pickPercent.get(), stuckTicks.get(),
         autoWalk.get(), stepMode.get(), floorBlock.get(), minFloor.get(), vaultKeys(),
-        targetNode != null && targetNode.isVault() ? targetNode : null,
-        shellBlock.get().trim(), replaceShellSolid.get());
+        targetNode != null && targetNode.isVault() ? targetNode : null);
 }
 
 Set<Long> vaultKeys() {
