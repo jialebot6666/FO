@@ -142,6 +142,8 @@ int faceRetryCount;
 int buildSettleTicks;
 int plannedFloorCount;
 int chunkWaitTicks;
+int lastCorridorWidth = -1;
+int lastCorridorHeight = -1;
 boolean repositionForFace;
 boolean cleanedEdge;
 int cleanTicks;

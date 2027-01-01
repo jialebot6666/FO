@@ -124,6 +124,8 @@ public void onActivate() {
     dockStore = ManualDockStore.load();
     loadSeed();
     resetAll();
+    lastCorridorWidth = corridorWidth.get();
+    lastCorridorHeight = corridorHeight.get();
     lastDimension = mc.world == null ? null : mc.world.getRegistryKey();
     if (mc.world != null) {
         VaultCorridorCheckpointStore.Data checkpoint = VaultCorridorCheckpointStore.load();
@@ -225,6 +227,20 @@ void onTick(TickEvent.Post event) {
 }
 
 void handleSettings() {
+    int cw = corridorWidth.get();
+    int ch = corridorHeight.get();
+    if (lastCorridorWidth >= 0 && (cw != lastCorridorWidth || ch != lastCorridorHeight)) {
+        lastCorridorWidth = cw;
+        lastCorridorHeight = ch;
+        predicted.clear();
+        resetNetwork();
+        stage = Stage.RECORDING;
+        rebuildManualPlan();
+        notify("通道尺寸已改为 %d 宽 × %d 高，旧图纸已作废并重新预演。", cw, ch);
+    } else {
+        lastCorridorWidth = cw;
+        lastCorridorHeight = ch;
+    }
     if (applySeed.get()) {
         applySeed.set(false);
         String text = seedSetting.get().trim();
