@@ -41,7 +41,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * FO 自动贴画 —— 移植自 Lotus「M自动贴画」并新增地面 / 天花板支持。
+ * FO 地面贴画 —— 移植自 Lotus「M自动贴画」并新增地面 / 天花板支持。
  *
  * <p>用法：开启模块，手里拿展示框（普通或荧光），对着一个角右键放展示框，
  * 再对着对角右键放第二个展示框；模块自动把两点之间铺满矩形：
@@ -97,8 +97,8 @@ public class FOAutoPlaceMap extends Module {
     private boolean useWasPressed;
 
     public FOAutoPlaceMap() {
-        super(AddonTemplate.CATEGORY, "FO 自动贴画",
-            "给两个角的展示框后自动贴满地图画，支持墙面、地面和天花板。");
+        super(AddonTemplate.CATEGORY, "FO 地面贴画",
+            "放两个角的展示框后自动贴满地图画，支持墙面、地面和天花板。");
     }
 
     @Override

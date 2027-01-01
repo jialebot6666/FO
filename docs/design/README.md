@@ -34,9 +34,9 @@
 | FO 自动修复 | `modules/FOAutoRepair.java` | — |
 | FO 下界岩采集 | `modules/FONetherrackCollector.java` | — |
 | FO 迪克堵高速 | `modules/FODickHighway.java` | [FODickHighway.md](FODickHighway.md) |
-| FO 自动贴画 | `modules/FOAutoPlaceMap.java` | [FOAutoPlaceMap.md](FOAutoPlaceMap.md) |
+| FO 地面贴画 | `modules/FOAutoPlaceMap.java` | [FOAutoPlaceMap.md](FOAutoPlaceMap.md) |
 
 ## 当前有效设计稿
 
-- [FO 自动贴画（8.10p5）](FOAutoPlaceMap.md)：移植 Lotus M自动贴画并新增地面 / 天花板支持、状态机与顺序规则
+- [FO 地面贴画（8.10p5）](FOAutoPlaceMap.md)：移植 Lotus M自动贴画并新增地面 / 天花板支持、状态机与顺序规则
 - [FO 炼药大管家 · 抗火（8.8p1）](FOAutoBrewer.md)：抗火配方链路、无强化档的「变体」设置与显隐

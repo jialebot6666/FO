@@ -6,12 +6,17 @@ import com.fo.addon.utils.AutoPaintLayout.Order;
 import com.fo.addon.utils.AutoPaintLayout.Pos;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * AutoPaintLayout 纯逻辑测试：两角 → 矩形坐标序列（墙面四面 + 地面 + 天花板）与地图画名字排序。
@@ -151,6 +156,26 @@ public class AutoPaintLayoutTest {
         List<String> names = new ArrayList<>(Arrays.asList("画_1_10", "画_2_1", "画_1_2", "画_1_1", "画_10_1"));
         names.sort(AutoPaintLayout.NAME_ORDER);
         assertEquals(Arrays.asList("画_1_1", "画_1_2", "画_1_10", "画_2_1", "画_10_1"), names);
+    }
+
+    // ==================== 模块源码守卫 ====================
+
+    @Test
+    void moduleSourceUsesNewDisplayNameAndIsRegistered() throws Exception {
+        String module = Files.readString(Path.of("src/main/java/com/fo/addon/modules/FOAutoPlaceMap.java"), StandardCharsets.UTF_8);
+        String template = Files.readString(Path.of("src/main/java/com/fo/addon/AddonTemplate.java"), StandardCharsets.UTF_8);
+        assertTrue(module.contains("super(AddonTemplate.CATEGORY, \"FO 地面贴画\","), "模块显示名应为 FO 地面贴画");
+        assertFalse(module.contains("FO 自动贴画"), "不应残留旧显示名");
+        assertTrue(template.contains("new com.fo.addon.modules.FOAutoPlaceMap()"), "模块要在 AddonTemplate 注册");
+        assertTrue(module.contains("getHorizontalFacing"), "要按展示框朝向判断墙面/地面/天花板");
+    }
+
+    @Test
+    void moduleSettingsAreAllChinese() throws Exception {
+        String module = Files.readString(Path.of("src/main/java/com/fo/addon/modules/FOAutoPlaceMap.java"), StandardCharsets.UTF_8);
+        for (String name : new String[]{"放置顺序", "从收纳袋取画", "完成后自动关闭", "渲染预览"}) {
+            assertTrue(module.contains(".name(\"" + name + "\")"), "缺少中文设置名：" + name);
+        }
     }
 
     @Test

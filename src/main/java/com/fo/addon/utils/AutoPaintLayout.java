@@ -7,7 +7,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * FO 自动贴画 —— 纯逻辑（不依赖 MC 运行时，可单测）。
+ * FO 地面贴画 —— 纯逻辑（不依赖 MC 运行时，可单测）。
  *
  * <p>负责两件事：
  * <ol>

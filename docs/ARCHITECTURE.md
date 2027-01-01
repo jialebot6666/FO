@@ -45,7 +45,7 @@
 | 22 | FO Pitch40修复版 | `modules/FOPitch40Fix.java` | 400 | Meteor Pitch40 飞行接管/补烟花/抬边界 |
 | 23 | FO 风暴三合成 | `modules/FOWindBurstSynthesis.java` | 178（已拆子类） | 自动合成风爆 III 附魔书 |
 | 24 | FO 搜索高亮 | `modules/FOSearchHighlight.java` | 319 | 联动 REI 搜索高亮展示框与容器 |
-| 25 | FO 自动贴画 | `modules/FOAutoPlaceMap.java` | 521 | 两角自动贴地图画（墙 / 地 / 顶），缺框补放、收纳袋取画 |
+| 25 | FO 地面贴画 | `modules/FOAutoPlaceMap.java` | 521 | 两角自动贴地图画（墙 / 地 / 顶），缺框补放、收纳袋取画 |
 
 ## 包结构与体量
 
